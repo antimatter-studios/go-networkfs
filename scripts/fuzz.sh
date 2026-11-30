@@ -33,6 +33,12 @@ cd "$REPO"
 
 SECONDS_PER_TARGET="${1:-60}"
 ONLY="${2:-}"
+# Locally use the available CPUs; CI sets its share explicitly.
+WORKERS="${FUZZ_WORKERS:-$(nproc 2>/dev/null || getconf _NPROCESSORS_ONLN)}"
+case "$WORKERS" in
+    ''|*[!0-9]*|0*) echo "fuzz.sh: FUZZ_WORKERS must be a positive integer" >&2; exit 1 ;;
+esac
+export GOMAXPROCS="$WORKERS"
 
 LOG_DIR="tmp/logs"
 LOG="$LOG_DIR/fuzz.log"
@@ -61,10 +67,10 @@ for target in $targets; do
 
     printf 'fuzz: %s in %s for %ss\n' "$target" "$pkg" "$SECONDS_PER_TARGET" >> "$LOG"
     if [ "$VERBOSE" = 1 ]; then
-        go test "$pkg" -run '^$' -fuzz "^$target\$" -fuzztime "${SECONDS_PER_TARGET}s" 2>&1 | tee -a "$LOG"
+        go test "$pkg" -run '^$' -fuzz "^$target\$" -fuzztime "${SECONDS_PER_TARGET}s" -parallel "$WORKERS" 2>&1 | tee -a "$LOG"
         status=${PIPESTATUS[0]}
     else
-        go test "$pkg" -run '^$' -fuzz "^$target\$" -fuzztime "${SECONDS_PER_TARGET}s" >> "$LOG" 2>&1
+        go test "$pkg" -run '^$' -fuzz "^$target\$" -fuzztime "${SECONDS_PER_TARGET}s" -parallel "$WORKERS" >> "$LOG" 2>&1
         status=$?
     fi
     ran=$((ran + 1))

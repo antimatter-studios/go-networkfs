@@ -32,7 +32,7 @@ GUARD="$ROOT/.github-guard"
 # not a target count — it moves UP when targets are added and never down.
 MINIMUM_TARGETS=8
 
-EXPECTED_CHECKS=13
+EXPECTED_CHECKS=14
 checks=0
 fails=0
 
@@ -134,6 +134,18 @@ case "$out" in
     *FuzzThisDoesNotExist*) ok ;;
     *) fail "and the refusal names what was asked for" "$out" ;;
 esac
+
+# The explorer must pass its worker limit to Go and its runtime.
+mkdir -p "$sandbox/bin" "$sandbox/pkg"
+printf 'func FuzzExample(\n' > "$sandbox/pkg/example_test.go"
+cat > "$sandbox/bin/go" <<'MOCK'
+#!/usr/bin/env bash
+printf '%s\n' "$GOMAXPROCS $*" > "$FUZZ_CAPTURE"
+MOCK
+chmod +x "$sandbox/bin/go"
+FUZZ_CAPTURE="$sandbox/capture" PATH="$sandbox/bin:$PATH" FUZZ_WORKERS=2 bash "$sandbox/scripts/fuzz.sh" 1 FuzzExample >/dev/null 2>&1
+if [ -f "$sandbox/capture" ] && grep -qE '^2 .* -parallel 2( |$)' "$sandbox/capture"; then ok
+else fail "fuzz.sh bounds Go runtime and fuzz workers"; fi
 
 # --- Any committed regression seed is where go looks for it. ---------------
 #

@@ -49,6 +49,8 @@ jobs:
     needs: fuzz-gate
     runs-on: ${{ needs.fuzz-gate.outputs.runner }}
     timeout-minutes: 61
+    env:
+      FUZZ_WORKERS: "2"
     steps:
       - uses: actions/checkout@v4
 
