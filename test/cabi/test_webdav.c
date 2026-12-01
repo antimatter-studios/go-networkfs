@@ -139,7 +139,7 @@ static void test_download_fidelity(void) {
     check(webdav_openfile(9998, "/nope", &out) != 0, "openfile on an unknown mount fails");
     check(out.data == NULL && out.len == 0, "a failed openfile clears the caller's buffer and length");
 
-    http_fixture fx;
+    static http_fixture fx;
     if (fixture_start(&fx) != 0) {
         check(0, "the HTTP fixture starts");
         return;
@@ -188,7 +188,7 @@ static void test_download_fidelity(void) {
 // pointer with a nonzero length, must fail with no PUT or MOVE reaching the
 // server and the target unchanged. A valid empty write still empties a file.
 static void test_write_length_bounds(void) {
-    http_fixture fx;
+    static http_fixture fx;
     if (fixture_start(&fx) != 0) {
         check(0, "the HTTP fixture starts");
         return;
@@ -249,7 +249,7 @@ static void test_write_length_bounds(void) {
 // through ID 11 landed on ID 12's server, and unmounting ID 11 disconnected
 // ID 12. Two fixtures stand in for two servers, each holding its own /save.
 static void test_mounts_are_isolated(void) {
-    http_fixture a, b;
+    static http_fixture a, b;
     if (fixture_start(&a) != 0 || fixture_start(&b) != 0) {
         check(0, "the HTTP fixtures start");
         return;

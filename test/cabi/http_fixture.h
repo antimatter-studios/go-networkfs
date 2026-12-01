@@ -255,6 +255,11 @@ static void *fixture_loop(void *arg) {
 }
 
 // Starts the fixture. Returns 0 on success; f->port names the port.
+//
+// *f must have static storage: the thread started here is detached and keeps
+// using it for as long as the process runs. A local one is reused by the next
+// test while the thread still serves from it, and a mount then waits for an
+// answer that never comes (#148).
 static int fixture_start(http_fixture *f) {
     memset(f, 0, sizeof *f);
     pthread_mutex_init(&f->lock, NULL);
