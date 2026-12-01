@@ -196,22 +196,32 @@ func (d *GDriveDriver) Stat(mountID int, path string) (api.FileInfo, error) {
 
 // ListDir returns entries in a directory.
 func (d *GDriveDriver) ListDir(mountID int, path string) ([]api.FileInfo, error) {
+	return api.CollectDir(func(yield func(api.FileInfo) error) error {
+		return d.ListDirFunc(context.Background(), mountID, path, yield)
+	})
+}
+
+// ListDirFunc implements api.DirStreamer. Drive lets one folder hold several
+// files of one name, and each is yielded.
+func (d *GDriveDriver) ListDirFunc(ctx context.Context, mountID int, path string, yield func(api.FileInfo) error) error {
 	if !d.connected {
-		return nil, api.ErrNotConnected
+		return api.ErrNotConnected
 	}
 
 	p := fsutil.NormPath(path)
 	parentID, err := d.resolvePath(p)
 	if err != nil {
-		return nil, err
+		return err
 	}
 
 	query := fmt.Sprintf("'%s' in parents and trashed = false", parentID)
 	fields := "nextPageToken,files(id,name,mimeType,size,modifiedTime)"
 	pageToken := ""
 
-	var out []api.FileInfo
 	for {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		urlStr := fmt.Sprintf(
 			d.driveBase+"/files?q=%s&fields=%s&pageSize=1000",
 			url.QueryEscape(query), url.QueryEscape(fields))
@@ -221,7 +231,7 @@ func (d *GDriveDriver) ListDir(mountID int, path string) ([]api.FileInfo, error)
 
 		res, err := d.apiGET(urlStr)
 		if err != nil {
-			return nil, err
+			return err
 		}
 
 		filesArr, _ := res["files"].([]interface{})
@@ -253,16 +263,23 @@ func (d *GDriveDriver) ListDir(mountID int, path string) ([]api.FileInfo, error)
 					entry.ModTime = t.Unix()
 				}
 			}
-			out = append(out, entry)
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			if err := yield(entry); err != nil {
+				return err
+			}
 		}
 
 		nextToken, _ := res["nextPageToken"].(string)
 		if nextToken == "" {
-			break
+			return nil
+		}
+		if nextToken == pageToken {
+			return fmt.Errorf("gdrive: listing %s repeats its page token", p)
 		}
 		pageToken = nextToken
 	}
-	return out, nil
 }
 
 // OpenFile returns a reader for file contents. Google Docs types are

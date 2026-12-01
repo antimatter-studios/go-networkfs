@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 #
-# stream-exports.sh — the streaming transfer exports are one contract in nine
-# copies, and this holds the copies together.
+# stream-exports.sh — the streaming transfer and listing exports are one
+# contract in nine copies, and this holds the copies together.
 #
 # cgo types cannot be shared between packages, so every archive's stream.go
 # carries the same glue. From the first helper on, each must be the unified
@@ -21,7 +21,7 @@ shared() { sed -n '/^\/\/ transferBuffer /,$p' "$1" | sed "s/$2_/PREFIX_/g"; }
 
 want="$(shared "$ROOT/cmd/networkfs/stream.go" networkfs)"
 exports="$(printf '%s\n' "$want" | grep -c '^//export PREFIX_')"
-[ "$exports" -eq 7 ] || fail "cmd/networkfs/stream.go exports $exports transfer functions, 7 expected"
+[ "$exports" -eq 10 ] || fail "cmd/networkfs/stream.go exports $exports streaming functions, 10 expected"
 
 for driver in $DRIVERS; do
     file="$ROOT/$driver/cmd/$driver/stream.go"

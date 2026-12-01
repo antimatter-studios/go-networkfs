@@ -202,12 +202,22 @@ func (d *S3Driver) Stat(mountID int, path string) (api.FileInfo, error) {
 	return api.FileInfo{}, api.ErrNotFound
 }
 
-// ListDir returns entries in a directory.
-// minio-go with Recursive=false uses delimiter="/"; common-prefix
-// "directories" arrive as entries whose Key ends in "/".
+// ListDir returns a directory whole: ListDirFunc collected.
 func (d *S3Driver) ListDir(mountID int, path string) ([]api.FileInfo, error) {
+	return api.CollectDir(func(yield func(api.FileInfo) error) error {
+		return d.ListDirFunc(context.Background(), mountID, path, yield)
+	})
+}
+
+// listPageSize is how many keys one listing request asks for.
+const listPageSize = 1000
+
+// ListDirFunc implements api.DirStreamer. Objects and common prefixes are
+// yielded together in the order of their keys. A file and a directory of one
+// name are reported once, as the file.
+func (d *S3Driver) ListDirFunc(ctx context.Context, mountID int, path string, yield func(api.FileInfo) error) error {
 	if !d.connected || d.client == nil {
-		return nil, api.ErrNotConnected
+		return api.ErrNotConnected
 	}
 
 	p := fsutil.NormPath(path)
@@ -215,55 +225,95 @@ func (d *S3Driver) ListDir(mountID int, path string) ([]api.FileInfo, error) {
 	if dirPrefix != "" && !strings.HasSuffix(dirPrefix, "/") {
 		dirPrefix += "/"
 	}
-
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-
 	trimmed := strings.TrimRight(p, "/")
-	seen := map[string]bool{}
-	var out []api.FileInfo
 
-	for obj := range d.client.ListObjects(ctx, d.bucket, minio.ListObjectsOptions{
-		Prefix:    dirPrefix,
-		Recursive: false,
-	}) {
-		if obj.Err != nil {
-			return nil, obj.Err
+	core := minio.Core{Client: d.client}
+	names := listedNames{}
+	for token := ""; ; {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		page, err := core.ListObjectsV2(d.bucket, dirPrefix, "", token, "/", listPageSize)
+		if err != nil {
+			return err
 		}
 
-		rel := strings.TrimPrefix(obj.Key, dirPrefix)
-		if rel == "" {
-			continue // directory-self placeholder
-		}
+		objects, prefixes := page.Contents, page.CommonPrefixes
+		for len(objects) > 0 || len(prefixes) > 0 {
+			var entry api.FileInfo
+			var key string
+			if len(prefixes) == 0 || (len(objects) > 0 && objects[0].Key < prefixes[0].Prefix) {
+				obj := objects[0]
+				objects, key = objects[1:], obj.Key
+				entry = api.FileInfo{Size: obj.Size, ModTime: obj.LastModified.Unix()}
+			} else {
+				key = prefixes[0].Prefix
+				prefixes = prefixes[1:]
+			}
 
-		if strings.HasSuffix(obj.Key, "/") {
-			name := strings.TrimSuffix(rel, "/")
-			if name == "" || seen[name] {
+			rel := strings.TrimPrefix(key, dirPrefix)
+			if strings.HasSuffix(rel, "/") {
+				entry = api.FileInfo{IsDir: true}
+			}
+			entry.Name = strings.TrimSuffix(rel, "/")
+			// An empty name is the directory's own placeholder.
+			if entry.Name == "" || !names.first(rel) {
 				continue
 			}
-			seen[name] = true
-			out = append(out, api.FileInfo{
-				Name:  name,
-				Path:  trimmed + "/" + name,
-				IsDir: true,
-			})
-			continue
+			entry.Path = trimmed + "/" + entry.Name
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			if err := yield(entry); err != nil {
+				return err
+			}
 		}
 
-		if seen[rel] {
-			continue
+		if !page.IsTruncated {
+			return nil
 		}
-		seen[rel] = true
-		out = append(out, api.FileInfo{
-			Name:    rel,
-			Path:    trimmed + "/" + rel,
-			Size:    obj.Size,
-			IsDir:   false,
-			ModTime: obj.LastModified.Unix(),
-		})
+		if page.NextContinuationToken == "" || page.NextContinuationToken == token {
+			return fmt.Errorf("s3: listing %s is truncated with no way to continue", p)
+		}
+		token = page.NextContinuationToken
 	}
+}
 
-	return out, nil
+// listedNames tells whether a directory's entry was listed before, for keys
+// arriving in order, as S3 lists them. It keeps only what could still be
+// repeated: the last key, and the files whose directory of the same name,
+// "name/", has yet to sort past. Those are all prefixes of one another, so
+// there are never more of them than a key is long.
+type listedNames struct {
+	last  string
+	files []string
+}
+
+// first reports whether rel, a name under the directory with a trailing slash
+// when it is a directory, is the first entry of its name.
+func (n *listedNames) first(rel string) bool {
+	if rel == n.last {
+		return false
+	}
+	n.last = rel
+	kept := n.files[:0]
+	repeated := false
+	for _, file := range n.files {
+		switch asDir := file + "/"; {
+		case asDir == rel:
+			repeated = true
+		case asDir > rel:
+			kept = append(kept, file)
+		}
+	}
+	n.files = kept
+	if repeated {
+		return false
+	}
+	if !strings.HasSuffix(rel, "/") {
+		n.files = append(n.files, rel)
+	}
+	return true
 }
 
 // OpenFile returns a streaming reader for the object.

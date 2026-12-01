@@ -9,9 +9,11 @@ package smb
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"net"
+	"os"
 	"strconv"
 	"strings"
 	"time"
@@ -317,6 +319,79 @@ func (d *SMBDriver) ListDir(mountID int, path string) ([]api.FileInfo, error) {
 	})
 
 	return result, err
+}
+
+// listBatch is how many entries one SMB directory read hands over.
+const listBatch = 512
+
+// ListDirFunc implements api.DirStreamer: the directory is read a batch at a
+// time. A connection lost before the first batch is made again; one lost later
+// fails the listing, which cannot resume where it was.
+func (d *SMBDriver) ListDirFunc(ctx context.Context, mountID int, path string, yield func(api.FileInfo) error) error {
+	if !d.connected || d.shareFS == nil {
+		return api.ErrNotConnected
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+
+	cp := d.cleanPath(path)
+	var dir *smb2.File
+	var batch []os.FileInfo
+	var end error
+	err := d.withReconnect(func() error {
+		f, err := d.shareFS.Open(cp)
+		if err != nil {
+			return err
+		}
+		batch, end = f.Readdir(listBatch)
+		if end != nil && !errors.Is(end, io.EOF) {
+			_ = f.Close()
+			return end
+		}
+		dir = f
+		return nil
+	})
+	if err != nil {
+		return err
+	}
+	defer dir.Close()
+
+	prefix := path
+	if !strings.HasSuffix(prefix, "/") {
+		prefix += "/"
+	}
+	for {
+		for _, f := range batch {
+			name := f.Name()
+			if name == "." || name == ".." {
+				continue
+			}
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			if err := yield(api.FileInfo{
+				Name:    name,
+				Path:    prefix + name,
+				IsDir:   f.IsDir(),
+				Size:    f.Size(),
+				ModTime: f.ModTime().Unix(),
+				Mode:    uint32(f.Mode()),
+			}); err != nil {
+				return err
+			}
+		}
+		if errors.Is(end, io.EOF) {
+			return nil
+		}
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		batch, end = dir.Readdir(listBatch)
+		if end != nil && !errors.Is(end, io.EOF) {
+			return end
+		}
+	}
 }
 
 // OpenFile opens a file for reading.

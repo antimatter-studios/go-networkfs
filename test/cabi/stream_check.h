@@ -1,4 +1,4 @@
-// The streaming transfer exports, checked through one archive's functions so
+// The streaming transfer and listing exports, checked through one archive's functions so
 // every harness proves the same contract. Header-only and static, like
 // http_fixture.h.
 
@@ -19,6 +19,9 @@ typedef struct {
     int (*commit)(int64_t, char **);
     int (*abort_transfer)(int64_t, char **);
     int (*close_transfer)(int64_t, char **);
+    int (*open_list)(int, char *, int64_t *, char **);
+    int (*list_next)(int64_t, int, char **, char **);
+    int (*close_list)(int64_t, char **);
     void (*free_string)(char *);
 } stream_abi;
 
@@ -26,7 +29,8 @@ typedef struct {
 #define NETWORKFS_STREAM_ABI(p)                                              \
     {                                                                        \
         p##_open_read, p##_read, p##_open_write, p##_write, p##_commit,      \
-            p##_abort, p##_close, p##_free                                   \
+            p##_abort, p##_close, p##_open_list, p##_list_next,             \
+            p##_close_list, p##_free                                         \
     }
 
 typedef void (*stream_check_fn)(int, const char *);
@@ -98,7 +102,37 @@ static int stream_download(const stream_abi *abi, int mount, const char *path, s
     return (rc == 2 && !wrong && at == total && closed == 0) ? 0 : -1;
 }
 
-// Two checks that need no mount.
+// Lists the root two entries at a time. Returns 0 when name was among the
+// entries, no batch was empty and the end was reported.
+static int stream_list(const stream_abi *abi, int mount, const char *name) {
+    char *err = NULL;
+    int64_t handle = 0;
+    if (abi->open_list(mount, (char *)"/", &handle, &err) != 0) {
+        stream_forget(abi, &err);
+        return -1;
+    }
+    int rc, found = 0, wrong = 0;
+    for (;;) {
+        char *json = NULL;
+        rc = abi->list_next(handle, 2, &json, &err);
+        if (rc != 0) break;
+        if (!json || json[0] != '[') { wrong = 1; break; }
+        found |= strstr(json, name) != NULL;
+        abi->free_string(json);
+    }
+    stream_forget(abi, &err);
+    int closed = abi->close_list(handle, &err);
+    stream_forget(abi, &err);
+    return (rc == 2 && found && !wrong && closed == 0) ? 0 : -1;
+}
+
+// What stream_check_mounted leaves open for the unmount to end.
+typedef struct {
+    int64_t download;
+    int64_t listing;
+} stream_open;
+
+// Three checks that need no mount.
 static void stream_check_unmounted(const stream_abi *abi, stream_check_fn check) {
     char *err = NULL;
     int64_t handle = 7;
@@ -108,18 +142,22 @@ static void stream_check_unmounted(const stream_abi *abi, stream_check_fn check)
     size_t n = 7;
     char byte;
     check(abi->read(12345, &byte, 1, &n, NULL) == 1 && n == 0, "read of an unknown handle fails");
+    handle = 7;
+    check(abi->open_list(99, (char *)"/", &handle, NULL) == 1 && handle == 0, "open_list while unmounted fails");
 }
 
-// Eight checks on a mounted driver: a payload of several chunks goes up and
-// comes back, an upload is abandoned with the status the driver's kind
-// promises (0 untouched, 2 partly written), an upload that refused a buffer is
-// not published, and a download is left open for
-// stream_check_ended after the caller unmounts. Returns that handle.
-static int64_t stream_check_mounted(const stream_abi *abi, int mount, const char *path,
-                                    int abort_status, stream_check_fn check) {
+// Ten checks on a mounted driver: a payload of several chunks goes up and
+// comes back, a paged listing of the root names it, an upload is abandoned with
+// the status the driver's kind promises (0 untouched, 2 partly written), and
+// an upload that refused a buffer cannot be committed. A download and a
+// listing are left open for stream_check_ended after the caller unmounts.
+// path is a name in the root.
+static stream_open stream_check_mounted(const stream_abi *abi, int mount, const char *path,
+                                        int abort_status, stream_check_fn check) {
     const size_t total = 5 * STREAM_BUFFER + 123;
     check(stream_upload(abi, mount, path, total) == 0, "a streamed upload commits");
     check(stream_download(abi, mount, path, total) == 0, "a streamed download returns the same bytes and its end");
+    check(stream_list(abi, mount, path + 1) == 0, "a paged listing names the file and ends");
 
     char abandoned[256];
     snprintf(abandoned, sizeof abandoned, "%s.abandoned", path);
@@ -150,21 +188,31 @@ static int64_t stream_check_mounted(const stream_abi *abi, int mount, const char
     }
     check(abort_status == 2 || !published, "an upload that refused a buffer is not published");
 
-    handle = 0;
-    check(abi->open_read(mount, (char *)path, &handle, NULL) == 0 && handle != 0, "a download stays open");
-    return handle;
+    stream_open open = {0, 0};
+    check(abi->open_read(mount, (char *)path, &open.download, NULL) == 0 && open.download != 0,
+          "a download stays open");
+    check(abi->open_list(mount, (char *)"/", &open.listing, NULL) == 0 && open.listing != 0,
+          "a listing stays open");
+    return open;
 }
 
-// Two checks after the unmount that ended handle's transfer.
-static void stream_check_ended(const stream_abi *abi, int64_t handle, stream_check_fn check) {
+// Four checks after the unmount that ended what was left open.
+static void stream_check_ended(const stream_abi *abi, stream_open open, stream_check_fn check) {
     char *err = NULL;
     char byte;
     size_t n = 7;
-    int rc = abi->read(handle, &byte, 1, &n, &err);
+    int rc = abi->read(open.download, &byte, 1, &n, &err);
     check(rc == 1 && n == 0 && err != NULL && strstr(err, "unmounted") != NULL,
           "a read after unmount says the transfer ended");
     if (err) abi->free_string(err);
-    check(abi->close_transfer(handle, NULL) == 0, "the ended handle is released");
+    err = NULL;
+    check(abi->close_transfer(open.download, NULL) == 0, "the ended download is released");
+    char *json = NULL;
+    rc = abi->list_next(open.listing, 1, &json, &err);
+    check(rc == 1 && json == NULL && err != NULL && strstr(err, "unmounted") != NULL,
+          "a listing after unmount says it ended");
+    if (err) abi->free_string(err);
+    check(abi->close_list(open.listing, NULL) == 0, "the ended listing is released");
 }
 
 #endif
