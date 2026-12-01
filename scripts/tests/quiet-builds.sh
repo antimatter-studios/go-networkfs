@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 #
-# quiet-builds.sh — a quiet image build says nothing, and says everything when it fails.
+# quiet-builds.sh — a quiet image build says nothing, and shows bounded diagnostics when it fails.
 #
 # `docker build -q` still prints the legacy builder's deprecation notice, four
 # lines on stderr, for every image. Eleven servers and the runner made a
@@ -15,6 +15,9 @@ cat > "$sandbox/bin/docker" <<'SH'
 #!/usr/bin/env bash
 if [ "$1" = build ]; then
     printf 'DEPRECATED: The legacy builder is deprecated\n' >&2
+    if [ "${FAKE_BUILD_NOISY:-0}" -eq 1 ]; then
+        awk 'BEGIN { for (i = 0; i < 10000; i++) print "repeated build progress" }' >&2
+    fi
     [ "${FAKE_BUILD_EXIT:-0}" -eq 0 ] || echo "build step failed" >&2
     exit "${FAKE_BUILD_EXIT:-0}"
 fi
@@ -26,6 +29,7 @@ export PATH="$sandbox/bin:$PATH"
 failures=0
 fail() { printf '  FAIL  %s\n' "$1"; failures=$((failures + 1)); }
 
+. "$ROOT/scripts/quiet-docker-build.sh"
 fn="$(sed -n '/^build_image() {/,/^}/p' "$ROOT/scripts/servers.sh")"
 [ -n "$fn" ] || fail "servers.sh defines build_image"
 
@@ -40,8 +44,17 @@ out="$(FAKE_BUILD_EXIT=9 run_build_image)" || status=$?
 [ "$status" -eq 9 ] || fail "a failed server image build keeps its exit status ($status)"
 case "$out" in *"build step failed"*) ;; *) fail "a failed server image build shows why" ;; esac
 
+status=0
+out="$(FAKE_BUILD_NOISY=1 FAKE_BUILD_EXIT=9 run_build_image)" || status=$?
+[ "$status" -eq 9 ] || fail "a noisy failure keeps its exit status ($status)"
+[ "${#out}" -lt 16500 ] || fail "a noisy failure is bounded"
+case "$out" in
+    DEPRECATED*"[... docker build output omitted ...]"*"build step failed") ;;
+    *) fail "a noisy failure keeps its head, omission marker and tail" ;;
+esac
+
 # The runner image, built by docker-suite.sh.
-cp "$ROOT/scripts/docker-suite.sh" "$ROOT/scripts/test-env.sh" "$sandbox/repo/scripts/"
+cp "$ROOT/scripts/"{docker-suite,test-env,quiet-docker-build}.sh "$sandbox/repo/scripts/"
 printf '#!/usr/bin/env bash\nexit 0\n' > "$sandbox/repo/scripts/servers.sh"
 chmod +x "$sandbox/repo/scripts/servers.sh"
 out="$(bash "$sandbox/repo/scripts/docker-suite.sh" 2>&1)" || fail "a good suite run succeeds"

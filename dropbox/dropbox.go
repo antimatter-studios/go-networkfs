@@ -8,7 +8,6 @@
 package dropbox
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -16,6 +15,8 @@ import (
 	"regexp"
 	"strings"
 
+	"github.com/antimatter-studios/go-networkfs/internal/bodylimit"
+	"github.com/antimatter-studios/go-networkfs/internal/uploadbuffer"
 	"github.com/antimatter-studios/go-networkfs/pkg/api"
 	"github.com/antimatter-studios/go-networkfs/pkg/fsutil"
 	dbx "github.com/dropbox/dropbox-sdk-go-unofficial/v6/dropbox"
@@ -117,7 +118,7 @@ func (d *DropboxDriver) Mount(mountID int, config map[string]string) error {
 		// Wrap the OAuth-refreshing client so our CountingTransport
 		// sees every request (including the silent token-refresh POSTs
 		// the oauth2 transport issues).
-		httpClient := api.WrapHTTPClient(oauthConf.Client(context.Background(), tok), d.stats)
+		httpClient := dropboxHTTPClient(oauthConf.Client(context.Background(), tok), d.stats)
 		cfg := dbx.Config{
 			Client:   httpClient,
 			LogLevel: dbx.LogInfo,
@@ -134,7 +135,7 @@ func (d *DropboxDriver) Mount(mountID int, config map[string]string) error {
 		// the Bearer header from cfg.Token).
 		cfg := dbx.Config{
 			Token:    legacyToken,
-			Client:   api.WrapHTTPClient(nil, d.stats),
+			Client:   dropboxHTTPClient(nil, d.stats),
 			LogLevel: dbx.LogInfo,
 		}
 		applyAPIBase(&cfg, config["api_base_url"])
@@ -314,17 +315,15 @@ func (d *DropboxDriver) OpenFile(mountID int, path string) (io.ReadCloser, error
 	return content, nil
 }
 
-// CreateFile returns a writer for file creation.
-// Dropbox's Upload requires the reader at call time, so we buffer Write()
-// calls and flush via client.Upload in Close().
+// dropboxWriter stages data until Close commits the upload.
 type dropboxWriter struct {
-	buf    bytes.Buffer
+	buf    uploadbuffer.Buffer
 	driver *DropboxDriver
 	path   string
 	closed bool
 }
 
-func (w *dropboxWriter) Write(p []byte) (n int, err error) {
+func (w *dropboxWriter) Write(p []byte) (int, error) {
 	if w.closed {
 		return 0, fmt.Errorf("writer closed")
 	}
@@ -336,11 +335,12 @@ func (w *dropboxWriter) Close() error {
 		return nil
 	}
 	w.closed = true
-
-	arg := files.NewUploadArg(dbxPath(w.path))
-	arg.Mode.Tag = "overwrite"
-	_, err := w.driver.client.Upload(arg, &w.buf)
-	return wrapDbxError(err)
+	return w.buf.Finish(func(data *io.SectionReader) error {
+		arg := files.NewUploadArg(dbxPath(w.path))
+		arg.Mode.Tag = "overwrite"
+		_, err := w.driver.client.Upload(arg, &uploadBody{data})
+		return wrapDbxError(err)
+	})
 }
 
 func (d *DropboxDriver) CreateFile(mountID int, path string) (io.WriteCloser, error) {
@@ -434,7 +434,7 @@ func (d *DropboxDriver) GetThumbnail(mountID int, path string, sizePx int) ([]by
 	}
 	defer content.Close()
 
-	data, err := io.ReadAll(content)
+	data, err := bodylimit.Read(content, bodylimit.Thumbnail)
 	if err != nil {
 		return nil, wrapDbxError(err)
 	}

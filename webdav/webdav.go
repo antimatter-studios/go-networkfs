@@ -13,7 +13,6 @@
 package webdav
 
 import (
-	"bytes"
 	"crypto/rand"
 	"fmt"
 	"io"
@@ -25,6 +24,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/antimatter-studios/go-networkfs/internal/uploadbuffer"
 	"github.com/antimatter-studios/go-networkfs/pkg/api"
 	"github.com/antimatter-studios/go-networkfs/pkg/fsutil"
 	"github.com/studio-b12/gowebdav"
@@ -330,11 +330,9 @@ func (d *WebDAVDriver) OpenFile(mountID int, path string) (rc io.ReadCloser, err
 	return stream, nil
 }
 
-// CreateFile returns a buffered writer that uploads on Close().
-// gowebdav's Write takes a full byte slice, so we buffer in memory —
-// same pattern used by the FTP driver's ftpWriter.
+// webdavWriter stages data for a PUT followed by a committing MOVE.
 type webdavWriter struct {
-	buf    bytes.Buffer
+	buf    uploadbuffer.Buffer
 	driver *WebDAVDriver
 	path   string
 	closed bool
@@ -348,7 +346,7 @@ type webdavWriter struct {
 	// upload PUTs the buffered contents to the temporary resource (a full
 	// server path). CreateFile's creates missing parent directories as
 	// gowebdav's Write does; CreateFileIfMatch's creates nothing (#90).
-	upload func(fullTemporary string, data []byte) error
+	upload func(fullTemporary string, data *io.SectionReader) error
 }
 
 // Revision implements api.RevisionWriter.
@@ -374,6 +372,10 @@ func (w *webdavWriter) Close() (err error) {
 	}
 	w.closed = true
 
+	return w.buf.Finish(w.save)
+}
+
+func (w *webdavWriter) save(data *io.SectionReader) error {
 	if w.driver == nil || w.driver.client == nil {
 		return api.ErrNotConnected
 	}
@@ -391,9 +393,13 @@ func (w *webdavWriter) Close() (err error) {
 	}
 	upload := w.upload
 	if upload == nil {
-		upload = func(full string, data []byte) error { return w.driver.client.Write(full, data, 0644) }
+		upload = func(full string, data *io.SectionReader) error {
+			client := gowebdav.NewAuthClient(w.driver.clientRoot, w.driver.auth)
+			client.SetTransport(w.driver.transport)
+			return writeUpload(client, full, data)
+		}
 	}
-	if err := upload(fullTemporary, w.buf.Bytes()); err != nil {
+	if err := upload(fullTemporary, data); err != nil {
 		return discard(err)
 	}
 	if err := w.commit(fullTemporary); err != nil {

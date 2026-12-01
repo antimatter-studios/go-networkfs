@@ -17,6 +17,9 @@ set -euo pipefail
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$REPO"
 
+# shellcheck source=scripts/quiet-docker-build.sh
+. "$REPO/scripts/quiet-docker-build.sh"
+
 # THE SIBLING IS MOUNTED, BECAUSE ../rust-fs-core DOES NOT EXIST IN THERE.
 #
 # The container runs `chore test:ci`, which runs rust-fs-core's tier.sh in
@@ -50,14 +53,7 @@ phase_done "servers up"
 if [ "${OUTPUT_BUDGET_VERBOSE:-0}" = 1 ]; then
     docker build -t "$RUNNER_IMAGE" -f .github/docker/testrunner/Dockerfile .
 else
-    # stderr is captured too: the legacy builder prints a deprecation notice
-    # there even with -q. A failed build shows everything it said.
-    build_status=0
-    build_out="$(docker build -q -t "$RUNNER_IMAGE" -f .github/docker/testrunner/Dockerfile . 2>&1)" || build_status=$?
-    if [ "$build_status" -ne 0 ]; then
-        printf '%s\n' "$build_out" >&2
-        exit "$build_status"
-    fi
+    quiet_docker_build -t "$RUNNER_IMAGE" -f .github/docker/testrunner/Dockerfile .
 fi
 phase_done "runner image"
 

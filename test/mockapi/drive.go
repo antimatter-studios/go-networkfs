@@ -11,7 +11,6 @@ package main
 import (
 	"encoding/json"
 	"fmt"
-	"io"
 	"net/http"
 	"strings"
 )
@@ -65,7 +64,10 @@ func registerDrive(mux *http.ServeMux, s *store) {
 				MimeType string   `json:"mimeType"`
 				Parents  []string `json:"parents"`
 			}
-			body, _ := io.ReadAll(r.Body)
+			body, ok := readFixtureBody(w, r)
+			if !ok {
+				return
+			}
 			_ = json.Unmarshal(body, &meta)
 
 			parent := "/"
@@ -74,7 +76,10 @@ func registerDrive(mux *http.ServeMux, s *store) {
 					parent = p
 				}
 			}
-			n := s.put(join(parent, meta.Name), meta.MimeType == folderMime, nil)
+			n := s.put(w, join(parent, meta.Name), meta.MimeType == folderMime, nil)
+			if n == nil {
+				return
+			}
 			writeJSON(w, http.StatusOK, fmt.Sprintf(`{"id":%q}`, n.id))
 			return
 		}
@@ -117,7 +122,10 @@ func registerDrive(mux *http.ServeMux, s *store) {
 			var meta struct {
 				Name string `json:"name"`
 			}
-			body, _ := io.ReadAll(r.Body)
+			body, ok := readFixtureBody(w, r)
+			if !ok {
+				return
+			}
 			_ = json.Unmarshal(body, &meta)
 
 			dest := path
@@ -146,7 +154,10 @@ func registerDrive(mux *http.ServeMux, s *store) {
 		id := strings.TrimPrefix(r.URL.Path, "/gdrive/upload/drive/v3/files")
 		id = strings.Trim(id, "/")
 
-		body, _ := io.ReadAll(r.Body)
+		body, ok := readFixtureBody(w, r)
+		if !ok {
+			return
+		}
 		meta, content := splitMultipart(body)
 
 		var m struct {
@@ -171,7 +182,10 @@ func registerDrive(mux *http.ServeMux, s *store) {
 			path = join(parent, m.Name)
 		}
 
-		n := s.put(path, false, content)
+		n := s.put(w, path, false, content)
+		if n == nil {
+			return
+		}
 		writeJSON(w, http.StatusOK, fmt.Sprintf(`{"id":%q}`, n.id))
 	}
 	mux.HandleFunc("/gdrive/upload/drive/v3/files", upload)

@@ -266,7 +266,7 @@ func TestIntegrationStreamingWrite(t *testing.T) {
 	for i := range chunk {
 		chunk[i] = byte(i)
 	}
-	total := 64 * 1024
+	total := 128 * 1024
 	for written := 0; written < total; written += len(chunk) {
 		if _, err := w.Write(chunk); err != nil {
 			t.Fatalf("write at %d: %v", written, err)

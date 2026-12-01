@@ -211,9 +211,9 @@ func (d *WebDAVDriver) move(fullOld, fullNew, oldRevision, newRevision string) e
 // recreate a directory another client removed before the save's conditional
 // MOVE is sent, and a create-only save would then succeed inside it (#90).
 // So the PUT goes through a client that sends it and nothing after it.
-func (d *WebDAVDriver) uploadIntoExistingDirectory(fullTemporary string, data []byte) error {
+func (d *WebDAVDriver) uploadIntoExistingDirectory(fullTemporary string, data *io.SectionReader) error {
 	client, recorder := d.conditionalClient(http.MethodPut, "")
-	err := client.Write(fullTemporary, data, 0644)
+	err := writeUpload(client, fullTemporary, data)
 	if recorder.status == http.StatusNotFound || recorder.status == http.StatusConflict {
 		return fmt.Errorf("webdav: PUT %s: %w: its parent collection does not exist (HTTP %d)",
 			fullTemporary, api.ErrNotFound, recorder.status)

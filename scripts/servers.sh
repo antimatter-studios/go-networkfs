@@ -43,6 +43,9 @@ set -euo pipefail
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$REPO"
 
+# shellcheck source=scripts/quiet-docker-build.sh
+. "$REPO/scripts/quiet-docker-build.sh"
+
 # `all` means these eleven: the containers, on one network, which is what the
 # runner container needs. s3-native is not in it — it is the same server twice.
 #
@@ -92,14 +95,7 @@ build_image() {   # $1 = tag, rest = docker build arguments
     if [ "$VERBOSE" = 1 ]; then
         docker build -t "$tag" "$@"
     else
-        # stderr is captured too: the legacy builder prints a deprecation
-        # notice there even with -q. A failed build shows everything it said.
-        local out status=0
-        out="$(docker build -q -t "$tag" "$@" 2>&1)" || status=$?
-        if [ "$status" -ne 0 ]; then
-            printf '%s\n' "$out" >&2
-            return "$status"
-        fi
+        quiet_docker_build -t "$tag" "$@"
     fi
 }
 

@@ -5,7 +5,7 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 sandbox="$(mktemp -d)"
 trap 'rm -rf "$sandbox"' EXIT
 mkdir -p "$sandbox/repo/scripts" "$sandbox/rust-fs-core" "$sandbox/bin"
-cp "$ROOT/scripts/docker-suite.sh" "$ROOT/scripts/test-env.sh" "$sandbox/repo/scripts/"
+cp "$ROOT/scripts/"{docker-suite,test-env,quiet-docker-build}.sh "$sandbox/repo/scripts/"
 cat > "$sandbox/repo/scripts/servers.sh" <<'SH'
 #!/usr/bin/env bash
 printf '%s\n' "$1" >> "$FAKE_SERVERS_LOG"
@@ -119,6 +119,7 @@ run_up_mockapi() {
         PATH="$sandbox/mock-bin:$PATH"
         REPO="$ROOT" VERBOSE=0
         . "$ROOT/scripts/test-env.sh"
+        . "$ROOT/scripts/quiet-docker-build.sh"
         eval "$(sed -n '/^build_image() {/,/^}/p; /^ensure_image() {/,/^}/p; /^compile_mockapi() {/,/^}/p; /^up_mockapi() {/,/^}/p' "$ROOT/scripts/servers.sh")"
         rm_container() { :; }
         wait_for_port() { :; }

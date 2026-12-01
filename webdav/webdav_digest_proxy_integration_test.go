@@ -27,6 +27,7 @@ package webdav
 
 import (
 	"crypto/rand"
+	"io"
 	"net/http"
 	"os"
 	"os/exec"
@@ -93,9 +94,25 @@ func runProxiedChild(t *testing.T) {
 	}
 	child := exec.Command(os.Args[0], "-test.run=^TestIntegrationDigestThroughForwardProxy$", "-test.count=1")
 	child.Env = env
-	out, err := child.CombinedOutput()
+	log, err := os.CreateTemp(t.TempDir(), "proxied-child-*")
 	if err != nil {
-		t.Fatalf("the proxied run failed (%v):\n%s", err, out)
+		t.Fatal(err)
+	}
+	defer log.Close()
+	child.Stdout, child.Stderr = log, log
+	if err := child.Run(); err != nil {
+		const part = 8 << 10
+		size, seekErr := log.Seek(0, io.SeekEnd)
+		if seekErr != nil {
+			t.Fatalf("the proxied run failed (%v), cannot read log: %v", err, seekErr)
+		}
+		if size <= 2*part {
+			output, _ := io.ReadAll(io.NewSectionReader(log, 0, size))
+			t.Fatalf("the proxied run failed (%v):\n%s", err, output)
+		}
+		head, _ := io.ReadAll(io.NewSectionReader(log, 0, part))
+		tail, _ := io.ReadAll(io.NewSectionReader(log, size-part, part))
+		t.Fatalf("the proxied run failed (%v):\n%s\n[... output omitted ...]\n%s", err, head, tail)
 	}
 }
 

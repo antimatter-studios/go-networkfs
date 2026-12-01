@@ -27,6 +27,23 @@ import (
 	"time"
 )
 
+// This is an in-memory fixture for small integration inputs.
+const (
+	fixtureBodyLimit  = 32 << 20
+	fixtureStoreLimit = 64 << 20
+	fixtureNodeLimit  = 4096
+	fixturePathLimit  = 4096
+)
+
+func readFixtureBody(w http.ResponseWriter, r *http.Request) ([]byte, bool) {
+	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, fixtureBodyLimit))
+	if err != nil {
+		http.Error(w, "could not read fixture request: "+err.Error(), http.StatusRequestEntityTooLarge)
+		return nil, false
+	}
+	return body, true
+}
+
 // node is one file or directory. Directories carry no bytes.
 type node struct {
 	name  string
@@ -42,6 +59,7 @@ type store struct {
 	mu     sync.Mutex
 	nodes  map[string]*node
 	nextID int
+	bytes  int
 }
 
 func newStore() *store {
@@ -68,25 +86,36 @@ func (s *store) byID(id string) (string, *node, bool) {
 	return "", nil, false
 }
 
-func (s *store) put(path string, dir bool, body []byte) *node {
+func (s *store) put(w http.ResponseWriter, path string, dir bool, body []byte) *node {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
 	path = normalise(path)
-	if existing, ok := s.nodes[path]; ok {
-		existing.body = body
-		existing.mtime = time.Now()
-		return existing
+	if len(path) > fixturePathLimit {
+		http.Error(w, "mock fixture path too long", http.StatusRequestURITooLong)
+		return nil
 	}
-	s.nextID++
-	n := &node{
-		name:  base(path),
-		dir:   dir,
-		body:  body,
-		id:    fmt.Sprintf("id-%d", s.nextID),
-		mtime: time.Now(),
+	existing := s.nodes[path]
+	size := s.bytes + len(body)
+	if existing != nil {
+		size -= len(existing.body)
 	}
+	if size > fixtureStoreLimit || (existing == nil && len(s.nodes) >= fixtureNodeLimit) {
+		http.Error(w, "mock fixture storage limit exceeded", http.StatusInsufficientStorage)
+		return nil
+	}
+	var id string
+	if existing != nil {
+		id = existing.id
+		dir = existing.dir
+	} else {
+		s.nextID++
+		id = fmt.Sprintf("id-%d", s.nextID)
+	}
+	path = strings.Clone(path)
+	n := &node{name: base(path), dir: dir, body: body, id: id, mtime: time.Now()}
 	s.nodes[path] = n
+	s.bytes = size
 	return n
 }
 
@@ -99,8 +128,9 @@ func (s *store) remove(path string) bool {
 		return false
 	}
 	// A directory takes its contents with it.
-	for p := range s.nodes {
+	for p, n := range s.nodes {
 		if p == path || strings.HasPrefix(p, path+"/") {
+			s.bytes -= len(n.body)
 			delete(s.nodes, p)
 		}
 	}
@@ -112,13 +142,24 @@ func (s *store) move(from, to string) bool {
 	defer s.mu.Unlock()
 
 	from, to = normalise(from), normalise(to)
+	if len(to) > fixturePathLimit {
+		return false
+	}
+	to = strings.Clone(to)
 	n, ok := s.nodes[from]
 	if !ok {
 		return false
 	}
+	if from == to {
+		return true
+	}
+	if old := s.nodes[to]; old != nil {
+		s.bytes -= len(old.body)
+	}
 	delete(s.nodes, from)
-	n.name = base(to)
-	s.nodes[to] = n
+	moved := *n
+	moved.name = base(to)
+	s.nodes[to] = &moved
 	return true
 }
 
@@ -234,7 +275,7 @@ func jsonArg(r *http.Request) map[string]any {
 	if h := r.Header.Get("Dropbox-API-Arg"); h != "" {
 		raw = []byte(h)
 	} else {
-		raw, _ = io.ReadAll(r.Body)
+		raw, _ = io.ReadAll(io.LimitReader(r.Body, 1<<20))
 	}
 	out := map[string]any{}
 	_ = json.Unmarshal(raw, &out)
@@ -258,35 +299,67 @@ func decodeJSON(data []byte, v any) error {
 func registerUpload(mux *http.ServeMux, s *store) {
 	var mu sync.Mutex
 	partial := map[string][]byte{}
+	partialBytes := 0
 
 	mux.HandleFunc("/onedrive/upload", func(w http.ResponseWriter, r *http.Request) {
 		path := normalise(r.URL.Query().Get("path"))
-		body, _ := io.ReadAll(r.Body)
-
-		mu.Lock()
-		partial[path] = append(partial[path], body...)
-		total := partial[path]
-		mu.Unlock()
-
-		// "bytes a-b/total": the upload is finished when b+1 == total.
-		done := true
-		if cr := r.Header.Get("Content-Range"); cr != "" {
-			var first, last, size int
-			if _, err := fmt.Sscanf(cr, "bytes %d-%d/%d", &first, &last, &size); err == nil {
-				done = last+1 >= size
+		if len(path) > fixturePathLimit {
+			http.Error(w, "mock fixture path too long", http.StatusRequestURITooLong)
+			return
+		}
+		path = strings.Clone(path)
+		var first, last, size int
+		ranges := r.Header.Get("Content-Range")
+		if ranges != "" {
+			if _, err := fmt.Sscanf(ranges, "bytes %d-%d/%d", &first, &last, &size); err != nil ||
+				first < 0 || last < first || last >= size || size > fixtureBodyLimit {
+				http.Error(w, "invalid or oversized fixture range", http.StatusRequestEntityTooLarge)
+				return
 			}
 		}
+
+		body, ok := readFixtureBody(w, r)
+		if !ok {
+			return
+		}
+		if ranges == "" {
+			size = len(body)
+			last = size - 1
+		}
+		if len(body) != last+1-first {
+			http.Error(w, "fixture chunk does not match range", http.StatusBadRequest)
+			return
+		}
+		mu.Lock()
+		previous := partial[path]
+		if first != len(previous) {
+			mu.Unlock()
+			http.Error(w, "unexpected fixture chunk offset", http.StatusConflict)
+			return
+		}
+		done := last+1 == size
+		if !done && (partialBytes+len(body) > fixtureStoreLimit ||
+			(previous == nil && len(partial) >= fixtureNodeLimit)) {
+			mu.Unlock()
+			http.Error(w, "mock fixture upload limit exceeded", http.StatusInsufficientStorage)
+			return
+		}
+		total := append(previous, body...)
+		if done {
+			partialBytes -= len(previous)
+			delete(partial, path)
+		} else {
+			partialBytes += len(body)
+			partial[path] = total
+		}
+		mu.Unlock()
 
 		if !done {
 			w.WriteHeader(http.StatusAccepted)
 			return
 		}
-
-		mu.Lock()
-		delete(partial, path)
-		mu.Unlock()
-
-		n := s.put(path, false, total)
-		writeJSON(w, http.StatusCreated, graphMeta(n))
+		if n := s.put(w, path, false, total); n != nil {
+			writeJSON(w, http.StatusCreated, graphMeta(n))
+		}
 	})
 }
