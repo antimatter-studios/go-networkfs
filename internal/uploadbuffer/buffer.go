@@ -44,6 +44,13 @@ func (b *Buffer) Write(p []byte) (int, error) {
 	return n, err
 }
 
+// Discard releases the staging buffer without uploading it. A staging write
+// error is of no account to an upload that is being abandoned.
+func (b *Buffer) Discard() error {
+	b.err = nil
+	return b.Finish(func(*io.SectionReader) error { return nil })
+}
+
 // Finish invokes upload with a seekable payload, then releases the staging
 // buffer. A staging write error prevents the remote upload from starting.
 func (b *Buffer) Finish(upload func(*io.SectionReader) error) (err error) {

@@ -121,14 +121,18 @@ func sftp_mount(mountID C.int, configJSON *C.char) C.int {
 	if err := jsonFromC(configJSON, &config); err != nil {
 		return -1 // Invalid JSON
 	}
+	// A mount replaces the driver's connection, so open transfers end first.
+	mounts.DetachAll()
 	if err := driver.Mount(int(mountID), config); err != nil {
 		return 1 // Mount failed
 	}
+	mounts.Attach(int(mountID), driver)
 	return 0
 }
 
 //export sftp_unmount
 func sftp_unmount(mountID C.int) C.int {
+	mounts.DetachAll()
 	if err := driver.Unmount(int(mountID)); err != nil {
 		return 1
 	}

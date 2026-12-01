@@ -9,6 +9,7 @@ package ftp
 
 import (
 	"crypto/tls"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -448,6 +449,23 @@ type ftpWriter struct {
 
 func (w *ftpWriter) Write(p []byte) (int, error) {
 	return w.pw.Write(p)
+}
+
+// errUploadAborted ends the data the server is receiving with a failure, so
+// it is not taken for the whole file.
+var errUploadAborted = errors.New("ftp: upload aborted")
+
+// Abort implements api.Aborter. The server has been receiving the file since
+// CreateFile, so what it keeps of it is its own affair.
+func (w *ftpWriter) Abort() error {
+	w.once.Do(func() {
+		w.pw.CloseWithError(errUploadAborted)
+		w.err = <-w.done
+		if w.err == nil {
+			w.err = errUploadAborted
+		}
+	})
+	return api.ErrPartialWrite
 }
 
 // Close ends the upload and waits for it to finish.

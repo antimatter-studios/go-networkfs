@@ -359,6 +359,16 @@ func (w *webdavWriter) Write(p []byte) (n int, err error) {
 	return w.buf.Write(p)
 }
 
+// Abort implements api.Aborter: the staged upload is dropped before any of
+// it is sent.
+func (w *webdavWriter) Abort() error {
+	if w.closed {
+		return nil
+	}
+	w.closed = true
+	return w.buf.Discard()
+}
+
 func (w *webdavWriter) Close() (err error) {
 	defer func() {
 		if r := recover(); r != nil {

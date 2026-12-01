@@ -1,0 +1,479 @@
+// pkg/api/transfer.go - Streaming file transfers.
+//
+// A transfer is one open file, read or written a caller's buffer at a time,
+// so that neither this library nor its caller holds the file whole. The C
+// archives export it as <prefix>_open_read, _read, _open_write, _write,
+// _commit, _abort and _close.
+
+package api
+
+import (
+	"errors"
+	"io"
+	"sync"
+)
+
+// TransferChunk is the most a transfer holds of a file's contents: one read
+// returns at most this much, and a longer write is passed on in pieces.
+const TransferChunk = 256 << 10
+
+var (
+	// ErrPartialWrite reports that an upload was abandoned after bytes may
+	// have reached the remote file: it may be missing, shorter or unchanged.
+	ErrPartialWrite = errors.New("upload abandoned: the remote file may be partly written")
+
+	// ErrTransferEnded reports a transfer whose mount was unmounted or
+	// replaced while it was open.
+	ErrTransferEnded = errors.New("transfer ended: its mount was unmounted or replaced")
+
+	// ErrTransferClosed reports a transfer already committed, aborted or
+	// closed, or a number that names none.
+	ErrTransferClosed = errors.New("no such open transfer")
+
+	// ErrWrongDirection reports a read of an upload, or a write, commit of a
+	// download, or a close of an upload, which must be committed or aborted.
+	ErrWrongDirection = errors.New("the transfer was not opened for this operation")
+)
+
+// Aborter is implemented by a writer that can discard its upload before it
+// reaches the server. A nil return means the remote path is as it was before
+// CreateFile.
+type Aborter interface {
+	Abort() error
+}
+
+// AbortWrite abandons the upload writer was returned for. It returns nil when
+// the remote file is untouched, and an error wrapping ErrPartialWrite when it
+// may not be: a writer that sends bytes as they are written cannot take them
+// back.
+func AbortWrite(writer io.WriteCloser) error {
+	if aborter, ok := writer.(Aborter); ok {
+		return aborter.Abort()
+	}
+	return errors.Join(ErrPartialWrite, writer.Close())
+}
+
+// transferSet is the transfers open on one mount. Operations on them hold
+// gate for reading; ending the mount holds it for writing, so a transfer is
+// never torn down under a read or a write.
+type transferSet struct {
+	gate sync.RWMutex
+
+	mu    sync.Mutex
+	ended bool
+	open  map[*Transfer]struct{}
+}
+
+// add records t, unless the mount has already ended.
+func (s *transferSet) add(t *Transfer) bool {
+	s.gate.RLock()
+	defer s.gate.RUnlock()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.ended {
+		return false
+	}
+	if s.open == nil {
+		s.open = make(map[*Transfer]struct{})
+	}
+	s.open[t] = struct{}{}
+	return true
+}
+
+func (s *transferSet) remove(t *Transfer) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	delete(s.open, t)
+}
+
+// end waits for the operations in progress, then abandons every open
+// transfer: downloads are closed and uploads aborted, never committed.
+func (s *transferSet) end() {
+	s.gate.Lock()
+	defer s.gate.Unlock()
+	s.mu.Lock()
+	open := s.open
+	s.open, s.ended = nil, true
+	s.mu.Unlock()
+	for t := range open {
+		t.mu.Lock()
+		t.revoked = true
+		t.abandoned = t.release()
+		t.mu.Unlock()
+	}
+}
+
+// Transfer is one file open for reading or for writing. Open one with
+// MountManager.OpenReader or OpenWriter. It is safe for concurrent use,
+// and runs one operation at a time.
+//
+// A transfer does not hold its mount: unmounting the mount, or replacing it,
+// waits for the operation in progress and then abandons the transfer, whose
+// later operations return ErrTransferEnded.
+type Transfer struct {
+	set       *transferSet
+	uploading bool
+
+	mu     sync.Mutex
+	reader io.ReadCloser  // nil once closed
+	writer io.WriteCloser // nil once closed
+	chunk  []byte
+	// err is the first failure; every later read, write or commit returns it.
+	err      error
+	complete bool // a download that reached its end and closed cleanly
+	done     bool // committed, aborted or closed by the caller
+	revoked  bool
+	// abandoned is what abandoning a revoked transfer reported.
+	abandoned error
+}
+
+// begin locks the transfer for one operation of the given direction.
+func (t *Transfer) begin(uploading bool) (func(), error) {
+	t.set.gate.RLock()
+	t.mu.Lock()
+	unlock := func() {
+		t.mu.Unlock()
+		t.set.gate.RUnlock()
+	}
+	var err error
+	switch {
+	case t.revoked:
+		err = ErrTransferEnded
+	case t.done:
+		err = ErrTransferClosed
+	case t.uploading != uploading:
+		err = ErrWrongDirection
+	}
+	if err != nil {
+		unlock()
+		return nil, err
+	}
+	return unlock, nil
+}
+
+func (t *Transfer) buffer(n int) []byte {
+	if t.chunk == nil {
+		t.chunk = make([]byte, TransferChunk)
+	}
+	return t.chunk[:min(n, len(t.chunk))]
+}
+
+// Read reads the next bytes of a download into p, at most TransferChunk of
+// them. It returns io.EOF, with no bytes, only when the whole file has been
+// delivered and the driver's reader closed without error. After any other
+// error the bytes already delivered are a prefix of the file, never the file.
+func (t *Transfer) Read(p []byte) (int, error) {
+	unlock, err := t.begin(false)
+	if err != nil {
+		return 0, err
+	}
+	defer unlock()
+	switch {
+	case t.err != nil:
+		return 0, t.err
+	case t.complete:
+		return 0, io.EOF
+	case len(p) == 0:
+		return 0, nil
+	}
+	buf := t.buffer(len(p))
+	for empty := 0; ; empty++ {
+		n, err := t.reader.Read(buf)
+		copy(p, buf[:n])
+		// Only io.EOF itself ends a download cleanly: a body cut short of
+		// its length is io.ErrUnexpectedEOF, a failure.
+		switch {
+		case err == io.EOF:
+			closeErr := t.reader.Close()
+			t.reader = nil
+			if closeErr != nil {
+				t.err = closeErr
+			} else {
+				t.complete = true
+			}
+		case err != nil:
+			t.err = err
+		case n == 0:
+			if empty < 100 {
+				continue
+			}
+			t.err = io.ErrNoProgress
+		}
+		switch {
+		case n > 0:
+			return n, nil
+		case t.err != nil:
+			return 0, t.err
+		}
+		return 0, io.EOF
+	}
+}
+
+// Write sends all of p to an upload, or fails. A failed upload cannot be
+// committed.
+func (t *Transfer) Write(p []byte) error {
+	unlock, err := t.begin(true)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	if t.err != nil {
+		return t.err
+	}
+	for len(p) > 0 {
+		// The driver is handed a copy: p may be a caller's C buffer.
+		buf := t.buffer(len(p))
+		copy(buf, p)
+		n, err := t.writer.Write(buf)
+		if err == nil && n != len(buf) {
+			err = io.ErrShortWrite
+		}
+		if err != nil {
+			t.err = err
+			return err
+		}
+		p = p[len(buf):]
+	}
+	return nil
+}
+
+// Commit publishes an upload and ends the transfer, whatever it returns. Only
+// a nil return means the file was written. An upload whose Write failed is
+// aborted instead, and Commit returns that failure.
+func (t *Transfer) Commit() error {
+	unlock, err := t.begin(true)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	t.done = true
+	t.set.remove(t)
+	if t.err != nil {
+		return errors.Join(t.err, t.release())
+	}
+	writer := t.writer
+	t.writer, t.chunk = nil, nil
+	return writer.Close()
+}
+
+// Close ends a download. An upload is refused with ErrWrongDirection and
+// stays open: it must be committed or aborted.
+func (t *Transfer) Close() error {
+	if t.uploading {
+		return ErrWrongDirection
+	}
+	return t.Abort()
+}
+
+// Abort ends the transfer without publishing anything. For an upload it
+// returns nil when the remote file is untouched and an error wrapping
+// ErrPartialWrite when it may not be, including when the mount's end already
+// abandoned it.
+func (t *Transfer) Abort() error {
+	t.set.gate.RLock()
+	defer t.set.gate.RUnlock()
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.done {
+		return ErrTransferClosed
+	}
+	t.done = true
+	if t.revoked {
+		return t.abandoned
+	}
+	t.set.remove(t)
+	return t.release()
+}
+
+// release closes or aborts what is still open. t.mu is held.
+func (t *Transfer) release() error {
+	reader, writer := t.reader, t.writer
+	t.reader, t.writer, t.chunk = nil, nil, nil
+	switch {
+	case writer != nil:
+		return AbortWrite(writer)
+	case reader != nil:
+		return reader.Close()
+	}
+	return nil
+}
+
+// OpenReader opens path on the mount for a streaming download.
+func (m *MountManager) OpenReader(mountID int, path string) (*Transfer, error) {
+	entry, release, ok := m.lease(mountID)
+	if !ok {
+		return nil, ErrMountNotFound
+	}
+	defer release()
+	reader, err := entry.driver.OpenFile(mountID, path)
+	if err != nil {
+		return nil, err
+	}
+	t := &Transfer{set: &entry.transfers, reader: reader}
+	if !entry.transfers.add(t) {
+		return nil, errors.Join(ErrTransferEnded, reader.Close())
+	}
+	return t, nil
+}
+
+// OpenWriter opens path on the mount for a streaming upload.
+func (m *MountManager) OpenWriter(mountID int, path string) (*Transfer, error) {
+	entry, release, ok := m.lease(mountID)
+	if !ok {
+		return nil, ErrMountNotFound
+	}
+	defer release()
+	writer, err := entry.driver.CreateFile(mountID, path)
+	if err != nil {
+		return nil, err
+	}
+	t := &Transfer{set: &entry.transfers, uploading: true, writer: writer}
+	if !entry.transfers.add(t) {
+		return nil, errors.Join(ErrTransferEnded, AbortWrite(writer))
+	}
+	return t, nil
+}
+
+// Statuses the C archives' transfer exports return.
+const (
+	TransferOK     = 0
+	TransferFailed = 1
+	// TransferEnd is _read's status once the whole file has been delivered.
+	TransferEnd = 2
+	// TransferPartial is _abort's status when the remote file may be partly
+	// written.
+	TransferPartial = 2
+)
+
+// Handles numbers open transfers for callers that cannot hold a Go pointer.
+// A number is never reused.
+type Handles struct {
+	manager *MountManager
+
+	mu   sync.Mutex
+	last int64
+	open map[int64]*Transfer
+}
+
+// NewHandles numbers transfers on the mounts of manager.
+func NewHandles(manager *MountManager) *Handles {
+	return &Handles{manager: manager, open: make(map[int64]*Transfer)}
+}
+
+func (h *Handles) put(t *Transfer, err error) (int64, error) {
+	if err != nil {
+		return 0, err
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.last++
+	h.open[h.last] = t
+	return h.last, nil
+}
+
+func (h *Handles) get(handle int64) (*Transfer, error) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	t, ok := h.open[handle]
+	if !ok {
+		return nil, ErrTransferClosed
+	}
+	return t, nil
+}
+
+func (h *Handles) forget(handle int64) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	delete(h.open, handle)
+}
+
+// OpenRead opens a download and returns its handle, never 0.
+func (h *Handles) OpenRead(mountID int, path string) (int64, error) {
+	return h.put(h.manager.OpenReader(mountID, path))
+}
+
+// OpenWrite opens an upload and returns its handle, never 0.
+func (h *Handles) OpenWrite(mountID int, path string) (int64, error) {
+	return h.put(h.manager.OpenWriter(mountID, path))
+}
+
+// Read is Transfer.Read with a C status: TransferOK with n bytes,
+// TransferEnd, or TransferFailed.
+func (h *Handles) Read(handle int64, p []byte) (n, status int, err error) {
+	t, err := h.get(handle)
+	if err != nil {
+		return 0, TransferFailed, err
+	}
+	n, err = t.Read(p)
+	switch {
+	case err == nil:
+		return n, TransferOK, nil
+	case err == io.EOF:
+		return n, TransferEnd, nil
+	}
+	return n, TransferFailed, err
+}
+
+// Write is Transfer.Write with a C status.
+func (h *Handles) Write(handle int64, p []byte) (int, error) {
+	t, err := h.get(handle)
+	if err == nil {
+		err = t.Write(p)
+	}
+	if err != nil {
+		return TransferFailed, err
+	}
+	return TransferOK, nil
+}
+
+// Commit commits an upload and releases its handle. A handle that names a
+// download is left open.
+func (h *Handles) Commit(handle int64) (int, error) {
+	t, err := h.get(handle)
+	if err != nil {
+		return TransferFailed, err
+	}
+	err = t.Commit()
+	if !errors.Is(err, ErrWrongDirection) {
+		h.forget(handle)
+	}
+	if err != nil {
+		return TransferFailed, err
+	}
+	return TransferOK, nil
+}
+
+// Abort abandons a transfer and releases its handle: TransferOK when the
+// remote file is untouched, TransferPartial when it may be partly written.
+func (h *Handles) Abort(handle int64) (int, error) {
+	t, err := h.get(handle)
+	if err != nil {
+		return TransferFailed, err
+	}
+	err = t.Abort()
+	h.forget(handle)
+	switch {
+	case err == nil:
+		return TransferOK, nil
+	case errors.Is(err, ErrPartialWrite):
+		return TransferPartial, err
+	}
+	return TransferFailed, err
+}
+
+// Close ends a download and releases its handle. A handle that names an
+// upload is left open.
+func (h *Handles) Close(handle int64) (int, error) {
+	t, err := h.get(handle)
+	if err != nil {
+		return TransferFailed, err
+	}
+	err = t.Close()
+	if !errors.Is(err, ErrWrongDirection) {
+		h.forget(handle)
+	}
+	if err != nil {
+		return TransferFailed, err
+	}
+	return TransferOK, nil
+}

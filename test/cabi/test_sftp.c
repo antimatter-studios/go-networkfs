@@ -15,6 +15,7 @@
 #include <string.h>
 
 #include "libsftp.h"
+#include "stream_check.h"
 
 static int failures = 0;
 static int checks = 0;
@@ -28,14 +29,14 @@ static int checks = 0;
 //
 // TWO NUMBERS, because a skip is right on a laptop with no servers up and
 // wrong in the job whose whole reason for existing is that the servers are
-// there. Without CABI_CONFIG the mounted round trip does not run and 17
-// checks is the honest total; with it, all 28 must.
+// there. Without CABI_CONFIG the mounted round trip does not run and 19
+// checks is the honest total; with it, all 37 must.
 //
 // EQUALITY, NOT "AT LEAST". A check added without moving the number is an
 // unreviewed change to what this file claims to prove, and it is exactly as
 // interesting as one removed. Raise it in the same commit that adds the check.
-#define EXPECTED_CHECKS_OFFLINE 17
-#define EXPECTED_CHECKS_MOUNTED 28
+#define EXPECTED_CHECKS_OFFLINE 19
+#define EXPECTED_CHECKS_MOUNTED 37
 
 static void check(int cond, const char *what) {
     checks++;
@@ -109,6 +110,8 @@ static void test_operations_unmounted(void) {
     check(sftp_unmount(99) == 0, "unmount of a never-mounted driver succeeds");
 }
 
+static const stream_abi streams_abi = NETWORKFS_STREAM_ABI(sftp);
+
 // Mounted round trip.
 //
 // Everything above only reaches the failure paths. The success paths are where
@@ -173,7 +176,11 @@ static void test_mounted_round_trip(void) {
     if (listing) sftp_free(listing);
 
     check(sftp_remove(id, (char *)path) == 0, "remove succeeds");
+    const char *streamed = "/cabi-sftp-streamed.bin";
+    int64_t live = stream_check_mounted(&streams_abi, id, streamed, 2, check);
+
     check(sftp_unmount(id) == 0, "unmount succeeds");
+    stream_check_ended(&streams_abi, live, check);
 }
 
 // The contract is that the caller frees what it is given. Repeating it is what
@@ -202,6 +209,7 @@ int main(void) {
     test_writefile_unmounted();
     test_operations_unmounted();
     test_free_contract_under_repetition();
+    stream_check_unmounted(&streams_abi, check);
     test_mounted_round_trip();
 
     printf("sftp: %d checks, %d failures\n", checks, failures);

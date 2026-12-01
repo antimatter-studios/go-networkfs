@@ -191,6 +191,30 @@ func mount(tb testing.TB, ft *testFTP) *FTPDriver {
 	return d
 }
 
+// An aborted upload never ends the transfer cleanly, and says the remote file
+// may be partly written. The mount serves the next operation.
+func TestIntegrationAbortedUpload(t *testing.T) {
+	ft := startFTPServer(t)
+	d := mount(t, ft)
+
+	writer, err := d.CreateFile(7, "/aborted.bin")
+	if err != nil {
+		t.Fatalf("CreateFile: %v", err)
+	}
+	if _, err := writer.Write(bytes.Repeat([]byte{1}, 1<<20)); err != nil {
+		t.Fatalf("write: %v", err)
+	}
+	if err := api.AbortWrite(writer); !errors.Is(err, api.ErrPartialWrite) {
+		t.Fatalf("abort = %v, want ErrPartialWrite", err)
+	}
+	if err := writer.Close(); err == nil {
+		t.Error("Close after an abort reported success")
+	}
+	if _, err := d.ListDir(7, "/"); err != nil {
+		t.Errorf("the mount after an abort: %v", err)
+	}
+}
+
 func TestIntegrationListDirEmpty(t *testing.T) {
 	ft := startFTPServer(t)
 	d := mount(t, ft)

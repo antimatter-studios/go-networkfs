@@ -309,6 +309,16 @@ func (w *gdriveWriter) Write(p []byte) (int, error) {
 	return w.buf.Write(p)
 }
 
+// Abort implements api.Aborter: the staged upload is dropped before any of
+// it is sent.
+func (w *gdriveWriter) Abort() error {
+	if w.closed {
+		return nil
+	}
+	w.closed = true
+	return w.buf.Discard()
+}
+
 func (w *gdriveWriter) Close() error {
 	if w.closed {
 		return nil

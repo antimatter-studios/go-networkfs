@@ -121,14 +121,18 @@ func onedrive_mount(mountID C.int, configJSON *C.char) C.int {
 	if err := jsonFromC(configJSON, &config); err != nil {
 		return -1
 	}
+	// A mount replaces the driver's connection, so open transfers end first.
+	mounts.DetachAll()
 	if err := driver.Mount(int(mountID), config); err != nil {
 		return 1
 	}
+	mounts.Attach(int(mountID), driver)
 	return 0
 }
 
 //export onedrive_unmount
 func onedrive_unmount(mountID C.int) C.int {
+	mounts.DetachAll()
 	if err := driver.Unmount(int(mountID)); err != nil {
 		return 1
 	}

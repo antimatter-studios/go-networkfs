@@ -477,6 +477,15 @@ func (w *uploadWriter) Close() error {
 	return w.driver.uploadSession(context.Background(), w.path, w.temp, w.tempSz)
 }
 
+// Abort implements api.Aborter: the staged upload is dropped before any of it
+// is sent.
+func (w *uploadWriter) Abort() error {
+	w.closed = true
+	w.buf = bytes.Buffer{}
+	w.cleanupTemp()
+	return nil
+}
+
 func (w *uploadWriter) cleanupTemp() {
 	if w.temp != nil {
 		name := w.temp.Name()
