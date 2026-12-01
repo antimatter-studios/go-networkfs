@@ -32,9 +32,10 @@ import (
 	"unsafe"
 
 	"github.com/antimatter-studios/go-networkfs/dropbox"
+	"github.com/antimatter-studios/go-networkfs/pkg/api"
 )
 
-var driver = &dropbox.DropboxDriver{}
+var driver api.Driver = &dropbox.DropboxDriver{}
 
 // --- local cgo marshaling helpers (see NOTE above) -------------------------
 

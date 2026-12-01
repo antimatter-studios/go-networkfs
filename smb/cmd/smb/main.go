@@ -31,10 +31,11 @@ import (
 	"encoding/json"
 	"unsafe"
 
+	"github.com/antimatter-studios/go-networkfs/pkg/api"
 	"github.com/antimatter-studios/go-networkfs/smb"
 )
 
-var driver = &smb.SMBDriver{}
+var driver api.Driver = &smb.SMBDriver{}
 
 // --- local cgo marshaling helpers (see NOTE above) -------------------------
 

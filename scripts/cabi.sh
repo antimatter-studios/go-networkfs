@@ -76,6 +76,18 @@ check_configs() {
     echo "cabi.sh: every driver in DRIVERS has a config: $DRIVERS"
 }
 
+# What the archive's exports report when a transfer fails (test/cabi/faults.c),
+# against the archive just built with the cabifaults tag. The WebDAV archive
+# holds a mount table rather than one driver to swap, and its own harness asks
+# the same against an HTTP fixture.
+cabi_faults() {   # $1 = driver
+    [ "$1" != webdav ] || return 0
+    # shellcheck disable=SC2086
+    $CC -DDRIVER="$1" -DDRIVER_HEADER="\"lib$1.h\"" -o "$CABI_DIR/drivers/faults_$1" \
+        test/cabi/faults.c -I"$CABI_DIR/drivers" "$CABI_DIR/drivers/lib$1.a" $CABI_LDLIBS
+    "$CABI_DIR/drivers/faults_$1"
+}
+
 cabi_drivers() {
     check_configs >/dev/null
     rm -rf "$CABI_DIR/drivers"
@@ -83,13 +95,14 @@ cabi_drivers() {
     for d in $DRIVERS; do
         [ -f "test/cabi/test_$d.c" ] || die "no harness test/cabi/test_$d.c for driver '$d'"
         mkdir -p "$CABI_DIR/drivers/cov-$d"
-        $GO build -cover -covermode=atomic -tags coverage -buildmode=c-archive \
+        $GO build -cover -covermode=atomic -tags coverage,cabifaults -buildmode=c-archive \
             -o "$CABI_DIR/drivers/lib$d.a" "./$d/cmd/$d"
         # shellcheck disable=SC2086  # CABI_LDLIBS is a word list on purpose
         $CC -DNETWORKFS_COVERAGE -o "$CABI_DIR/drivers/test_$d" "test/cabi/test_$d.c" \
             -I"$CABI_DIR/drivers" "$CABI_DIR/drivers/lib$d.a" $CABI_LDLIBS
         CABI_CONFIG="$(config_for "$d")" GOCOVERDIR="$CABI_DIR/drivers/cov-$d" \
             "$CABI_DIR/drivers/test_$d"
+        cabi_faults "$d"
         $GO tool covdata textfmt -i="$CABI_DIR/drivers/cov-$d" \
             -o "$CABI_DIR/drivers/$d.out"
     done

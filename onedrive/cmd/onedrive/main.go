@@ -29,9 +29,10 @@ import (
 	"unsafe"
 
 	"github.com/antimatter-studios/go-networkfs/onedrive"
+	"github.com/antimatter-studios/go-networkfs/pkg/api"
 )
 
-var driver = &onedrive.OneDriveDriver{}
+var driver api.Driver = &onedrive.OneDriveDriver{}
 
 // --- local cgo marshaling helpers (see NOTE above) -------------------------
 

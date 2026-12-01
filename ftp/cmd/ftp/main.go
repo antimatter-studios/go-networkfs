@@ -32,9 +32,10 @@ import (
 	"unsafe"
 
 	"github.com/antimatter-studios/go-networkfs/ftp"
+	"github.com/antimatter-studios/go-networkfs/pkg/api"
 )
 
-var driver = &ftp.FTPDriver{}
+var driver api.Driver = &ftp.FTPDriver{}
 
 // --- local cgo marshaling helpers (see NOTE above) -------------------------
 

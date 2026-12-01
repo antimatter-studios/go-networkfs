@@ -31,10 +31,11 @@ import (
 	"encoding/json"
 	"unsafe"
 
+	"github.com/antimatter-studios/go-networkfs/pkg/api"
 	"github.com/antimatter-studios/go-networkfs/sftp"
 )
 
-var driver = &sftp.SFTPDriver{}
+var driver api.Driver = &sftp.SFTPDriver{}
 
 // --- local cgo marshaling helpers (see NOTE above) -------------------------
 

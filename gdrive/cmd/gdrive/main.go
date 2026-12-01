@@ -29,9 +29,10 @@ import (
 	"unsafe"
 
 	"github.com/antimatter-studios/go-networkfs/gdrive"
+	"github.com/antimatter-studios/go-networkfs/pkg/api"
 )
 
-var driver = &gdrive.GDriveDriver{}
+var driver api.Driver = &gdrive.GDriveDriver{}
 
 // --- local cgo marshaling helpers (see NOTE above) -------------------------
 

@@ -26,10 +26,11 @@ import (
 	"encoding/json"
 	"unsafe"
 
+	"github.com/antimatter-studios/go-networkfs/pkg/api"
 	"github.com/antimatter-studios/go-networkfs/s3"
 )
 
-var driver = &s3.S3Driver{}
+var driver api.Driver = &s3.S3Driver{}
 
 // --- local cgo marshaling helpers (see NOTE above) -------------------------
 
