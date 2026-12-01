@@ -1,15 +1,15 @@
 package webdav
 
-// A directory listed as the server sends it (api.DirStreamer).
+// A directory listed as the server sends it (api.DirStreamer). ListDir is this
+// listing collected.
 //
-// gowebdav's ReadDir decodes a PROPFIND answer one response at a time and
-// gathers every one before it returns. The same request is made here, with
-// gowebdav's authenticator and this mount's transport, and each entry is handed
-// on as it is decoded, so a directory of any size costs one entry's memory.
-//
-// Entries are described as ListDir describes them. One thing differs: an answer
-// that ends early or cannot be decoded is an error here, where gowebdav stops
-// and returns what it had as the whole directory.
+// gowebdav's ReadDir is not used: an answer that ends early or cannot be
+// decoded stops its loop without an error, so it returns what had arrived as
+// the whole directory (#152). It also gathers every entry before it returns.
+// The same request is made here, with gowebdav's authenticator and this mount's
+// transport, and each entry is handed on as it is decoded, so a directory of
+// any size costs one entry's memory. Entries are described as gowebdav
+// describes them.
 
 import (
 	"context"
@@ -30,7 +30,7 @@ import (
 
 var _ api.DirStreamer = (*WebDAVDriver)(nil)
 
-// listingBody asks for what ListDir asks for.
+// listingBody asks for what gowebdav's ReadDir asks for.
 const listingBody = `<d:propfind xmlns:d='DAV:'>
 	<d:prop>
 		<d:displayname/>
@@ -117,7 +117,7 @@ func (d *WebDAVDriver) ListDirFunc(ctx context.Context, mountID int, path string
 	}
 	defer response.Body.Close()
 	if response.StatusCode != http.StatusMultiStatus {
-		return gowebdav.NewPathError("ReadDir", full, response.StatusCode)
+		return gowebdav.NewPathError("PROPFIND", full, response.StatusCode)
 	}
 
 	decoder := xml.NewDecoder(response.Body)
