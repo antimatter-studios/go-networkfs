@@ -1,19 +1,22 @@
 package webdav
 
-// A directory listed as the server sends it (api.DirStreamer). ListDir is this
-// listing collected.
+// Reading PROPFIND answers: a directory listed as the server sends it
+// (api.DirStreamer; ListDir is this listing collected), and one resource
+// described (stat).
 //
-// gowebdav's ReadDir is not used: an answer that ends early or cannot be
-// decoded stops its loop without an error, so it returns what had arrived as
-// the whole directory (#152). It also gathers every entry before it returns.
-// The same request is made here, with gowebdav's authenticator and this mount's
-// transport, and each entry is handed on as it is decoded, so a directory of
-// any size costs one entry's memory. Entries are described as gowebdav
-// describes them.
+// gowebdav's ReadDir and Stat are not used: an answer that ends early or cannot
+// be decoded stops their loop without an error. ReadDir then returns what had
+// arrived as the whole directory (#152), and Stat of an answer that described
+// nothing returns a nil file with a nil error (#154). ReadDir also gathers
+// every entry before it returns. The same requests are made here, with
+// gowebdav's authenticator and this mount's transport, and each response is
+// handed on as it is decoded, so a directory of any size costs one entry's
+// memory. Entries are described as gowebdav describes them.
 
 import (
 	"context"
 	"encoding/xml"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -30,8 +33,8 @@ import (
 
 var _ api.DirStreamer = (*WebDAVDriver)(nil)
 
-// listingBody asks for what gowebdav's ReadDir asks for.
-const listingBody = `<d:propfind xmlns:d='DAV:'>
+// propfindBody asks for what gowebdav's ReadDir and Stat ask for.
+const propfindBody = `<d:propfind xmlns:d='DAV:'>
 	<d:prop>
 		<d:displayname/>
 		<d:resourcetype/>
@@ -66,30 +69,105 @@ func (r *listedResponse) found() *listedProps {
 	return nil
 }
 
+// describe is what props says of a resource, under the name given. Its
+// revision is the entity tag exactly as the server sent it, W/ and all: the
+// weak tag a server gives a file changed in the last second and the strong one
+// it gives the same state later are two strings, and api.SameRevision is what
+// tells the caller they name one state (#94).
+func describe(name string, props *listedProps) api.FileInfo {
+	modified, err := time.Parse(time.RFC1123, props.Modified)
+	if err != nil {
+		modified = time.Unix(0, 0)
+	}
+	info := api.FileInfo{
+		Name:     name,
+		ModTime:  modified.Unix(),
+		Mode:     0664,
+		Revision: strings.TrimSpace(props.ETag),
+	}
+	if props.Collection.Local == "collection" {
+		info.IsDir = true
+		info.Mode = uint32(0775 | os.ModeDir)
+	} else if size, err := strconv.ParseInt(props.Size, 10, 64); err == nil {
+		info.Size = size
+	}
+	return info
+}
+
 // entry describes the resource under the directory the caller named dir.
 func (r *listedResponse) entry(props *listedProps, dir string) api.FileInfo {
 	name := props.Name
 	if href, err := url.PathUnescape(r.Href); err == nil {
 		name = pathpkg.Base(href)
 	}
-	modified, err := time.Parse(time.RFC1123, props.Modified)
-	if err != nil {
-		modified = time.Unix(0, 0)
-	}
-	entry := api.FileInfo{
-		Name:     name,
-		Path:     strings.TrimRight(dir, "/") + "/" + name,
-		ModTime:  modified.Unix(),
-		Mode:     0664,
-		Revision: strings.TrimSpace(props.ETag),
-	}
-	if props.Collection.Local == "collection" {
-		entry.IsDir = true
-		entry.Mode = uint32(0775 | os.ModeDir)
-	} else if size, err := strconv.ParseInt(props.Size, 10, 64); err == nil {
-		entry.Size = size
-	}
+	entry := describe(name, props)
+	entry.Path = strings.TrimRight(dir, "/") + "/" + name
 	return entry
+}
+
+// readResponses decodes a multistatus answer, handing each response to take as
+// it is read. It returns nil only for an answer read to its end that named at
+// least one resource. An error from take ends the reading and is returned as it
+// is, marked by taken.
+func readResponses(answer io.Reader, take func(*listedResponse) error) (taken bool, err error) {
+	decoder := xml.NewDecoder(answer)
+	named := false
+	for {
+		token, err := decoder.Token()
+		if err == io.EOF {
+			if !named {
+				return false, fmt.Errorf("the answer named no resource: %w", io.ErrUnexpectedEOF)
+			}
+			return false, nil
+		}
+		if err != nil {
+			return false, err
+		}
+		start, ok := token.(xml.StartElement)
+		if !ok || start.Name.Local != "response" {
+			continue
+		}
+		var listed listedResponse
+		if err := decoder.DecodeElement(&listed, &start); err != nil {
+			return false, err
+		}
+		named = true
+		if err := take(&listed); err != nil {
+			return true, err
+		}
+	}
+}
+
+// stat describes the resource at the full server path, as gowebdav's Stat does:
+// by the first response with properties, named by its display name, which may
+// be empty. An answer that ends early, cannot be decoded or describes no
+// resource is an error. Path is left for the caller.
+func (d *WebDAVDriver) stat(full string) (api.FileInfo, error) {
+	failed := func(err error) (api.FileInfo, error) {
+		return api.FileInfo{}, gowebdav.NewPathErrorErr("ReadDir", full, err)
+	}
+	response, err := d.propfind(context.Background(), full, "0")
+	if err != nil {
+		return failed(err)
+	}
+	defer response.Body.Close()
+	if response.StatusCode != http.StatusMultiStatus {
+		return api.FileInfo{}, gowebdav.NewPathError("PROPFIND", full, response.StatusCode)
+	}
+	var info api.FileInfo
+	described := false
+	if _, err := readResponses(response.Body, func(listed *listedResponse) error {
+		if props := listed.found(); props != nil && !described {
+			info, described = describe(props.Name, props), true
+		}
+		return nil
+	}); err != nil {
+		return failed(err)
+	}
+	if !described {
+		return failed(errors.New("the answer described no resource"))
+	}
+	return info, nil
 }
 
 // ListDirFunc implements api.DirStreamer. The request stays open while yield
@@ -111,7 +189,7 @@ func (d *WebDAVDriver) ListDirFunc(ctx context.Context, mountID int, path string
 		}
 		return gowebdav.NewPathErrorErr("ReadDir", full, err)
 	}
-	response, err := d.propfind(ctx, full)
+	response, err := d.propfind(ctx, full, "1")
 	if err != nil {
 		return failed(err)
 	}
@@ -120,61 +198,47 @@ func (d *WebDAVDriver) ListDirFunc(ctx context.Context, mountID int, path string
 		return gowebdav.NewPathError("PROPFIND", full, response.StatusCode)
 	}
 
-	decoder := xml.NewDecoder(response.Body)
 	// The first response is the directory itself.
 	self := true
-	for {
-		token, err := decoder.Token()
-		if err == io.EOF {
-			if self {
-				return failed(fmt.Errorf("the answer named no resource: %w", io.ErrUnexpectedEOF))
-			}
-			return nil
-		}
-		if err != nil {
-			return failed(err)
-		}
-		start, ok := token.(xml.StartElement)
-		if !ok || start.Name.Local != "response" {
-			continue
-		}
-		var listed listedResponse
-		if err := decoder.DecodeElement(&listed, &start); err != nil {
-			return failed(err)
-		}
+	stopped, err := readResponses(response.Body, func(listed *listedResponse) error {
 		props := listed.found()
 		if self {
 			self = false
 			if props != nil && props.Collection.Local == "collection" {
-				continue
+				return nil
 			}
 			return gowebdav.NewPathError("ReadDir", full, http.StatusMethodNotAllowed)
 		}
 		if props == nil {
-			continue
+			return nil
 		}
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		if err := yield(listed.entry(props, path)); err != nil {
-			return err
-		}
+		return yield(listed.entry(props, path))
+	})
+	switch {
+	case stopped:
+		return err
+	case err != nil:
+		return failed(err)
 	}
+	return nil
 }
 
-// propfind sends a Depth 1 PROPFIND of the collection at full, authenticating
-// as gowebdav's own requests do.
-func (d *WebDAVDriver) propfind(ctx context.Context, full string) (*http.Response, error) {
+// propfind sends a PROPFIND of the full server path to the given depth,
+// authenticating as gowebdav's own requests do.
+func (d *WebDAVDriver) propfind(ctx context.Context, full, depth string) (*http.Response, error) {
 	client := &http.Client{Transport: d.transport}
 	uri := gowebdav.PathEscape(gowebdav.Join(gowebdav.FixSlash(d.clientRoot), full))
-	authenticator, body := d.auth.NewAuthenticator(strings.NewReader(listingBody))
+	authenticator, body := d.auth.NewAuthenticator(strings.NewReader(propfindBody))
 	defer authenticator.Close()
 	for {
 		request, err := http.NewRequestWithContext(ctx, "PROPFIND", uri, body)
 		if err != nil {
 			return nil, err
 		}
-		request.Header.Set("Depth", "1")
+		request.Header.Set("Depth", depth)
 		request.Header.Set("Content-Type", "application/xml;charset=UTF-8")
 		request.Header.Set("Accept", "application/xml,text/xml")
 		request.Header.Set("Accept-Charset", "utf-8")

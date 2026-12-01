@@ -53,18 +53,6 @@ var _ api.ConditionalDriver = (*WebDAVDriver)(nil)
 // rather than sent.
 var entityTag = regexp.MustCompile(`^(W/)?"[\x21\x23-\x7e\x80-\xff]*"$`)
 
-// revisionOf returns the entity tag gowebdav parsed from a PROPFIND, or empty
-// when the server reported none. It is reported exactly as the server sent
-// it, W/ and all: the weak tag a server gives a file changed in the last
-// second and the strong one it gives the same state later are two strings,
-// and api.SameRevision is what tells the caller they name one state (#94).
-func revisionOf(fi os.FileInfo) string {
-	if tagged, ok := fi.(interface{ ETag() string }); ok {
-		return strings.TrimSpace(tagged.ETag())
-	}
-	return ""
-}
-
 func validRevision(revision string) error {
 	if revision == "" {
 		return api.ErrRevisionRequired
@@ -232,7 +220,7 @@ func (d *WebDAVDriver) uploadIntoExistingDirectory(fullTemporary string, data *i
 
 // exists reports whether the server answers a PROPFIND of full.
 func (d *WebDAVDriver) exists(full string) bool {
-	_, err := d.client.Stat(full)
+	_, err := d.stat(full)
 	return err == nil
 }
 
@@ -293,15 +281,11 @@ func (d *WebDAVDriver) CreateFileIfMatch(mountID int, path, revision string) (io
 
 // uploadRevision is the entity tag of a save's temporary upload, or "".
 func (d *WebDAVDriver) uploadRevision(fullTemporary string) string {
-	info, err := d.client.Stat(fullTemporary)
-	if err != nil {
+	info, err := d.stat(fullTemporary)
+	if err != nil || validRevision(info.Revision) != nil {
 		return ""
 	}
-	revision := revisionOf(info)
-	if validRevision(revision) != nil {
-		return ""
-	}
-	return revision
+	return info.Revision
 }
 
 // confirmRevision returns candidate if the server confirms the resource at
