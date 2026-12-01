@@ -2,7 +2,9 @@
 # Keep the quiet build's diagnostics off the shell heap. On failure, show
 # enough of the beginning and the end to identify the build and its error.
 quiet_docker_build() (
-    local log size status
+    local size status
+    # Not local: the subshell already keeps it to itself, and bash 3.2
+    # (macOS) has dropped a function's locals by the time the trap runs.
     log="$(mktemp)" || exit
     trap 'rm -f -- "$log"' EXIT
     if docker build -q "$@" >"$log" 2>&1; then
