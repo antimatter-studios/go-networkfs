@@ -15,7 +15,7 @@
 #include <string.h>
 
 #include "libwebdav.h"
-#include "stream_check.h"
+#include "conditional_stream_check.h"
 #include "http_fixture.h"
 #include "revision.h"
 
@@ -37,8 +37,8 @@ static int checks = 0;
 // EQUALITY, NOT "AT LEAST". A check added without moving the number is an
 // unreviewed change to what this file claims to prove, and it is exactly as
 // interesting as one removed. Raise it in the same commit that adds the check.
-#define EXPECTED_CHECKS_OFFLINE 62
-#define EXPECTED_CHECKS_MOUNTED 120
+#define EXPECTED_CHECKS_OFFLINE 63
+#define EXPECTED_CHECKS_MOUNTED 128
 
 static void check(int cond, const char *what) {
     checks++;
@@ -302,6 +302,7 @@ static void test_conditional_two_clients(const char *cfg);
 // This runs when CABI_CONFIG holds a config JSON document for this driver,
 // which `chore test:cabi` supplies for the drivers that have a server.
 static const stream_abi streams_abi = NETWORKFS_STREAM_ABI(webdav);
+static const conditional_abi conditional_streams_abi = NETWORKFS_CONDITIONAL_ABI(webdav);
 
 static void test_mounted_round_trip(void) {
     const char *cfg = getenv("CABI_CONFIG");
@@ -506,6 +507,11 @@ static void test_conditional_two_clients(const char *cfg) {
     webdav_remove(a, (char *)carried);
 
     webdav_remove(a, (char *)fresh);
+
+    const char *streamed = "/cabi-webdav-conditional-streamed.txt";
+    webdav_remove(a, (char *)streamed);
+    conditional_check_mounted(&streams_abi, &conditional_streams_abi, a, b, streamed, check);
+    webdav_remove(a, (char *)streamed);
     check(webdav_unmount(a) == 0 && webdav_unmount(b) == 0, "unmount both clients");
 }
 
@@ -553,6 +559,7 @@ int main(void) {
     test_write_length_bounds();
     test_mounts_are_isolated();
     stream_check_unmounted(&streams_abi, check);
+    conditional_check_unmounted(&conditional_streams_abi, check);
     test_mounted_round_trip();
 
     printf("webdav: %d checks, %d failures\n", checks, failures);

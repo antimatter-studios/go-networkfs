@@ -3,7 +3,9 @@
 // A transfer is one open file, read or written a caller's buffer at a time,
 // so that neither this library nor its caller holds the file whole. The C
 // archives export it as <prefix>_open_read, _read, _open_write, _write,
-// _commit, _abort and _close.
+// _commit, _abort and _close; the archives that mount WebDAV add
+// <prefix>_open_write_if and _commit_if, whose upload replaces the file only if
+// it is still at a revision (see conditional.go).
 
 package api
 
@@ -33,6 +35,10 @@ var (
 	// ErrWrongDirection reports a read of an upload, or a write, commit of a
 	// download, or a close of an upload, which must be committed or aborted.
 	ErrWrongDirection = errors.New("the transfer was not opened for this operation")
+
+	// ErrNotConditional reports Handles.CommitIf given an upload opened
+	// without a condition. It stays open: nothing is published.
+	ErrNotConditional = errors.New("the upload was not opened with a revision condition")
 )
 
 // Aborter is implemented by a writer that can discard its upload before it
@@ -126,6 +132,9 @@ func (t *Transfer) abandon() {
 type Transfer struct {
 	set       *transferSet
 	uploading bool
+	// conditional is an upload OpenWriterIfMatch opened: committing it is
+	// subject to the revision it was opened with.
+	conditional bool
 
 	mu     sync.Mutex
 	reader io.ReadCloser  // nil once closed
@@ -270,20 +279,37 @@ func (t *Transfer) refuse(uploading bool, cause error) error {
 // a nil return means the file was written. An upload whose Write failed is
 // aborted instead, and Commit returns that failure. After any failure on FTP,
 // SFTP or SMB the remote path may hold a truncated file; see Aborter.
+// An upload opened with OpenWriterIfMatch returns ErrPreconditionFailed,
+// having changed nothing, when the file is no longer at its revision.
 func (t *Transfer) Commit() error {
+	_, err := t.CommitRevision()
+	return err
+}
+
+// CommitRevision is Commit, returning on success the revision of the state the
+// upload wrote, when it was opened with OpenWriterIfMatch and its driver can
+// establish it. It is "" otherwise (see WriteFileIfMatchRevision), and always
+// "" with an error.
+func (t *Transfer) CommitRevision() (string, error) {
 	unlock, err := t.begin(true)
 	if err != nil {
-		return err
+		return "", err
 	}
 	defer unlock()
 	t.done = true
 	t.set.remove(t)
 	if t.err != nil {
-		return errors.Join(t.err, t.release())
+		return "", errors.Join(t.err, t.release())
 	}
 	writer := t.writer
 	t.writer, t.chunk = nil, nil
-	return writer.Close()
+	if err := writer.Close(); err != nil {
+		return "", err
+	}
+	if reporter, ok := writer.(RevisionWriter); ok && t.conditional {
+		return reporter.Revision(), nil
+	}
+	return "", nil
 }
 
 // Close ends a download. An upload is refused with ErrWrongDirection and
@@ -364,6 +390,31 @@ func (m *MountManager) OpenWriter(mountID int, path string) (*Transfer, error) {
 	return t, nil
 }
 
+// OpenWriterIfMatch opens path for a streaming upload that replaces the file
+// only if it is still at revision when it is committed, or, with an empty
+// revision, only if no file is there. It returns ErrConditionNotSupported,
+// having sent nothing, when the mount's driver cannot have that enforced.
+func (m *MountManager) OpenWriterIfMatch(mountID int, path, revision string) (*Transfer, error) {
+	entry, release, ok := m.lease(mountID)
+	if !ok {
+		return nil, ErrMountNotFound
+	}
+	defer release()
+	conditional, ok := entry.driver.(ConditionalDriver)
+	if !ok {
+		return nil, ErrConditionNotSupported
+	}
+	writer, err := conditional.CreateFileIfMatch(mountID, path, revision)
+	if err != nil {
+		return nil, err
+	}
+	t := &Transfer{set: &entry.transfers, uploading: true, conditional: true, writer: writer}
+	if !entry.transfers.add(t) {
+		return nil, errors.Join(ErrTransferEnded, AbortWrite(writer))
+	}
+	return t, nil
+}
+
 // Statuses the C archives' transfer exports return.
 const (
 	TransferOK     = 0
@@ -430,6 +481,29 @@ func (h *Handles) OpenRead(mountID int, path string) (int64, error) {
 // OpenWrite opens an upload and returns its handle, never 0.
 func (h *Handles) OpenWrite(mountID int, path string) (int64, error) {
 	return h.put(h.manager.OpenWriter(mountID, path))
+}
+
+// OpenWriteIf opens a conditional upload and returns its handle, never 0.
+func (h *Handles) OpenWriteIf(mountID int, path, revision string) (int64, error) {
+	return h.put(h.manager.OpenWriterIfMatch(mountID, path, revision))
+}
+
+// CommitIf commits an upload OpenWriteIf opened, returning the revision it
+// wrote as Transfer.CommitRevision does, and releases its handle. A handle that
+// names anything else is left open.
+func (h *Handles) CommitIf(handle int64) (string, error) {
+	t, err := h.get(handle)
+	if err != nil {
+		return "", err
+	}
+	if !t.uploading {
+		return "", ErrWrongDirection
+	}
+	if !t.conditional {
+		return "", ErrNotConditional
+	}
+	defer h.forget(handle)
+	return t.CommitRevision()
 }
 
 // Read is Transfer.Read with a C status: TransferOK with n bytes,
