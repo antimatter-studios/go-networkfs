@@ -21,6 +21,7 @@ import (
 	"github.com/charmbracelet/lipgloss"
 	"gopkg.in/yaml.v3"
 
+	"github.com/antimatter-studios/go-networkfs/internal/bodylimit"
 	"github.com/antimatter-studios/go-networkfs/pkg/api"
 
 	// Register all drivers.
@@ -248,7 +249,7 @@ func init() {
 // blocking startup — a TUI without presets is still fine.
 func loadPresetFile() presetFile {
 	for _, p := range presetSearchPaths() {
-		data, err := os.ReadFile(p)
+		data, err := readLocalFile(p, 1<<20)
 		if err != nil {
 			continue
 		}
@@ -690,7 +691,15 @@ func (m model) viewBrowserLeft() string {
 		b.WriteString(dimStyle.Render("  (empty)"))
 		b.WriteString("\n")
 	}
-	for i, e := range m.entries {
+	height := m.height
+	if height <= 0 {
+		height = 24
+	}
+	rows := max(1, height-6)
+	cursor := max(0, min(m.browseIdx, len(m.entries)-1))
+	start := max(0, cursor-rows+1)
+	end := min(len(m.entries), start+rows)
+	for offset, e := range m.entries[start:end] {
 		marker := "  "
 		if e.IsDir {
 			marker = "/ "
@@ -699,7 +708,7 @@ func (m model) viewBrowserLeft() string {
 		if !e.IsDir {
 			line += dimStyle.Render(fmt.Sprintf("  (%d B)", e.Size))
 		}
-		if i == m.browseIdx {
+		if start+offset == m.browseIdx {
 			line = highlightLine.Render(cursorStyle.Render("> ") + line)
 		} else {
 			line = "  " + line
@@ -819,6 +828,15 @@ func runInteractive(m model) {
 	}
 }
 
+func readLocalFile(path string, limit int64) ([]byte, error) {
+	file, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer file.Close()
+	return bodylimit.Read(file, limit)
+}
+
 // runImageTest is a diagnostic: read a LOCAL file, emit exactly the
 // image escape sequence the TUI would emit for it, and exit. Lets you
 // check "is the escape sequence valid for my terminal" independent of
@@ -833,7 +851,7 @@ func runInteractive(m model) {
 // preview failure is in Bubble Tea or alt-screen handling. If it
 // doesn't, the problem is the sequence itself (or tmux passthrough).
 func runImageTest(path string) error {
-	data, err := os.ReadFile(path)
+	data, err := readLocalFile(path, previewSizeLimit)
 	if err != nil {
 		return fmt.Errorf("read %s: %w", path, err)
 	}

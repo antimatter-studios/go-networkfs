@@ -18,6 +18,7 @@ import (
 	"io"
 	"strings"
 
+	"github.com/antimatter-studios/go-networkfs/internal/uploadbuffer"
 	"github.com/antimatter-studios/go-networkfs/pkg/api"
 	"github.com/antimatter-studios/go-networkfs/pkg/fsutil"
 	"github.com/minio/minio-go/v7"
@@ -275,11 +276,9 @@ func (d *S3Driver) OpenFile(mountID int, path string) (io.ReadCloser, error) {
 	return obj, nil
 }
 
-// CreateFile returns a buffered writer that PUTs on Close().
-// S3 PutObject needs a known length, so we buffer (same pattern as the
-// Dropbox/WebDAV drivers).
+// s3Writer stages the upload to determine its length before PutObject.
 type s3Writer struct {
-	buf    bytes.Buffer
+	buf    uploadbuffer.Buffer
 	driver *S3Driver
 	path   string
 	closed bool
@@ -297,16 +296,15 @@ func (w *s3Writer) Close() error {
 		return nil
 	}
 	w.closed = true
-	if w.driver == nil || w.driver.client == nil {
-		return api.ErrNotConnected
-	}
-
-	key := w.driver.toKey(w.path)
-	data := w.buf.Bytes()
-	_, err := w.driver.client.PutObject(context.Background(), w.driver.bucket, key,
-		bytes.NewReader(data), int64(len(data)),
-		minio.PutObjectOptions{ContentType: "application/octet-stream"})
-	return err
+	return w.buf.Finish(func(data *io.SectionReader) error {
+		if w.driver == nil || w.driver.client == nil {
+			return api.ErrNotConnected
+		}
+		key := w.driver.toKey(w.path)
+		_, err := w.driver.client.PutObject(context.Background(), w.driver.bucket, key,
+			data, data.Size(), minio.PutObjectOptions{ContentType: "application/octet-stream"})
+		return err
+	})
 }
 
 func (d *S3Driver) CreateFile(mountID int, path string) (io.WriteCloser, error) {

@@ -33,6 +33,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/antimatter-studios/go-networkfs/internal/bodylimit"
 	"github.com/antimatter-studios/go-networkfs/pkg/api"
 )
 
@@ -147,7 +148,7 @@ func (d *OneDriveDriver) Stat(mountID int, path string) (api.FileInfo, error) {
 	}
 	defer resp.Body.Close()
 	var item driveItem
-	if err := json.NewDecoder(resp.Body).Decode(&item); err != nil {
+	if err := json.NewDecoder(bodylimit.MetadataReader(resp.Body)).Decode(&item); err != nil {
 		return api.FileInfo{}, err
 	}
 	return item.toFileInfo(p), nil
@@ -170,7 +171,7 @@ func (d *OneDriveDriver) ListDir(mountID int, path string) ([]api.FileInfo, erro
 			Value    []driveItem `json:"value"`
 			NextLink string      `json:"@odata.nextLink"`
 		}
-		err = json.NewDecoder(resp.Body).Decode(&page)
+		err = json.NewDecoder(bodylimit.MetadataReader(resp.Body)).Decode(&page)
 		resp.Body.Close()
 		if err != nil {
 			return nil, err
@@ -288,7 +289,7 @@ func (d *OneDriveDriver) GetThumbnail(mountID int, path string, sizePx int) ([]b
 	var page struct {
 		Value []map[string]thumbnailEntry `json:"value"`
 	}
-	err = json.NewDecoder(resp.Body).Decode(&page)
+	err = json.NewDecoder(bodylimit.MetadataReader(resp.Body)).Decode(&page)
 	resp.Body.Close()
 	if err != nil {
 		return nil, err
@@ -314,10 +315,10 @@ func (d *OneDriveDriver) GetThumbnail(mountID int, path string, sizePx int) ([]b
 	}
 	defer tresp.Body.Close()
 	if tresp.StatusCode >= 400 {
-		b, _ := io.ReadAll(tresp.Body)
+		b := bodylimit.Excerpt(tresp.Body)
 		return nil, fmt.Errorf("onedrive: thumbnail HTTP %d: %s", tresp.StatusCode, strings.TrimSpace(string(b)))
 	}
-	return io.ReadAll(tresp.Body)
+	return bodylimit.Read(tresp.Body, bodylimit.Thumbnail)
 }
 
 // thumbnailBucket maps a requested long-edge size to the standard
@@ -516,7 +517,7 @@ func (d *OneDriveDriver) uploadSession(ctx context.Context, path string, body io
 	var session struct {
 		UploadURL string `json:"uploadUrl"`
 	}
-	err = json.NewDecoder(resp.Body).Decode(&session)
+	err = json.NewDecoder(bodylimit.MetadataReader(resp.Body)).Decode(&session)
 	resp.Body.Close()
 	if err != nil {
 		return err
@@ -706,7 +707,7 @@ func (d *OneDriveDriver) refresh(ctx context.Context) error {
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != 200 {
-		b, _ := io.ReadAll(resp.Body)
+		b := bodylimit.Excerpt(resp.Body)
 		// `invalid_grant` (HTTP 4xx) means Microsoft has rejected the
 		// refresh token outright (revoked, expired through inactivity,
 		// password changed, conditional-access policy, …). The
@@ -733,7 +734,7 @@ func (d *OneDriveDriver) refresh(ctx context.Context) error {
 		RefreshToken string `json:"refresh_token"`
 		ExpiresIn    int    `json:"expires_in"`
 	}
-	if err := json.NewDecoder(resp.Body).Decode(&result); err != nil {
+	if err := json.NewDecoder(bodylimit.MetadataReader(resp.Body)).Decode(&result); err != nil {
 		return err
 	}
 	if result.AccessToken == "" {
@@ -785,7 +786,7 @@ func backoff(attempt int) {
 }
 
 func newHTTPError(resp *http.Response) error {
-	b, _ := io.ReadAll(resp.Body)
+	b := bodylimit.Excerpt(resp.Body)
 	resp.Body.Close()
 	return mapHTTPError(resp.StatusCode, b)
 }

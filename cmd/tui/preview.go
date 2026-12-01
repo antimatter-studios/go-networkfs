@@ -37,21 +37,25 @@ import (
 
 	xdraw "golang.org/x/image/draw"
 
+	"github.com/antimatter-studios/go-networkfs/internal/bodylimit"
 	"github.com/antimatter-studios/go-networkfs/pkg/api"
 )
 
-// maxImageWidthPx caps transmitted images at this pixel width.
+// maxImageDimensionPx caps both dimensions of a transmitted image.
 // Wallpaper-sized PNGs (2-3 MB) were probably fine for the terminal
 // itself but the resulting multi-megabyte escape-sequence blob is a
 // lot of data to push through stdout + tmux DCS passthrough. 1000 px
 // reduces most photos to ~300 KB PNG while staying comfortably larger
 // than any typical right-hand preview panel.
-const maxImageWidthPx = 1000
+const maxImageDimensionPx = 1000
 
 // previewSizeLimit caps how many bytes we download for a preview. Big
 // binaries would sit in RAM for no reason — the preview never renders
 // more than a few KiB of text or a hero-image's worth of pixels.
 const previewSizeLimit = 4 * 1024 * 1024
+
+// Bound decoder allocations from dimensions even for compressed small files.
+const maxPreviewPixels = 16 * 1024 * 1024
 
 // textPreviewBytes caps text previews at 4 KiB — more than enough for
 // "is this a readable file", under the threshold where panel height
@@ -168,7 +172,7 @@ func buildPreview(d api.Driver, mountID int, remotePath, name string, size int64
 
 	// Sniff on the first 512 bytes so we don't buffer the whole file
 	// when we only need metadata.
-	br := bufio.NewReader(io.LimitReader(rc, previewSizeLimit))
+	br := bufio.NewReader(rc)
 	head, err := br.Peek(512)
 	if err != nil && err != io.EOF && err != bufio.ErrBufferFull {
 		p.kind = previewError
@@ -234,15 +238,14 @@ func loadText(p preview, r io.Reader) preview {
 }
 
 func loadImage(p preview, r io.Reader, proto imageProtocol, tmux bool) preview {
-	data, err := io.ReadAll(r)
+	if proto == imgNone {
+		p.kind = previewImage
+		return p
+	}
+	data, err := bodylimit.Read(r, previewSizeLimit)
 	if err != nil {
 		p.kind = previewError
 		p.err = fmt.Errorf("read: %w", err)
-		return p
-	}
-	if proto == imgNone {
-		// No supported protocol — caller renders metadata instead.
-		p.kind = previewImage
 		return p
 	}
 	p.kind = previewImage
@@ -281,7 +284,7 @@ func loadImage(p preview, r io.Reader, proto imageProtocol, tmux bool) preview {
 }
 
 // ensurePNG returns a PNG-encoded version of the input, resized to fit
-// within maxImageWidthPx. Kitty's graphics protocol f=100 transmission
+// within maxImageDimensionPx. Kitty's graphics protocol f=100 transmission
 // accepts PNG only, and shrinking to a sensible display width keeps
 // the base64 payload (and resulting escape-sequence blob) small
 // enough to push through stdout + tmux DCS passthrough cleanly.
@@ -290,15 +293,22 @@ func loadImage(p preview, r io.Reader, proto imageProtocol, tmux bool) preview {
 // to not need resizing; otherwise we round-trip it through decode →
 // resize → re-encode just like JPEGs.
 func ensurePNG(data []byte, mime string) ([]byte, error) {
+	cfg, _, err := image.DecodeConfig(bytes.NewReader(data))
+	if err != nil {
+		return nil, err
+	}
+	if cfg.Width <= 0 || cfg.Height <= 0 || cfg.Width > maxPreviewPixels/cfg.Height {
+		return nil, fmt.Errorf("image too large to decode (%d × %d pixels)", cfg.Width, cfg.Height)
+	}
 	img, _, err := image.Decode(bytes.NewReader(data))
 	if err != nil {
 		return nil, err
 	}
-	img = resizeIfLarger(img, maxImageWidthPx)
+	img = resizeIfLarger(img, maxImageDimensionPx)
 
 	// Already PNG and no resize happened? Return original to skip the
 	// re-encode cost (compresses slightly differently each time).
-	if mime == "image/png" && img.Bounds().Dx() >= decodedWidth(data) {
+	if mime == "image/png" && img.Bounds().Dx() == cfg.Width && img.Bounds().Dy() == cfg.Height {
 		return data, nil
 	}
 
@@ -309,34 +319,20 @@ func ensurePNG(data []byte, mime string) ([]byte, error) {
 	return buf.Bytes(), nil
 }
 
-// resizeIfLarger downsizes the image so its width is at most max,
-// preserving aspect ratio. Returns the original image unchanged when
-// it already fits. Uses Catmull-Rom filtering — sharper than bilinear
-// for photographs, cheap enough for interactive preview.
-func resizeIfLarger(src image.Image, max int) image.Image {
+// resizeIfLarger fits the source into a square while preserving its aspect
+// ratio. ApproxBiLinear avoids a source-sized resampling scratch buffer.
+func resizeIfLarger(src image.Image, limit int) image.Image {
 	b := src.Bounds()
-	w := b.Dx()
-	if w <= max {
+	w, h := b.Dx(), b.Dy()
+	longest := max(w, h)
+	if longest <= limit {
 		return src
 	}
-	scale := float64(max) / float64(w)
-	newW := max
-	newH := int(float64(b.Dy()) * scale)
+	newW := max(1, int(int64(w)*int64(limit)/int64(longest)))
+	newH := max(1, int(int64(h)*int64(limit)/int64(longest)))
 	dst := image.NewRGBA(image.Rect(0, 0, newW, newH))
-	xdraw.CatmullRom.Scale(dst, dst.Bounds(), src, b, xdraw.Over, nil)
+	xdraw.ApproxBiLinear.Scale(dst, dst.Bounds(), src, b, xdraw.Over, nil)
 	return dst
-}
-
-// decodedWidth reports the width of a PNG/JPEG/GIF without fully
-// decoding pixels. Used to detect "no resize happened" cheaply.
-// Returns 0 if the header can't be parsed — callers treat that as
-// "decode happened, prefer re-encoded bytes".
-func decodedWidth(data []byte) int {
-	cfg, _, err := image.DecodeConfig(bytes.NewReader(data))
-	if err != nil {
-		return 0
-	}
-	return cfg.Width
 }
 
 // kittyChunks returns one or more Kitty graphics protocol escape

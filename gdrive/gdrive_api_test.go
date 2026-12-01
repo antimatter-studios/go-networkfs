@@ -610,3 +610,36 @@ func TestAPIErrorIsReported(t *testing.T) {
 		t.Error("a 500 was reported as success")
 	}
 }
+
+func TestStagedUploadReplaysAfterTokenRefresh(t *testing.T) {
+	f := newFakeDrive(t)
+	f.json("GET /drive/v3/files", http.StatusOK, `{"files":[]}`)
+	attempts := 0
+	payload := strings.Repeat("data", 32<<10)
+	f.handle("POST /upload/drive/v3/files", func(w http.ResponseWriter, r *http.Request) {
+		attempts++
+		body, err := io.ReadAll(r.Body)
+		if err != nil || r.ContentLength != int64(len(body)) || !strings.Contains(string(body), payload) {
+			t.Errorf("attempt %d: body length %d, Content-Length %d, read error %v", attempts, len(body), r.ContentLength, err)
+		}
+		if attempts == 1 {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		_, _ = io.WriteString(w, `{"id":"uploaded"}`)
+	})
+	d := mountFake(t, f)
+	w, err := d.CreateFile(1, "/staged")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := io.WriteString(w, payload); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if attempts != 2 {
+		t.Fatalf("got %d upload attempts, want 2", attempts)
+	}
+}

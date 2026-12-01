@@ -8,7 +8,6 @@ package main
 
 import (
 	"fmt"
-	"io"
 	"net/http"
 	"strings"
 )
@@ -85,7 +84,10 @@ func registerDropbox(mux *http.ServeMux, s *store) {
 
 	handle("create_folder_v2", func(w http.ResponseWriter, r *http.Request) {
 		p := dbxPath(argString(jsonArg(r), "path"))
-		n := s.put(p, true, nil)
+		n := s.put(w, p, true, nil)
+		if n == nil {
+			return
+		}
 		writeJSON(w, http.StatusOK, fmt.Sprintf(`{"metadata":%s}`, dbxMeta(p, n)))
 	})
 
@@ -127,8 +129,14 @@ func registerDropbox(mux *http.ServeMux, s *store) {
 
 	handle("upload", func(w http.ResponseWriter, r *http.Request) {
 		p := dbxPath(argString(jsonArg(r), "path"))
-		body, _ := io.ReadAll(r.Body)
-		n := s.put(p, false, body)
+		body, ok := readFixtureBody(w, r)
+		if !ok {
+			return
+		}
+		n := s.put(w, p, false, body)
+		if n == nil {
+			return
+		}
 		writeJSON(w, http.StatusOK, dbxMeta(p, n))
 	})
 }

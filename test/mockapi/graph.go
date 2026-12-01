@@ -8,7 +8,6 @@ package main
 
 import (
 	"fmt"
-	"io"
 	"net/http"
 	"strings"
 )
@@ -81,9 +80,15 @@ func graphHandle(w http.ResponseWriter, r *http.Request, s *store) {
 		var meta struct {
 			Name string `json:"name"`
 		}
-		body, _ := io.ReadAll(r.Body)
+		body, ok := readFixtureBody(w, r)
+		if !ok {
+			return
+		}
 		_ = decodeJSON(body, &meta)
-		n := s.put(join(path, meta.Name), true, nil)
+		n := s.put(w, join(path, meta.Name), true, nil)
+		if n == nil {
+			return
+		}
 		writeJSON(w, http.StatusCreated, graphMeta(n))
 
 	case action == "content" && r.Method == http.MethodGet:
@@ -96,8 +101,14 @@ func graphHandle(w http.ResponseWriter, r *http.Request, s *store) {
 		_, _ = w.Write(n.body)
 
 	case action == "content" && r.Method == http.MethodPut:
-		body, _ := io.ReadAll(r.Body)
-		n := s.put(path, false, body)
+		body, ok := readFixtureBody(w, r)
+		if !ok {
+			return
+		}
+		n := s.put(w, path, false, body)
+		if n == nil {
+			return
+		}
 		writeJSON(w, http.StatusCreated, graphMeta(n))
 
 	case action == "createUploadSession":
@@ -120,7 +131,10 @@ func graphHandle(w http.ResponseWriter, r *http.Request, s *store) {
 				Path string `json:"path"`
 			} `json:"parentReference"`
 		}
-		body, _ := io.ReadAll(r.Body)
+		body, ok := readFixtureBody(w, r)
+		if !ok {
+			return
+		}
 		_ = decodeJSON(body, &meta)
 
 		dest := path

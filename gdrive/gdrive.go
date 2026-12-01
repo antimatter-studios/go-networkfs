@@ -22,6 +22,8 @@ import (
 	"sync"
 	"time"
 
+	"github.com/antimatter-studios/go-networkfs/internal/bodylimit"
+	"github.com/antimatter-studios/go-networkfs/internal/uploadbuffer"
 	"github.com/antimatter-studios/go-networkfs/pkg/api"
 	"github.com/antimatter-studios/go-networkfs/pkg/fsutil"
 )
@@ -292,11 +294,9 @@ func (d *GDriveDriver) OpenFile(mountID int, path string) (io.ReadCloser, error)
 	return resp.Body, nil
 }
 
-// CreateFile returns a buffered writer that uploads on Close().
-// Drive's multipart upload requires the content up-front, so writes are
-// buffered in memory (same pattern as the Dropbox driver).
+// gdriveWriter stages the media before sending Drive's multipart request.
 type gdriveWriter struct {
-	buf    bytes.Buffer
+	buf    uploadbuffer.Buffer
 	driver *GDriveDriver
 	path   string
 	closed bool
@@ -314,7 +314,7 @@ func (w *gdriveWriter) Close() error {
 		return nil
 	}
 	w.closed = true
-	return w.driver.uploadFile(w.path, w.buf.Bytes())
+	return w.buf.Finish(func(data *io.SectionReader) error { return w.driver.uploadFile(w.path, data) })
 }
 
 func (d *GDriveDriver) CreateFile(mountID int, path string) (io.WriteCloser, error) {
@@ -464,10 +464,10 @@ func (d *GDriveDriver) GetThumbnail(mountID int, path string, sizePx int) ([]byt
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode >= 400 {
-		body, _ := io.ReadAll(resp.Body)
+		body := bodylimit.Excerpt(resp.Body)
 		return nil, fmt.Errorf("thumbnail HTTP %d: %s", resp.StatusCode, string(body))
 	}
-	return io.ReadAll(resp.Body)
+	return bodylimit.Read(resp.Body, bodylimit.Thumbnail)
 }
 
 // thumbnailBucket rounds sizePx up to the next power-of-two bucket
@@ -525,12 +525,23 @@ func exportMimeFor(mimeType string) string {
 	}
 }
 
+const pathCacheEntries = 4096
+const pathCacheFieldBytes = 4096
+
 func (d *GDriveDriver) cachePut(path, id string) {
+	if len(path) > pathCacheFieldBytes || len(id) > pathCacheFieldBytes {
+		return
+	}
 	d.cacheMu.Lock()
+	if _, exists := d.pathCache[path]; !exists && len(d.pathCache) >= pathCacheEntries {
+		// Keep eviction independent of the number of paths visited. Root
+		// aliases and the new insertion survive each cache rotation.
+		d.pathCache = nil
+	}
 	if d.pathCache == nil {
 		d.pathCache = map[string]string{"/": "root", "": "root"}
 	}
-	d.pathCache[path] = id
+	d.pathCache[strings.Clone(path)] = strings.Clone(id)
 	d.cacheMu.Unlock()
 }
 
@@ -577,7 +588,7 @@ func (d *GDriveDriver) doRefresh() error {
 		return err
 	}
 	defer resp.Body.Close()
-	body, err := io.ReadAll(resp.Body)
+	body, err := bodylimit.Read(resp.Body, bodylimit.Diagnostic)
 	if err != nil {
 		return err
 	}
@@ -682,7 +693,7 @@ func (d *GDriveDriver) apiRawGET(urlStr string) (*http.Response, error) {
 		}
 	}
 	if resp.StatusCode >= 400 {
-		body, _ := io.ReadAll(resp.Body)
+		body := bodylimit.Excerpt(resp.Body)
 		resp.Body.Close()
 		return nil, formatAPIError(resp.StatusCode, body)
 	}
@@ -697,7 +708,7 @@ func (d *GDriveDriver) apiGET(urlStr string) (map[string]interface{}, error) {
 	}
 	defer resp.Body.Close()
 	var result map[string]interface{}
-	err = json.NewDecoder(resp.Body).Decode(&result)
+	err = json.NewDecoder(bodylimit.MetadataReader(resp.Body)).Decode(&result)
 	return result, err
 }
 
@@ -730,7 +741,7 @@ func (d *GDriveDriver) apiJSON(method, urlStr string, body []byte) (map[string]i
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode >= 400 {
-		b, _ := io.ReadAll(resp.Body)
+		b := bodylimit.Excerpt(resp.Body)
 		return nil, formatAPIError(resp.StatusCode, b)
 	}
 
@@ -738,7 +749,7 @@ func (d *GDriveDriver) apiJSON(method, urlStr string, body []byte) (map[string]i
 	if resp.ContentLength == 0 {
 		return result, nil
 	}
-	err = json.NewDecoder(resp.Body).Decode(&result)
+	err = json.NewDecoder(bodylimit.MetadataReader(resp.Body)).Decode(&result)
 	return result, err
 }
 
@@ -769,7 +780,7 @@ func (d *GDriveDriver) apiDELETE(urlStr string) error {
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode >= 400 && resp.StatusCode != 204 {
-		body, _ := io.ReadAll(resp.Body)
+		body := bodylimit.Excerpt(resp.Body)
 		return formatAPIError(resp.StatusCode, body)
 	}
 	return nil
@@ -777,7 +788,7 @@ func (d *GDriveDriver) apiDELETE(urlStr string) error {
 
 // uploadFile performs a multipart upload, replacing an existing file at
 // the same path if one exists, otherwise creating a new one.
-func (d *GDriveDriver) uploadFile(path string, data []byte) error {
+func (d *GDriveDriver) uploadFile(path string, data *io.SectionReader) error {
 	p := fsutil.NormPath(path)
 
 	existingID := ""
@@ -807,21 +818,24 @@ func (d *GDriveDriver) uploadFile(path string, data []byte) error {
 
 	metaJSON, _ := json.Marshal(meta)
 
-	var body bytes.Buffer
 	const boundary = "gdrive-boundary-7e9d4c2a"
-	fmt.Fprintf(&body, "--%s\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n%s\r\n",
-		boundary, metaJSON)
-	fmt.Fprintf(&body, "--%s\r\nContent-Type: application/octet-stream\r\n\r\n", boundary)
-	body.Write(data)
-	fmt.Fprintf(&body, "\r\n--%s--\r\n", boundary)
+	prefix := fmt.Sprintf("--%s\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n%s\r\n", boundary, metaJSON) +
+		fmt.Sprintf("--%s\r\nContent-Type: application/octet-stream\r\n\r\n", boundary)
+	suffix := fmt.Sprintf("\r\n--%s--\r\n", boundary)
+	newBody := func() (io.ReadCloser, error) {
+		payload := io.NewSectionReader(data, 0, data.Size())
+		return io.NopCloser(io.MultiReader(strings.NewReader(prefix), payload, strings.NewReader(suffix))), nil
+	}
 
 	do := func() (*http.Response, error) {
-		req, err := http.NewRequestWithContext(context.Background(), method, urlStr,
-			bytes.NewReader(body.Bytes()))
+		body, _ := newBody()
+		req, err := http.NewRequestWithContext(context.Background(), method, urlStr, body)
 		if err != nil {
 			return nil, err
 		}
 		req.Header.Set("Authorization", d.authHeader())
+		req.ContentLength = int64(len(prefix)+len(suffix)) + data.Size()
+		req.GetBody = newBody
 		req.Header.Set("Content-Type", "multipart/related; boundary="+boundary)
 		return d.httpClient.Do(req)
 	}
@@ -842,7 +856,7 @@ func (d *GDriveDriver) uploadFile(path string, data []byte) error {
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode >= 400 {
-		b, _ := io.ReadAll(resp.Body)
+		b := bodylimit.Excerpt(resp.Body)
 		// uploadFile keeps its own "upload HTTP ..." prefix rather than
 		// the generic "API HTTP ..." — callers distinguish upload
 		// failures from plain API failures by the string.
@@ -852,7 +866,7 @@ func (d *GDriveDriver) uploadFile(path string, data []byte) error {
 	var result struct {
 		ID string `json:"id"`
 	}
-	_ = json.NewDecoder(resp.Body).Decode(&result)
+	_ = json.NewDecoder(bodylimit.MetadataReader(resp.Body)).Decode(&result)
 	if result.ID != "" {
 		d.cachePut(p, result.ID)
 	}
