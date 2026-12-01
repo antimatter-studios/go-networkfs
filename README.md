@@ -133,7 +133,7 @@ Passed to `Mount` as `map[string]string` (Go) or a JSON object (C ABI).
   bound a `ListDir` from the caller side. The
   [streaming listing](#paged-directory-listings) takes one, checked between
   requests. ROADMAP §4.
-- **Paged listings for FTP, SFTP and WebDAV** — their listing calls return a
+- **Paged listings for FTP and SFTP** — their listing calls return a
   directory whole, so a streaming listing of one holds all of it.
 - **Random-access reads on the C ABI** — the
   [streaming transfers](#streaming-file-transfers) read a file from its
@@ -486,9 +486,11 @@ for path, err := range fsutil.GlobSeq(ctx, driver, mountID, "/", "**/*.log") { .
   siblings if the callback allows it. `GlobSeq` yields such a failure, where
   `Glob` passes over it.
 - **Memory:** S3, Google Drive, OneDrive, Dropbox and SMB hold one page of a
-  directory at a time (`api.DirStreamer`), so a walk holds a page for each
-  level it is in. FTP, SFTP and WebDAV list a directory whole before the
-  first entry.
+  directory at a time (`api.DirStreamer`), and WebDAV one entry of the answer
+  it is reading, so a walk holds that for each level it is in. FTP and SFTP
+  list a directory whole before the first entry.
+- **WebDAV keeps its request open** while entries are taken, so a server that
+  gives up on a slow reader ends the listing with an error.
 
 ### Revisions and conditional mutations
 
