@@ -221,7 +221,7 @@ check_contains "and the server is named" "go-networkfs-samba-fixture did not ans
 
 # --- The control: the same fixture, alive. ---------------------------------
 #
-# Without it this file would pass against a wait_for_port that failed
+# Without it this file would pass against a wait_for_answer that failed
 # unconditionally, which is a check that cannot tell the two apart.
 out="$(run_up true "$p_ssh")"; rc=$?
 check_status "servers.sh up succeeds when the container is running" 0 "$rc" "$out"

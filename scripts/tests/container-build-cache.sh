@@ -122,7 +122,7 @@ run_up_mockapi() {
         . "$ROOT/scripts/quiet-docker-build.sh"
         eval "$(sed -n '/^build_image() {/,/^}/p; /^ensure_image() {/,/^}/p; /^compile_mockapi() {/,/^}/p; /^up_mockapi() {/,/^}/p' "$ROOT/scripts/servers.sh")"
         rm_container() { :; }
-        wait_for_port() { :; }
+        wait_for_answer() { :; }
         up_mockapi
     ) 2>&1
 }

@@ -187,39 +187,73 @@ fetch_images_of() {   # $1 = server name
 # where two of these images are amd64-only: both exited with "exec format
 # error" and both were reported ready, and the truth arrived a minute later as
 # a C harness failing to mount.
-wait_for_port() {   # $1 = container, $2 = published port
-    local container="$1" port="$2"
-    for _ in $(seq 1 40); do
+#
+# AND IT ASKS FOR AN ANSWER, for the same reason: an open port is Docker's, and
+# the server may still be starting. Samba was called ready 3s and 4s before smbd
+# ran, and the suite's first connections were reset. So each server is spoken to
+# in its own protocol, within the same time the port had.
+SERVERS_READY_SECONDS="${SERVERS_READY_SECONDS:-40}"
+
+wait_for_answer() {   # $1 = container, $2 = published port, $3 = smb, ssh, ftp or http
+    local container="$1" port="$2" kind="$3" deadline=$((SECONDS + SERVERS_READY_SECONDS))
+    while :; do
         if [ "$(docker inspect -f '{{.State.Running}}' "$container" 2>/dev/null)" != true ]; then
             echo "servers.sh: $container exited before it answered on port $port" >&2
             docker logs "$container" >&2 || true
             return 1
         fi
-        if (exec 3<>"/dev/tcp/127.0.0.1/$port") 2>/dev/null; then
-            exec 3<&- 3>&-
-            return 0
-        fi
+        if (answers "$port" "$kind") 2>/dev/null; then return 0; fi
+        [ "$SECONDS" -lt "$deadline" ] || break
         sleep 1
     done
-    echo "servers.sh: $container did not answer on port $port within 40s" >&2
+    echo "servers.sh: $container did not answer on port $port within ${SERVERS_READY_SECONDS}s" >&2
     docker logs "$container" >&2 || true
     return 1
 }
 
+# Whether the server on port speaks kind. Run in a subshell: a connection reset
+# while it is being written to ends the shell that writes.
+answers() {   # $1 = published port, $2 = kind
+    local line=""
+    exec 3<>"/dev/tcp/127.0.0.1/$1" || return 1
+    case "$2" in
+        ssh) IFS= read -r -t 2 line <&3 || true; [ "${line#SSH-}" != "$line" ] ;;
+        ftp) IFS= read -r -t 2 line <&3 || true; [ "${line#220}" != "$line" ] ;;
+        http)
+            printf 'GET / HTTP/1.0\r\nHost: localhost\r\n\r\n' >&3
+            IFS= read -r -t 2 line <&3 || true; [ "${line#HTTP/}" != "$line" ] ;;
+        smb)
+            # An SMB2 negotiate request offering 2.1 and 3.0.2.
+            printf '\0\0\0\150\376SMB\100\0\0\0\0\0\0\0\0\0\1\0\0\0\0\0\0\0\0\0' >&3
+            printf '\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0' >&3
+            printf '\44\0\2\0\1\0\0\0\0\0\0\0\1\2\3\4\5\6\7\10\11\12\13\14\15\16\17\20' >&3
+            printf '\0\0\0\0\0\0\0\0\20\2\2\3' >&3
+            # bash cannot hold a NUL, so read between them: the reply is a
+            # length, then 0xfe "SMB".
+            local n
+            for n in 1 2 3 4 5; do
+                IFS= LC_ALL=C read -r -t 2 -d '' -n 64 line <&3 || return 1
+                case "$line" in *SMB*) return 0 ;; esac
+            done
+            return 1 ;;
+        *) return 1 ;;
+    esac
+}
+
 # Wait for a container to answer on HTTP, or dump its logs and fail.
 #
-# wait_for_port is not enough on its own: `docker run -p` starts a proxy on the
+# wait_for_answer is not enough on its own: `docker run -p` starts a proxy on the
 # host that accepts connections whether or not anything inside the container is
 # still alive, so a server that exited on startup still passes it. sss3 exiting
 # 1 on an unwritable storage path looked ready and surfaced ninety seconds
 # later as the C harness failing to mount.
 wait_for_health() {   # $1 = container, $2 = published port
     local container="$1" port="$2"
-    for _ in $(seq 1 40); do
+    for _ in $(seq 1 "$SERVERS_READY_SECONDS"); do
         if curl -fsS -o /dev/null "http://127.0.0.1:$port/healthz" 2>/dev/null; then return 0; fi
         sleep 1
     done
-    echo "servers.sh: $container did not answer /healthz on port $port within 40s" >&2
+    echo "servers.sh: $container did not answer /healthz on port $port within ${SERVERS_READY_SECONDS}s" >&2
     docker logs "$container" >&2 || true
     return 1
 }
@@ -236,7 +270,7 @@ up_samba() {
     rm_container "$SMB_CONTAINER"
     docker run -d --network "$TEST_NETWORK" --network-alias samba \
         --name "$SMB_CONTAINER" -p "$SMB_PORT:445" "$SMB_IMAGE" >/dev/null
-    wait_for_port "$SMB_CONTAINER" "$SMB_PORT"
+    wait_for_answer "$SMB_CONTAINER" "$SMB_PORT" smb
     echo "  samba    127.0.0.1:$SMB_PORT (share tmp, user smbuser)"
 }
 
@@ -252,7 +286,7 @@ up_s3() {
         -e STUPID_RW_ACCESS_KEY="$S3_KEY" -e STUPID_RW_SECRET_KEY="$S3_SECRET" \
         -e STUPID_BUCKET_NAME="$S3_BUCKET" -e STUPID_LOG_LEVEL=warn \
         "$S3_IMAGE" >/dev/null
-    wait_for_port "$S3_CONTAINER" "$S3_PORT"
+    wait_for_answer "$S3_CONTAINER" "$S3_PORT" http
     wait_for_health "$S3_CONTAINER" "$S3_PORT"
     echo "  s3       127.0.0.1:$S3_PORT (sss3 $S3_VERSION, bucket $S3_BUCKET)"
 }
@@ -326,7 +360,7 @@ up_ftp() {
             exec "$@"' ftp-entrypoint \
         /usr/sbin/vsftpd /etc/vsftpd.conf \
         -opasv_min_port="$FTP_PASV_LO" -opasv_max_port="$FTP_PASV_HI" >/dev/null
-    wait_for_port "$FTP_CONTAINER" "$FTP_PORT"
+    wait_for_answer "$FTP_CONTAINER" "$FTP_PORT" ftp
     echo "  ftp      127.0.0.1:$FTP_PORT (user $FTP_USER)"
 }
 
@@ -341,7 +375,7 @@ up_sftp() {
         -e SFTP_USER="$SFTP_USER" -e SFTP_PASSWORD="$SFTP_PASS" \
         -e SFTP_ROOT=/upload \
         "$SFTP_IMAGE" >/dev/null
-    wait_for_port "$SFTP_CONTAINER" "$SFTP_PORT"
+    wait_for_answer "$SFTP_CONTAINER" "$SFTP_PORT" ssh
     echo "  sftp     127.0.0.1:$SFTP_PORT (user $SFTP_USER, root /upload)"
 }
 
@@ -356,8 +390,8 @@ up_webdav() {
         --name "$DAV_CONTAINER" -p "$DAV_PORT:80" -p "$DAV_DIGEST_PORT:81" \
         -e WEBDAVD_USER="$DAV_USER" -e WEBDAVD_PASS="$DAV_PASS" \
         "$DAV_IMAGE" >/dev/null
-    wait_for_port "$DAV_CONTAINER" "$DAV_PORT"
-    wait_for_port "$DAV_CONTAINER" "$DAV_DIGEST_PORT"
+    wait_for_answer "$DAV_CONTAINER" "$DAV_PORT" http
+    wait_for_answer "$DAV_CONTAINER" "$DAV_DIGEST_PORT" http
     echo "  webdav   127.0.0.1:$DAV_PORT (user $DAV_USER), digest auth on 127.0.0.1:$DAV_DIGEST_PORT"
 }
 
@@ -372,7 +406,7 @@ up_sabredav() {
         --name "$DAV_SABRE_CONTAINER" -p "$DAV_SABRE_PORT:8080" \
         -e WEBDAVD_USER="$DAV_USER" -e WEBDAVD_PASS="$DAV_PASS" \
         "$DAV_SABRE_IMAGE" >/dev/null
-    wait_for_port "$DAV_SABRE_CONTAINER" "$DAV_SABRE_PORT"
+    wait_for_answer "$DAV_SABRE_CONTAINER" "$DAV_SABRE_PORT" http
     echo "  sabredav 127.0.0.1:$DAV_SABRE_PORT (user $DAV_USER)"
 }
 
@@ -388,7 +422,7 @@ up_lighttpd() {
         --name "$DAV_LIGHTTPD_CONTAINER" -p "$DAV_LIGHTTPD_PORT:80" \
         -e WEBDAVD_USER="$DAV_USER" -e WEBDAVD_PASS="$DAV_PASS" \
         "$DAV_LIGHTTPD_IMAGE" >/dev/null
-    wait_for_port "$DAV_LIGHTTPD_CONTAINER" "$DAV_LIGHTTPD_PORT"
+    wait_for_answer "$DAV_LIGHTTPD_CONTAINER" "$DAV_LIGHTTPD_PORT" http
     echo "  lighttpd 127.0.0.1:$DAV_LIGHTTPD_PORT (user $DAV_USER)"
 }
 
@@ -403,7 +437,7 @@ up_lighttpd_sess() {
         --name "$DAV_LIGHTTPD_SESS_CONTAINER" -p "$DAV_LIGHTTPD_SESS_PORT:8080" \
         -e WEBDAVD_USER="$DAV_USER" -e WEBDAVD_PASS="$DAV_PASS" \
         "$DAV_LIGHTTPD_SESS_IMAGE" >/dev/null
-    wait_for_port "$DAV_LIGHTTPD_SESS_CONTAINER" "$DAV_LIGHTTPD_SESS_PORT"
+    wait_for_answer "$DAV_LIGHTTPD_SESS_CONTAINER" "$DAV_LIGHTTPD_SESS_PORT" http
     echo "  lighttpd-sess 127.0.0.1:$DAV_LIGHTTPD_SESS_PORT (user $DAV_USER, digest MD5-sess)"
 }
 
@@ -419,8 +453,8 @@ up_lighttpd_sha256() {
         -p "$DAV_LIGHTTPD_SHA256_PORT:8080" -p "$DAV_LIGHTTPD_SHA256_MD5_PORT:8081" \
         -e WEBDAVD_USER="$DAV_USER" -e WEBDAVD_PASS="$DAV_PASS" \
         "$DAV_LIGHTTPD_SHA256_IMAGE" >/dev/null
-    wait_for_port "$DAV_LIGHTTPD_SHA256_CONTAINER" "$DAV_LIGHTTPD_SHA256_PORT"
-    wait_for_port "$DAV_LIGHTTPD_SHA256_CONTAINER" "$DAV_LIGHTTPD_SHA256_MD5_PORT"
+    wait_for_answer "$DAV_LIGHTTPD_SHA256_CONTAINER" "$DAV_LIGHTTPD_SHA256_PORT" http
+    wait_for_answer "$DAV_LIGHTTPD_SHA256_CONTAINER" "$DAV_LIGHTTPD_SHA256_MD5_PORT" http
     echo "  lighttpd-sha256 127.0.0.1:$DAV_LIGHTTPD_SHA256_PORT (user $DAV_USER, digest SHA-256)," \
          "127.0.0.1:$DAV_LIGHTTPD_SHA256_MD5_PORT (digest SHA-256 then MD5)"
 }
@@ -434,7 +468,7 @@ up_squid() {
     rm_container "$PROXY_CONTAINER"
     docker run -d --network "$TEST_NETWORK" --network-alias squid \
         --name "$PROXY_CONTAINER" -p "$PROXY_PORT:3128" "$PROXY_IMAGE" >/dev/null
-    wait_for_port "$PROXY_CONTAINER" "$PROXY_PORT"
+    wait_for_answer "$PROXY_CONTAINER" "$PROXY_PORT" http
     echo "  squid    127.0.0.1:$PROXY_PORT (forward proxy onto $TEST_NETWORK)"
 }
 
@@ -468,7 +502,7 @@ up_mockapi() {
     rm_container "$MOCK_CONTAINER"
     docker run -d --network "$TEST_NETWORK" --network-alias mockapi \
         --name "$MOCK_CONTAINER" -p "$MOCK_PORT:8081" "$MOCK_IMAGE" >/dev/null
-    wait_for_port "$MOCK_CONTAINER" "$MOCK_PORT"
+    wait_for_answer "$MOCK_CONTAINER" "$MOCK_PORT" http
     echo "  mockapi  127.0.0.1:$MOCK_PORT (dropbox, gdrive, onedrive)"
 }
 
