@@ -15,9 +15,10 @@
 # carrying its own copy of how to install a pinned, checksummed binary.
 FROM golang:1.26-bookworm
 
-RUN apt-get update \
-    && apt-get install -y --no-install-recommends gcc libc6-dev curl ca-certificates \
-    && rm -rf /var/lib/apt/lists/*
+# The base has gcc, libc's headers, curl and the certificates already. Checked,
+# not installed again: apt took part of 4 to 25 s in every integration run.
+RUN command -v gcc && command -v curl \
+    && [ -f /usr/include/stdlib.h ] && [ -f /etc/ssl/certs/ca-certificates.crt ]
 
 ARG CHORE_VERSION=0.11.0
 COPY scripts/ci-install-chore.sh /tmp/ci-install-chore.sh
