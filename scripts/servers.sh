@@ -120,6 +120,19 @@ build_image() {   # $1 = tag, rest = docker build arguments
 # already local. --verbose pulls the loud way.
 ensure_image() {   # $1 = image reference
     docker image inspect "$1" >/dev/null 2>&1 && return 0
+    local try=1 started=$SECONDS
+    # A registry can close a connection before it answers (job 143668468311:
+    # `Get "https://ghcr.io/v2/": EOF`). Two more tries, and none once the pulls of
+    # this image have taken PULL_RETRY_WITHIN seconds: the job has minutes.
+    until pull_image "$1"; do
+        [ "$try" -lt 3 ] && [ $((SECONDS - started)) -lt "${PULL_RETRY_WITHIN:-60}" ] || return 1
+        echo "servers.sh: pulling '$1' again in $((try * 2))s (try $((try + 1)) of 3)" >&2
+        sleep "$((try * 2))"
+        try=$((try + 1))
+    done
+}
+
+pull_image() {   # $1 = image reference
     if [ "$VERBOSE" = 1 ]; then
         docker pull "$1"
     else

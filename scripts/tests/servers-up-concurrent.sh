@@ -21,7 +21,7 @@ set -uo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 
-EXPECTED_CHECKS=31
+EXPECTED_CHECKS=37
 checks=0
 fails=0
 
@@ -102,7 +102,9 @@ case "$1" in
     pull)
         image="${@: -1}"
         call "pull-start $image"
-        if [ "$image" = "${FAKE_PULL_FAIL:-}" ]; then
+        tries="$(grep -cFx -- "pull-start $image" "$FAKE_DIR/calls")"
+        if [ "$image" = "${FAKE_PULL_FAIL:-}" ] && [ "$tries" -le "${FAKE_PULL_FAIL_TIMES:-99}" ]; then
+            sleep "${FAKE_PULL_FAIL_SECONDS:-0}"
             call "pull-end-failed $image"
             echo "fake docker: $image would not pull" >&2
             exit 1
@@ -286,8 +288,20 @@ NAMES="samba sftp s3" run_up SERVERS_UP_JOBS=8 FAKE_PULL_FAIL=alpine:3.20.10
 check_equal "an image that cannot be fetched fails the command" 1 "$rc"
 check_contains "the image is named" "alpine:3.20.10" "$err"
 check_contains "both servers it stops are named" "failed to start: samba sftp" "$err"
-check_equal "it is asked for once, not once a server" 1 "$(grep -c '^pull-start alpine:3.20.10$' "$sandbox/state/calls")"
+check_equal "it is asked for three times at most, whatever number of servers need it" 3 "$(grep -c '^pull-start alpine:3.20.10$' "$sandbox/state/calls")"
 check_contains "a server that does not need it still comes up" "s3       127.0.0.1" "$out"
+
+# --- A registry that closes the connection once is asked again (#159's run). ---
+NAMES="s3 ftp" run_up SERVERS_UP_JOBS=8 FAKE_PULL_FAIL=fixture/s3:1 FAKE_PULL_FAIL_TIMES=1
+check_equal "an image that fails once is fetched" 0 "$rc"
+check_equal "with one more try" 2 "$(grep -c '^pull-start fixture/s3:1$' "$sandbox/state/calls")"
+check_contains "and the retry is said" "pulling 'fixture/s3:1' again" "$err"
+check_equal "an image that came at once is asked for once" 1 "$(grep -c '^pull-start fixture/ftp:1$' "$sandbox/state/calls")"
+
+# --- A pull that was slow to fail is not repeated: the job has minutes. ---
+NAMES="s3" run_up SERVERS_UP_JOBS=8 FAKE_PULL_FAIL=fixture/s3:1 FAKE_PULL_FAIL_SECONDS=3 PULL_RETRY_WITHIN=1
+check_equal "a pull that was slow to fail fails" 1 "$rc"
+check_equal "and is not repeated" 1 "$(grep -c '^pull-start fixture/s3:1$' "$sandbox/state/calls")"
 
 # --- The default set: all of them, checked ready, the slow starters first. ---
 all_servers="$(sed -n 's/^ALL_SERVERS="\(.*\)"/\1/p' "$ROOT/scripts/servers.sh")"
