@@ -8,7 +8,7 @@
 set -uo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
-EXPECTED_CHECKS=14
+EXPECTED_CHECKS=19
 checks=0
 fails=0
 is() { # is DESCRIPTION EXPECTED ACTUAL
@@ -17,12 +17,19 @@ is() { # is DESCRIPTION EXPECTED ACTUAL
 }
 
 sandbox="$(mktemp -d)"
-trap '[ ! -f "$sandbox/pids" ] || xargs kill < "$sandbox/pids" 2>/dev/null; rm -rf "$sandbox"' EXIT
+trap '[ ! -f "$sandbox/pids" ] || xargs kill -9 < "$sandbox/pids" 2>/dev/null; rm -rf "$sandbox"' EXIT
 mkdir -p "$sandbox/bin"
 cat > "$sandbox/bin/docker" <<'FAKE'
 #!/usr/bin/env bash
 [ "$1" = info ] || exit 0
 echo asked >> "$FAKE_DIR/asked"
+if [ -n "${FAKE_IGNORES:-}" ]; then # the signal to stop
+    trap '' TERM
+    echo $$ >> "$FAKE_DIR/pids"
+    for _ in $(seq 1 25); do sleep 1; done
+    exit 0
+fi
+if [ -n "${FAKE_THEN_HANGS:-}" ] && [ "$(wc -l < "$FAKE_DIR/asked")" -gt 1 ]; then FAKE_HANGS=1; fi
 if [ -n "${FAKE_HANGS:-}" ]; then echo $$ >> "$FAKE_DIR/pids"; exec sleep 300; fi
 if [ "$(wc -l < "$FAKE_DIR/asked")" -le "${FAKE_REFUSALS:-0}" ]; then
     echo "Cannot connect to the daemon: try $(wc -l < "$FAKE_DIR/asked" | tr -d ' ')" >&2
@@ -55,11 +62,20 @@ is "asked three times" 3 "$(asked)"
 ask 3 FAKE_REFUSALS=999; is "one that never answers fails" 1 "$status"
 is "in the time given" 1 "$((took <= 8))"
 is "and not at once" 1 "$(($(asked) > 1))"
-is "with Docker's own last words" 1 "$(grep -c "Cannot connect to the daemon: try $(asked)" "$sandbox/said")"
+is "with Docker's own last words" 1 "$(grep -c 'Cannot connect to the daemon: try [0-9]' "$sandbox/said")"
 is "and what that means" 1 "$(grep -c 'did not answer in 3 s' "$sandbox/said")"
 
 ask 2 FAKE_HANGS=1; is "one that hangs fails" 1 "$status"
 is "in the time given too" 1 "$((took <= 8))"
+
+: > "$sandbox/pids"
+ask 2 FAKE_IGNORES=1; is "one that ignores the signal to stop fails" 1 "$status"
+is "in the time given as well" 1 "$((took <= 10))"
+is "and says so" 1 "$(grep -c 'did not answer in 2 s' "$sandbox/said")"
+is "and it is gone" gone "$(kill -0 "$(tail -1 "$sandbox/pids")" 2>/dev/null && echo alive || echo gone)"
+
+ask 4 FAKE_REFUSALS=999 FAKE_THEN_HANGS=1
+is "the error before a try that hangs is shown" 1 "$(grep -c 'daemon: try 1' "$sandbox/said")"
 
 ask 0 FAKE_REFUSALS=999; is "with no time given it is asked once" 1 "$(asked)"
 

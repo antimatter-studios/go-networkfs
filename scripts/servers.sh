@@ -93,15 +93,20 @@ need_docker() {
         docker info >/dev/null 2>"$said" &
         asker=$!
         while kill -0 "$asker" 2>/dev/null && [ "$SECONDS" -lt "$limit" ]; do sleep 0.1; done
+        # A client can ignore the signal to stop, and the wait below would not end.
         kill "$asker" 2>/dev/null || true
+        for _ in $(seq 1 20); do kill -0 "$asker" 2>/dev/null || break; sleep 0.1; done
+        kill -9 "$asker" 2>/dev/null || true
         status=0
         wait "$asker" 2>/dev/null || status=$?
-        if [ "$status" = 0 ]; then rm -f "$said"; return 0; fi
+        if [ "$status" = 0 ]; then rm -f "$said" "$said.last"; return 0; fi
+        # A try cut short says nothing: the error of the one before it is kept.
+        if [ -s "$said" ]; then cp "$said" "$said.last"; fi
         if [ "$wait" = 0 ] || [ "$SECONDS" -ge "$limit" ]; then break; fi
         sleep 1
     done
-    tail -n 5 "$said" >&2
-    rm -f "$said"
+    if [ -s "$said.last" ]; then tail -n 5 "$said.last" >&2; fi
+    rm -f "$said" "$said.last"
     if [ "$wait" = 0 ]; then die "docker is installed but not running."; fi
     die "docker is installed but did not answer in $wait s."
 }
