@@ -49,9 +49,12 @@ cd "$REPO"
 # `all` means these eleven: the containers, on one network, which is what the
 # runner container needs. s3-native is not in it — it is the same server twice.
 #
-# The slowest builds come first, because servers start in this order and only
-# a few at a time.
-ALL_SERVERS="mockapi sabredav samba s3 ftp sftp webdav lighttpd lighttpd-sess lighttpd-sha256 squid"
+# The slowest to start come first. Images are fetched in this order, one at a
+# time, and a server starts when its own are there, so the slow ones start while
+# the rest are still being fetched. On the vps runners (jobs 143273613640 and
+# 143280758402) sabredav took 37s and 46s to start, s3 1s and 2s. mockapi is late
+# because it needs the largest image and starts in about 20s.
+ALL_SERVERS="sabredav samba sftp lighttpd lighttpd-sess lighttpd-sha256 squid webdav mockapi ftp s3"
 KNOWN_SERVERS="$ALL_SERVERS s3-native"
 
 # Every address, port, credential and image: scripts/test-env.sh, which the
@@ -146,14 +149,25 @@ server_images() {   # $@ = server names
 
 # Parallel pulls on the Podman sidecar can fail while unpacking layers (#129).
 # Finish pulling run images and build bases before opening the worker pool.
-prepull_images() {   # $@ = server names
+# Fetch one server's images, one at a time. An image is asked for once, however
+# many servers need it and whether or not it could be fetched.
+fetched=" "
+unfetched=" "
+fetch_images_of() {   # $1 = server name
     local images image
-    images="$(server_images "$@" | awk 'NF && !seen[$0]++')" \
-        || die "could not list server images"
-    [ -n "$images" ] || return 0
+    images="$(server_images "$1")" || { echo "servers.sh: could not list the images of $1" >&2; return 1; }
     while IFS= read -r image; do
+        [ -n "$image" ] || continue
+        case "$unfetched" in *" $image "*) return 1 ;; esac
+        case "$fetched" in *" $image "*) continue ;; esac
         progress "image $image: start"
-        ensure_image "$image" || die "failed to pull image '$image'"
+        if ! ensure_image "$image"; then
+            progress "image $image: failed"
+            unfetched="$unfetched$image "
+            echo "servers.sh: failed to pull image '$image'" >&2
+            return 1
+        fi
+        fetched="$fetched$image "
         progress "image $image: ready"
     done <<< "$images"
 }
@@ -500,7 +514,7 @@ check_names() {
 # POLLED, NOT `wait -n`: macOS ships bash 3.2, which does not have it.
 up_output=""
 up_servers() {   # $@ = server names
-    local name pid status failed=""
+    local name pid status failed="" unstarted=""
     up_output="$(mktemp -d)"
     trap 'rm -rf "$up_output"' EXIT
     # Without this an interrupted run leaves servers starting after the caller's
@@ -510,6 +524,12 @@ up_servers() {   # $@ = server names
 
     : > "$up_output/pids"
     for name in "$@"; do
+        # Fetched here, one image after another, while servers already started
+        # carry on: a server waits for its own images and not for everyone's.
+        if [ "$name" != s3-native ] && ! fetch_images_of "$name"; then
+            unstarted="$unstarted $name"
+            continue
+        fi
         while [ "$(jobs -rp | wc -l)" -ge "$SERVERS_UP_JOBS" ]; do sleep 0.1; done
         ( progress "server $name: start"; "up_${name//-/_}"; progress "server $name: ready" ) >"$up_output/$name.out" 2>"$up_output/$name.err" &
         printf '%s %s\n' "$name" "$!" >> "$up_output/pids"
@@ -523,6 +543,7 @@ up_servers() {   # $@ = server names
         [ "$status" -eq 0 ] || failed="$failed $name"
     done < "$up_output/pids"
 
+    failed="$unstarted$failed"
     [ -z "$failed" ] || die "failed to start:$failed"
 }
 
@@ -540,8 +561,6 @@ case "$cmd" in
         if wants_docker $names; then
             need_docker
             network_up
-            # shellcheck disable=SC2086
-            prepull_images $names
         fi
         # shellcheck disable=SC2086
         up_servers $names
