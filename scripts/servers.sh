@@ -81,11 +81,29 @@ progress() {
 
 die() { echo "servers.sh: $*" >&2; exit 1; }
 
+# need_docker [SECONDS]: Docker answers, or the run ends with Docker's own error. It is
+# asked again for SECONDS: the daemon of a runner can be late.
 need_docker() {
     command -v docker >/dev/null 2>&1 \
         || die "docker is not installed — these test servers are containers. 'chore test:s3' (s3-native) is the one that runs without it."
-    docker info >/dev/null 2>&1 \
-        || die "docker is installed but not running."
+    local wait="${1:-0}" limit said asker status
+    limit=$((SECONDS + (wait > 0 ? wait : 10))) # one that hangs is given up too
+    said="$(mktemp)"
+    while :; do
+        docker info >/dev/null 2>"$said" &
+        asker=$!
+        while kill -0 "$asker" 2>/dev/null && [ "$SECONDS" -lt "$limit" ]; do sleep 0.1; done
+        kill "$asker" 2>/dev/null || true
+        status=0
+        wait "$asker" 2>/dev/null || status=$?
+        if [ "$status" = 0 ]; then rm -f "$said"; return 0; fi
+        if [ "$wait" = 0 ] || [ "$SECONDS" -ge "$limit" ]; then break; fi
+        sleep 1
+    done
+    tail -n 5 "$said" >&2
+    rm -f "$said"
+    if [ "$wait" = 0 ]; then die "docker is installed but not running."; fi
+    die "docker is installed but did not answer in $wait s."
 }
 
 # Only if something asked for actually is a container. Asking for s3-native
@@ -680,7 +698,7 @@ case "$cmd" in
             || die "SERVERS_UP_JOBS must be a positive whole number, not '$SERVERS_UP_JOBS'"
         # shellcheck disable=SC2086
         if wants_docker $names; then
-            need_docker
+            need_docker 30
             network_up
         fi
         # shellcheck disable=SC2086
