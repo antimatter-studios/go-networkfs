@@ -206,6 +206,11 @@
         "gate": true
       },
       "integration": {
+        "temporary": {
+          "minutes": 15,
+          "reason": "To measure one whole run on a busy homelab: runs 46964417627 and 46977819182 were healthy and were cut at 7 minutes, after 300 and 320 s of server start.",
+          "remove": "When that run has been measured: the follow-up to pull request 158 removes this entry and the exception in scripts/ci-job-budgets, and sets the limit from the measured runs."
+        },
         "samples": {
           "integration (containerised)": [
             {

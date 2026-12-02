@@ -154,3 +154,64 @@ func TestCheckWorkflows(t *testing.T) {
 		})
 	}
 }
+
+// The one exception: this job, these minutes, with a reason and its removal named.
+func TestCheckTemporary(t *testing.T) {
+	marked := func(change func(*budget)) budget {
+		entry := measured(273)
+		entry.Temporary = &temporary{Minutes: 15, Reason: "why", Remove: "when"}
+		if change != nil {
+			change(&entry)
+		}
+		return entry
+	}
+	job := workflowJob{Timeout: 15, RunsOn: "any"}
+	for _, test := range []struct {
+		name          string
+		workflow, job string
+		given         workflowJob
+		entry         budget
+		invalid       bool
+	}{
+		{name: "the marked job", workflow: "ci.yml", job: "integration", given: job, entry: marked(nil)},
+		{name: "another job", workflow: "ci.yml", job: "lint", given: job, entry: marked(nil), invalid: true},
+		{name: "another workflow", workflow: "fuzz.yml", job: "integration", given: job, entry: marked(nil), invalid: true},
+		{name: "a longer timeout", workflow: "ci.yml", job: "integration", given: workflowJob{Timeout: 16}, entry: marked(nil), invalid: true},
+		{name: "no timeout", workflow: "ci.yml", job: "integration", entry: marked(nil), invalid: true},
+		{name: "other minutes", workflow: "ci.yml", job: "integration", given: workflowJob{Timeout: 60}, entry: marked(func(b *budget) { b.Temporary.Minutes = 60 }), invalid: true},
+		{name: "no reason", workflow: "ci.yml", job: "integration", given: job, entry: marked(func(b *budget) { b.Temporary.Reason = " " }), invalid: true},
+		{name: "no removal", workflow: "ci.yml", job: "integration", given: job, entry: marked(func(b *budget) { b.Temporary.Remove = "" }), invalid: true},
+		{name: "no measurements", workflow: "ci.yml", job: "integration", given: job, entry: marked(func(b *budget) { b.Samples = nil }), invalid: true},
+		{name: "provisional", workflow: "ci.yml", job: "integration", given: job, entry: marked(func(b *budget) { b.Samples = nil; b.Provisional = true }), invalid: true},
+		{name: "a gate", workflow: "ci.yml", job: "integration", given: job, entry: marked(func(b *budget) { b.Gate = true }), invalid: true},
+		{name: "on the gate's runner", workflow: "ci.yml", job: "integration", given: workflowJob{Timeout: 15, RunsOn: gateRunner}, entry: marked(nil), invalid: true},
+		{name: "reusable", workflow: "ci.yml", job: "integration", given: workflowJob{Timeout: 15, Uses: "./x.yml"}, entry: marked(nil), invalid: true},
+		{name: "not marked", workflow: "ci.yml", job: "integration", given: job, entry: measured(273), invalid: true},
+		{name: "not marked, as measured", workflow: "ci.yml", job: "integration", given: workflowJob{Timeout: 7}, entry: measured(273)},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			if err := checkEntry(t.TempDir(), test.workflow, test.job, test.given, test.entry); (err != nil) != test.invalid {
+				t.Fatalf("checkEntry = %v; invalid=%v", err, test.invalid)
+			}
+		})
+	}
+}
+
+// This repository's evidence marks no other entry.
+func TestOnlyOneTemporaryEntry(t *testing.T) {
+	content, err := os.ReadFile(filepath.Join("..", "..", ".github", "job-budgets.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var recorded evidence
+	if err := json.Unmarshal(content, &recorded); err != nil {
+		t.Fatal(err)
+	}
+	for workflow, entries := range recorded.Workflows {
+		for job, entry := range entries {
+			if entry.Temporary != nil && workflow+"/"+job != "ci.yml/integration" {
+				t.Errorf("%s/%s has a temporary limit", workflow, job)
+			}
+		}
+	}
+}

@@ -23,7 +23,23 @@ type budget struct {
 	ReusableWorkflow       string              `json:"reusable_workflow,omitempty"`
 	ReusableTimeoutMinutes int                 `json:"reusable_timeout_minutes,omitempty"`
 	Gate                   bool                `json:"gate,omitempty"`
+	Temporary              *temporary          `json:"temporary,omitempty"`
 }
+
+// temporary is a limit above the measured one, until a whole run is measured: a job cut
+// at its limit never gives the successful run that would raise it.
+type temporary struct {
+	Minutes int    `json:"minutes"`
+	Reason  string `json:"reason"`
+	Remove  string `json:"remove"`
+}
+
+// The only entry that may have one, and its minutes.
+const (
+	temporaryWorkflow = "ci.yml"
+	temporaryJob      = "integration"
+	temporaryMinutes  = 15
+)
 
 type evidence struct {
 	MeasuredAt string                       `json:"measured_at"`
@@ -85,6 +101,30 @@ func checkGate(job workflowJob, entry budget) error {
 	}
 	if job.Timeout != 1 {
 		return fmt.Errorf("timeout-minutes is %d; a gate job's budget is 1", job.Timeout)
+	}
+	return nil
+}
+
+// checkEntry checks one job by its own name: only the one named job may be temporary.
+func checkEntry(root, workflow, name string, job workflowJob, entry budget) error {
+	if entry.Temporary == nil {
+		return checkJob(root, job, entry)
+	}
+	if workflow != temporaryWorkflow || name != temporaryJob {
+		return fmt.Errorf("only %s job %s may have a temporary limit", temporaryWorkflow, temporaryJob)
+	}
+	if entry.Gate || entry.Provisional || entry.ReusableWorkflow != "" || entry.ReusableTimeoutMinutes != 0 ||
+		job.Uses != "" || job.RunsOn == gateRunner {
+		return fmt.Errorf("a temporary limit is for an ordinary, measured job")
+	}
+	if _, err := minutes(entry); err != nil {
+		return err
+	}
+	if strings.TrimSpace(entry.Temporary.Reason) == "" || strings.TrimSpace(entry.Temporary.Remove) == "" {
+		return fmt.Errorf("a temporary limit says why, and when it is removed")
+	}
+	if entry.Temporary.Minutes != temporaryMinutes || job.Timeout != temporaryMinutes {
+		return fmt.Errorf("the temporary limit is %d minutes, in the workflow and in the evidence", temporaryMinutes)
 	}
 	return nil
 }
@@ -186,6 +226,7 @@ func check(root string) (int, error) {
 			return checked, fmt.Errorf("%s: %w", path, err)
 		}
 		name := filepath.Base(path)
+		workflowName := name
 		entries := recorded.Workflows[name]
 		if len(workflow.Jobs) == 0 {
 			return checked, fmt.Errorf("%s: no jobs found", name)
@@ -195,7 +236,7 @@ func check(root string) (int, error) {
 			if !exists {
 				return checked, fmt.Errorf("%s job %s: missing budget evidence", path, name)
 			}
-			if err := checkJob(root, job, entry); err != nil {
+			if err := checkEntry(root, workflowName, name, job, entry); err != nil {
 				return checked, fmt.Errorf("%s job %s: %w", path, name, err)
 			}
 			delete(entries, name)
