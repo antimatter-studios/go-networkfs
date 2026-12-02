@@ -552,10 +552,8 @@ up_mockapi_native() {
     MOCKAPI_ADDR="127.0.0.1:$MOCK_PORT" "$dir/mockapi" >"$dir/log" 2>&1 &
     echo $! > "$dir/pid"
     for _ in $(seq 1 100); do
-        if (exec 3<>"/dev/tcp/127.0.0.1/$MOCK_PORT") 2>/dev/null; then
-            # Another process can answer there: then ours ends, a moment later.
-            sleep 1
-            kill -0 "$(cat "$dir/pid")" 2>/dev/null || break
+        # Who answers is asked of the system: another process can have the port.
+        if "$REPO/scripts/listens.sh" "$(cat "$dir/pid")" "$MOCK_PORT"; then
             echo "  mockapi  127.0.0.1:$MOCK_PORT (dropbox, gdrive, onedrive; a process)"
             return 0
         fi

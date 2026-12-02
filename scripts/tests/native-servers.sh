@@ -50,7 +50,7 @@ if [ -n "\${FAKE_RIVAL:-}" ]; then
     python3 "$sandbox/listen.py" "\$1" > /dev/null 2>&1 &
     echo \$! > "\$FAKE_RIVAL"
     for _ in \$(seq 1 50); do (exec 3<>"/dev/tcp/127.0.0.1/\$1") 2>/dev/null && break; sleep 0.1; done
-    sleep 0.3
+    sleep 3
 fi
 PYTHONHOME="$home" exec -a "\$2" "$python" "$sandbox/listen.py" "\$1"
 S

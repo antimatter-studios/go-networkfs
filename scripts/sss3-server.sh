@@ -121,10 +121,9 @@ up() {
 	echo $! >"$PIDFILE"
 
 	for _ in $(seq 1 40); do
-		if curl -fsS -o /dev/null "http://127.0.0.1:$PORT/healthz" 2>/dev/null; then
-			# Another process can answer there: then ours ends, a moment later.
-			sleep 1
-			kill -0 "$(cat "$PIDFILE")" 2>/dev/null || break
+		# Who answers is asked of the system: another process can have the port.
+		if "$ROOT/scripts/listens.sh" "$(cat "$PIDFILE")" "$PORT" &&
+			curl -fsS -o /dev/null "http://127.0.0.1:$PORT/healthz" 2>/dev/null; then
 			say "sss3: ready on 127.0.0.1:$PORT (bucket $BUCKET)"
 			return 0
 		fi
@@ -164,6 +163,7 @@ down() {
 status() {
 	[ -f "$PIDFILE" ] || return 1
 	ours "$(cat "$PIDFILE")" || return 1
+	"$ROOT/scripts/listens.sh" "$(cat "$PIDFILE")" "$PORT" || return 1
 	curl -fsS -o /dev/null "http://127.0.0.1:$PORT/healthz" 2>/dev/null
 }
 
