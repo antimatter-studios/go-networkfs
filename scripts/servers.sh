@@ -67,6 +67,15 @@ VERBOSE="${OUTPUT_BUDGET_VERBOSE:-0}"
 # still building on the same machine.
 SERVERS_UP_JOBS="${SERVERS_UP_JOBS:-4}"
 
+# When each image pull and server starts and ends, for a caller that may be
+# killed before `up` prints anything. A file of its own, so a tier's budgeted
+# output does not change; unset, it goes nowhere.
+progress() {
+    [ -n "${SERVERS_PROGRESS_LOG:-}" ] || return 0
+    mkdir -p "$(dirname "$SERVERS_PROGRESS_LOG")"
+    printf '%s %s\n' "$(date -u +%H:%M:%SZ)" "$*" >> "$SERVERS_PROGRESS_LOG"
+}
+
 die() { echo "servers.sh: $*" >&2; exit 1; }
 
 need_docker() {
@@ -143,7 +152,9 @@ prepull_images() {   # $@ = server names
         || die "could not list server images"
     [ -n "$images" ] || return 0
     while IFS= read -r image; do
+        progress "image $image: start"
         ensure_image "$image" || die "failed to pull image '$image'"
+        progress "image $image: ready"
     done <<< "$images"
 }
 
@@ -511,7 +522,7 @@ up_servers() {   # $@ = server names
     : > "$up_output/pids"
     for name in "$@"; do
         while [ "$(jobs -rp | wc -l)" -ge "$SERVERS_UP_JOBS" ]; do sleep 0.1; done
-        ( "up_${name//-/_}" ) >"$up_output/$name.out" 2>"$up_output/$name.err" &
+        ( progress "server $name: start"; "up_${name//-/_}"; progress "server $name: ready" ) >"$up_output/$name.out" 2>"$up_output/$name.err" &
         printf '%s %s\n' "$name" "$!" >> "$up_output/pids"
     done
 

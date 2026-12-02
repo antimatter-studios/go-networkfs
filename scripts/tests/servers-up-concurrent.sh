@@ -21,7 +21,7 @@ set -uo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 
-EXPECTED_CHECKS=18
+EXPECTED_CHECKS=20
 checks=0
 fails=0
 
@@ -233,6 +233,13 @@ check_equal "one server failing fails the whole command" 1 "$rc"
 check_contains "the failing server's own error is printed" \
     "go-networkfs-sftp-fixture would not start" "$err"
 check_lacks "the failed server is not reported ready" "sftp     127.0.0.1" "$out"
+
+# --- Progress is on disk before the report, for a run that is killed. --------
+run_up SERVERS_UP_JOBS=6 FAKE_FAIL=go-networkfs-sftp-fixture SERVERS_PROGRESS_LOG="$sandbox/progress"
+check_contains "a started server is in the progress log" "server sftp: start" "$(cat "$sandbox/progress" 2>/dev/null)"
+check_equal "the servers that came up, and only those, are ready in the progress log" \
+    "lighttpd mockapi sabredav samba squid" \
+    "$(awk '$2 == "server" && $4 == "ready" {sub(":", "", $3); print $3}' "$sandbox/progress" 2>/dev/null | LC_ALL=C sort | tr '\n' ' ' | sed 's/ $//')"
 
 # --- All requested images are ready before parallel builds and runs. -------
 # Appends to calls record the event order. Delay the cold pulls so the old
