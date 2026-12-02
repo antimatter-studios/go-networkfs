@@ -237,6 +237,22 @@ func (t *Transfer) Write(p []byte) error {
 	return nil
 }
 
+// refuse records that an operation of the given direction was asked for with
+// arguments it cannot be given, and returns the error to report. It fails the
+// transfer as any failed operation does: what an upload was not sent must not
+// be missing from a file it publishes.
+func (t *Transfer) refuse(uploading bool, cause error) error {
+	unlock, err := t.begin(uploading)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	if t.err == nil {
+		t.err = cause
+	}
+	return t.err
+}
+
 // Commit publishes an upload and ends the transfer, whatever it returns. Only
 // a nil return means the file was written. An upload whose Write failed is
 // aborted instead, and Commit returns that failure.
@@ -424,6 +440,26 @@ func (h *Handles) Write(handle int64, p []byte) (int, error) {
 		return TransferFailed, err
 	}
 	return TransferOK, nil
+}
+
+// RefuseRead fails a download whose read was refused for its arguments, and
+// returns the status to report.
+func (h *Handles) RefuseRead(handle int64, cause error) (int, error) {
+	return h.refuse(handle, false, cause)
+}
+
+// RefuseWrite fails an upload whose write was refused for its arguments, and
+// returns the status to report.
+func (h *Handles) RefuseWrite(handle int64, cause error) (int, error) {
+	return h.refuse(handle, true, cause)
+}
+
+func (h *Handles) refuse(handle int64, uploading bool, cause error) (int, error) {
+	t, err := h.get(handle)
+	if err == nil {
+		err = t.refuse(uploading, cause)
+	}
+	return TransferFailed, err
 }
 
 // Commit commits an upload and releases its handle. A handle that names a

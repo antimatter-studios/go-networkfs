@@ -84,12 +84,14 @@ func networkfs_open_read(mountID C.int, path *C.char, outHandle *C.int64_t, outE
 //export networkfs_read
 func networkfs_read(handle C.int64_t, buf *C.char, size C.size_t, outLen *C.size_t, outErr **C.char) C.int {
 	if outLen == nil {
-		return transferResult(outErr, api.TransferFailed, errors.New("no length pointer"))
+		status, err := streams.RefuseRead(int64(handle), errors.New("no length pointer"))
+		return transferResult(outErr, status, err)
 	}
 	*outLen = 0
 	p, err := transferBuffer(buf, size)
 	if err != nil {
-		return transferResult(outErr, api.TransferFailed, err)
+		status, err := streams.RefuseRead(int64(handle), err)
+		return transferResult(outErr, status, err)
 	}
 	n, status, err := streams.Read(int64(handle), p)
 	*outLen = C.size_t(n)
@@ -114,7 +116,8 @@ func networkfs_open_write(mountID C.int, path *C.char, outHandle *C.int64_t, out
 func networkfs_write(handle C.int64_t, data *C.char, size C.size_t, outErr **C.char) C.int {
 	p, err := transferBuffer(data, size)
 	if err != nil {
-		return transferResult(outErr, api.TransferFailed, err)
+		status, err := streams.RefuseWrite(int64(handle), err)
+		return transferResult(outErr, status, err)
 	}
 	status, err := streams.Write(int64(handle), p)
 	return transferResult(outErr, status, err)
