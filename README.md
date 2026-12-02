@@ -387,6 +387,9 @@ call sets it to a message to free with `networkfs_free`.
   returns `2`.
 - `close` ends a download. It refuses an upload, which must be committed or
   aborted.
+- A handle runs one call at a time. `abort` and `close` wait for a call
+  already running on it, so they cannot cut short a read or write that is
+  stuck on the network.
 - Unmounting a mount, or mounting its ID again, waits for the call in
   progress on its transfers and then abandons them: nothing is committed, and
   later calls say the mount was unmounted. Still release the handle, with
