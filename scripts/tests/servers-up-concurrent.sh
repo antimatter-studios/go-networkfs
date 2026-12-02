@@ -254,7 +254,7 @@ check_equal "server image pulls never overlap" "" "$(awk '
 ' "$calls")"
 
 required_images=(alpine:3.20.10 alpine:3.21 composer:2.8.12 fixture/ftp:1
-                 fixture/mock-compiler:1 fixture/s3:1 gcr.io/distroless/static-debian12
+                 fixture/mock-compiler:1 fixture/s3:1
                  php:8.3.29-cli-alpine)
 check_equal "each required image is pulled exactly once" \
     "$(printf '%s\n' "${required_images[@]}" | LC_ALL=C sort)" \
