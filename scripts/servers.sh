@@ -135,7 +135,7 @@ server_images() {   # $@ = server names
             s3) printf '%s\n' "$S3_IMAGE"; continue ;;
             ftp) printf '%s\n' "$FTP_IMAGE"; continue ;;
             s3-native) continue ;;
-            mockapi) printf '%s\n' "$MOCK_BUILD_IMAGE" ;;
+            mockapi) [ "$MOCK_COMPILER" = host ] || printf '%s\n' "$MOCK_BUILD_IMAGE" ;;
         esac
         awk '
             toupper($1) == "FROM" {
@@ -481,6 +481,11 @@ up_squid() {
 compile_mockapi() {   # $1 = output directory
     # Every step returns its own failure: the caller tests this function, and
     # that switches `set -e` off inside it.
+    # With this host's Go there is no 1.2 GB compiler image to fetch for it.
+    if [ "$MOCK_COMPILER" = host ]; then
+        GOFLAGS=-buildvcs=false CGO_ENABLED=0 GOOS=linux "${GO:-go}" build -o "$1/mockapi" ./test/mockapi
+        return
+    fi
     case "$GO_BUILD_CACHE" in /*) mkdir -p "$GO_BUILD_CACHE" || return ;; esac
     docker run --rm -v "$REPO":/src:ro -v "$GO_BUILD_CACHE":/go/build-cache \
         -e GOCACHE=/go/build-cache -e CGO_ENABLED=0 -e GOFLAGS=-buildvcs=false \

@@ -11,7 +11,7 @@
 set -uo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
-EXPECTED_CHECKS=10
+EXPECTED_CHECKS=14
 checks=0
 fails=0
 ok()   { checks=$((checks + 1)); }
@@ -67,6 +67,21 @@ if [ $((SECONDS - started)) -lt 60 ]; then ok; else fail "the wait for them is b
 case "$out" in *"left running"*) ok ;; *) fail "and the output says so" "$out" ;; esac
 suite true 7 1 >/dev/null
 is "a suite that failed keeps its own status" 7 $?
+
+# On the runner itself: no compiler image, the same servers, the suite's status.
+cat > "$sandbox/bin/chore" <<'FAKE'
+#!/usr/bin/env bash
+echo "chore $* MOCK=$MOCK_COMPILER FTP=$FTP_HOST"
+exit "${FAKE_SUITE_STATUS:-0}"
+FAKE
+chmod +x "$sandbox/bin/chore"
+: > "$FAKE_LOG"
+out="$(SUITE_RUNNER=host suite true 0 0)"
+is "the suite on the runner passes" 0 $?
+case "$out" in *"chore test:ci MOCK=host FTP=127.0.0.1"*) ok ;; *) fail "it reaches the servers on this machine" "$out" ;; esac
+is "it builds and runs no container of its own" 0 "$(grep -cE '^(build|run) ' "$FAKE_LOG")"
+FAKE_SUITE_STATUS=7 SUITE_RUNNER=host suite true 0 0 >/dev/null
+is "and a suite that failed fails" 7 $?
 
 if [ "$checks" -ne "$EXPECTED_CHECKS" ]; then
     printf '  FAIL  %s checks ran, not %s\n' "$checks" "$EXPECTED_CHECKS"; fails=$((fails + 1))

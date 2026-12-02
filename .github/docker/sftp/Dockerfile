@@ -8,7 +8,7 @@
 #
 # alpine + openssh, which is the .github/docker/samba pattern and publishes
 # for every architecture this family is developed on.
-FROM alpine:3.21
+FROM alpine:3.20.10
 
 RUN apk add --no-cache openssh-server openssh-sftp-server
 

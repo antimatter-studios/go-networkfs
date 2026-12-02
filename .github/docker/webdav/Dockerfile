@@ -18,7 +18,7 @@
 #
 # THIS IS A TEST SERVER: one account, plain HTTP, started by
 # scripts/servers.sh in a throwaway container and never shipped.
-FROM httpd:2.4.71
+FROM httpd:2.4.71-alpine
 
 COPY .github/docker/webdav/dav.conf /usr/local/apache2/conf/extra/dav.conf
 COPY .github/docker/webdav/entrypoint.sh /usr/local/bin/webdav-entrypoint

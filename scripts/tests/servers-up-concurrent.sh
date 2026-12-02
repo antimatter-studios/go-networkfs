@@ -250,9 +250,7 @@ check_equal "server image pulls never overlap" "" "$(awk '
     /^pull-end / {active = 0}
 ' "$calls")"
 
-required_images=(alpine:3.20.10 alpine:3.21 composer:2.8.12 fixture/ftp:1
-                 fixture/mock-compiler:1 fixture/s3:1
-                 php:8.3.29-cli-alpine)
+required_images=(alpine:3.20.10 fixture/ftp:1 fixture/mock-compiler:1 fixture/s3:1)
 check_equal "each required image is pulled exactly once" \
     "$(printf '%s\n' "${required_images[@]}" | LC_ALL=C sort)" \
     "$(awk '/^pull-end / {print $2}' "$calls" | LC_ALL=C sort)"
@@ -265,9 +263,9 @@ check_equal "the first server named builds before the last image is pulled" 1 "$
 early="$(awk '
     /^pull-end / {have[$2] = 1; next}
     function need(what, image) {if (!(image in have)) print what " before " image}
-    /^build go-networkfs-sabredav:/ {need("sabredav", "composer:2.8.12"); need("sabredav", "php:8.3.29-cli-alpine")}
-    /^build go-networkfs-samba:/    {need("samba", "alpine:3.21")}
-    /^build go-networkfs-sftp:/     {need("sftp", "alpine:3.21")}
+    /^build go-networkfs-sabredav:/ {need("sabredav", "alpine:3.20.10")}
+    /^build go-networkfs-samba:/    {need("samba", "alpine:3.20.10")}
+    /^build go-networkfs-sftp:/     {need("sftp", "alpine:3.20.10")}
     /^build go-networkfs-lighttpd:/ {need("lighttpd", "alpine:3.20.10")}
     /^build go-networkfs-squid:/    {need("squid", "alpine:3.20.10")}
     /^build go-networkfs-mockapi:/  {need("mockapi", "fixture/mock-compiler:1")}
@@ -280,16 +278,16 @@ check_equal "every one of them was seen starting" 8 "$(awk '
     /^run .*fixture\/(s3|ftp):1/ {n++}
     END {print n + 0}
 ' "$calls")"
-check_equal "images are fetched in the order the servers are named" "composer:2.8.12" \
+check_equal "images are fetched in the order the servers are named" "alpine:3.20.10" \
     "$(awk '/^pull-start / {print $2; exit}' "$calls")"
 
 # --- An image that cannot be fetched is named, with the servers it stops. ----
-NAMES="sabredav samba sftp squid" run_up SERVERS_UP_JOBS=8 FAKE_PULL_FAIL=alpine:3.21
+NAMES="samba sftp s3" run_up SERVERS_UP_JOBS=8 FAKE_PULL_FAIL=alpine:3.20.10
 check_equal "an image that cannot be fetched fails the command" 1 "$rc"
-check_contains "the image is named" "alpine:3.21" "$err"
+check_contains "the image is named" "alpine:3.20.10" "$err"
 check_contains "both servers it stops are named" "failed to start: samba sftp" "$err"
-check_equal "it is asked for once, not once a server" 1 "$(grep -c '^pull-start alpine:3.21$' "$sandbox/state/calls")"
-check_contains "a server that does not need it still comes up" "squid    127.0.0.1" "$out"
+check_equal "it is asked for once, not once a server" 1 "$(grep -c '^pull-start alpine:3.20.10$' "$sandbox/state/calls")"
+check_contains "a server that does not need it still comes up" "s3       127.0.0.1" "$out"
 
 # --- The default set: all of them, checked ready, the slow starters first. ---
 all_servers="$(sed -n 's/^ALL_SERVERS="\(.*\)"/\1/p' "$ROOT/scripts/servers.sh")"

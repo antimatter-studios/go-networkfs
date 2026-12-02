@@ -66,8 +66,32 @@ trap cleanup EXIT
 phase_start=$SECONDS
 phase_done() { printf 'phase %s: %ss\n' "$1" "$((SECONDS - phase_start))"; phase_start=$SECONDS; }
 
+# CI RUNS THE SUITE ON ITS OWN RUNNER, against the same servers. The compiler
+# image is 1.2 GB, which every runner unpacked again: of the 414 s the images
+# took in job 143624442943 it was 59, and that run was cut off before a test.
+SUITE_RUNNER="${SUITE_RUNNER:-container}"
+case "$SUITE_RUNNER" in
+    container) ;;
+    host)
+        export MOCK_COMPILER=host
+        for cache in "${GO_MODULE_CACHE:-}" "${GO_BUILD_CACHE:-}"; do
+            case "$cache" in /*) mkdir -p "$cache" ;; esac
+        done
+        case "${GO_MODULE_CACHE:-}" in /*) export GOMODCACHE="$GO_MODULE_CACHE" ;; esac
+        case "${GO_BUILD_CACHE:-}" in /*) export GOCACHE="$GO_BUILD_CACHE" ;; esac
+        ;;
+    *) echo "docker-suite.sh: SUITE_RUNNER is container or host, not '$SUITE_RUNNER'" >&2; exit 2 ;;
+esac
+
 scripts/servers.sh up
 phase_done "servers up"
+
+if [ "$SUITE_RUNNER" = host ]; then
+    export_suite_env
+    trap 'phase_done "suite"; cleanup; phase_done "servers down"' EXIT
+    chore test:ci
+    exit
+fi
 
 # Built from the repository root, not from the Dockerfile's directory: the
 # image copies scripts/ci-install-chore.sh so that how chore is pinned and

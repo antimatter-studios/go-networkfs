@@ -4,7 +4,7 @@
 # in-process Go SMB server to stand in for one. This image is that server:
 # user "smbuser", a writable share "tmp" and a read-only share "tmp2", both
 # backed by the same directory.
-FROM alpine:3.21
+FROM alpine:3.20.10
 
 RUN apk add --no-cache samba-server samba-common-tools
 
