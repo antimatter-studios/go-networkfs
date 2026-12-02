@@ -33,7 +33,7 @@ set -uo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 ENV_FILE="$ROOT/scripts/test-env.sh"
 
-EXPECTED_CHECKS=38
+EXPECTED_CHECKS=22
 checks=0
 fails=0
 
@@ -48,7 +48,7 @@ image_of() { # $1 = variable name
 }
 
 # --- Nothing floats. -------------------------------------------------------
-for var in SMB_IMAGE S3_IMAGE FTP_IMAGE SFTP_IMAGE DAV_IMAGE DAV_SABRE_IMAGE DAV_LIGHTTPD_IMAGE DAV_LIGHTTPD_SESS_IMAGE DAV_LIGHTTPD_SHA256_IMAGE PROXY_IMAGE MOCK_IMAGE; do
+for var in S3_IMAGE FTP_IMAGE DAV_IMAGE ALPINE_IMAGE MOCK_IMAGE; do
     ref="$(image_of "$var")"
     case "$ref" in
         '')       fail "$var names an image" ;;
@@ -68,7 +68,7 @@ done
 # which image each replaced and why, which is the whole record of the decision.
 # What must not come back is a line that RUNS one.
 for image in atmoz/sftp bytemark/webdav; do
-    found="$(grep -rn "$image" "$ROOT/scripts" "$ROOT/.github" "$ROOT/chores.yml" 2>/dev/null \
+    found="$(grep -rn --exclude=README.md "$image" "$ROOT/scripts" "$ROOT/.github" "$ROOT/chores.yml" 2>/dev/null \
              | grep -v 'scripts/tests/server-images.sh' \
              | grep -vE ':[0-9]+:[[:space:]]*#' || true)"
     if [ -z "$found" ]; then ok
@@ -76,7 +76,7 @@ for image in atmoz/sftp bytemark/webdav; do
 done
 
 # --- Every image built here has something to build it from. ----------------
-for var in SMB_IMAGE SFTP_IMAGE DAV_IMAGE DAV_SABRE_IMAGE DAV_LIGHTTPD_IMAGE DAV_LIGHTTPD_SESS_IMAGE DAV_LIGHTTPD_SHA256_IMAGE PROXY_IMAGE MOCK_IMAGE; do
+for var in DAV_IMAGE ALPINE_IMAGE MOCK_IMAGE; do
     ref="$(image_of "$var")"
     case "$ref" in
         go-networkfs-*) ok ;;
@@ -84,20 +84,26 @@ for var in SMB_IMAGE SFTP_IMAGE DAV_IMAGE DAV_SABRE_IMAGE DAV_LIGHTTPD_IMAGE DAV
     esac
 done
 
-for dir in samba sftp webdav sabredav lighttpd lighttpd-sess lighttpd-sha256 squid mockapi; do
+for dir in alpine webdav mockapi; do
     if [ -f "$ROOT/.github/docker/$dir/Dockerfile" ]; then ok
     else fail ".github/docker/$dir/Dockerfile exists to build that server from"; fi
 done
 
 # The ones added since are built, not pulled: build_image, not ensure_image.
-for server in sftp webdav sabredav lighttpd lighttpd_sess lighttpd_sha256 squid; do
+for server in samba sftp webdav sabredav lighttpd lighttpd_sess lighttpd_sha256 squid; do
     body="$(awk "/^up_$server\\(\\) \\{/,/^\\}/" "$ROOT/scripts/servers.sh")"
     case "$body" in
-        *build_image*) ok ;;
+        *build_image*|*alpine_image*) ok ;;
         *) fail "servers.sh builds the $server image rather than pulling it" \
                 "$(printf '%s' "$body" | tr '\n' '|')" ;;
     esac
 done
+
+# --- Few build steps: podman forces the disk to save about 30 times for each. ---
+steps="$(cat "$ROOT"/.github/docker/*/Dockerfile | grep -v testrunner | grep -cE '^(FROM|RUN|COPY|ENV|EXPOSE|USER|WORKDIR|CMD|ENTRYPOINT|ARG) ')"
+runner="$(grep -cE '^(FROM|RUN|COPY|ENV|EXPOSE|USER|WORKDIR|CMD|ENTRYPOINT|ARG) ' "$ROOT/.github/docker/testrunner/Dockerfile")"
+if [ "$((steps - runner))" -le 16 ]; then ok
+else fail "the server images are built in 16 steps at most" "$((steps - runner)) steps"; fi
 
 if [ "$checks" -ne "$EXPECTED_CHECKS" ]; then
     printf '  FAIL  %s checks ran, %s expected — this file did not finish.\n' \

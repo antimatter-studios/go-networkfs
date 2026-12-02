@@ -11,7 +11,7 @@ require __DIR__ . '/vendor/autoload.php';
 
 use Sabre\DAV;
 
-$server = new DAV\Server(new DAV\FSExt\Directory('/srv/dav'));
+$server = new DAV\Server(new DAV\FSExt\Directory('/srv/sabre'));
 $server->setBaseUri('/');
 $server->addPlugin(new DAV\Locks\Plugin(new DAV\Locks\Backend\File('/var/lib/sabredav/locks')));
 

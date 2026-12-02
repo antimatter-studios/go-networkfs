@@ -5,4 +5,4 @@
 set -eu
 umask 077
 printf '%s:%s\n' "$WEBDAVD_USER" "$WEBDAVD_PASS" > /var/lib/lighttpd-dav/passwords
-exec lighttpd -D -f /etc/lighttpd/lighttpd.conf
+exec lighttpd -D -f /servers/lighttpd-sha256/lighttpd.conf

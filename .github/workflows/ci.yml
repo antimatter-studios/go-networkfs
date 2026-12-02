@@ -310,13 +310,16 @@ jobs:
     needs: [changes, integration-gate]
     if: needs.changes.outputs.code == 'true'
     runs-on: ${{ needs.integration-gate.outputs.runner }}
-    timeout-minutes: 7
+    # TEMPORARY, to measure one whole busy run: 7 minutes cut a healthy run at 6.5
+    # minutes of server start. Its removal is named in .github/job-budgets.json.
+    timeout-minutes: 15
     env:
       # Every server starts at once: four at a time was three waves of image
       # builds and port waits inside a seven-minute budget.
       SERVERS_UP_JOBS: 11
       # Where the start of the servers has got to, printed below even when the
       # job runs out of time: the tier's own log is empty until they are all up.
+      SUITE_RUNNER: host
       SERVERS_PROGRESS_LOG: tmp/logs/servers-up.log
     steps:
       - uses: actions/checkout@v4
@@ -356,20 +359,25 @@ jobs:
             ${{ runner.os }}-${{ runner.arch }}-networkfs-integration-${{ hashFiles('go.mod', 'go.sum', '.github/docker/testrunner/Dockerfile') }}-
             ${{ runner.os }}-${{ runner.arch }}-networkfs-integration-
 
-      # Everything runs inside containers: eleven servers for the drivers that
-      # need one, and a runner carrying the Go toolchain, a C compiler and
-      # chore. No toolchain is installed on this runner, so what CI executes is
-      # what a contributor executes with `chore test`.
-      #
-      # The S3 server (stupid-simple-s3) is the one that also runs natively —
-      # `chore test:s3` fetches its pinned binary and needs no daemon. It stays
-      # a container here so it can join the shared network and be reached by
-      # name, the same as the other five. Every image is pinned.
+      # The eleven servers are containers. The suite runs on this runner, with Go
+      # and the C compiler it already has or fetches in seconds, so no job
+      # unpacks the 1.2 GB compiler image (SUITE_RUNNER in docker-suite.sh).
+      # `chore test` at home still runs the suite in a container.
+      - name: Go in the tool cache for the gated runner
+        if: runner.os == 'Linux'
+        run: scripts/ci-go-toolcache.sh
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: false
+
+      - name: C toolchain
+        run: command -v gcc >/dev/null || { sudo apt-get update && sudo apt-get install -y build-essential; }
+
       - name: install chore
         run: scripts/ci-install-chore.sh
 
-      # Bind-mounted into the container by scripts/docker-suite.sh at
-      # /rust-fs-core, which is ../rust-fs-core from the checkout at /src.
       - name: chore siblings
         run: chore siblings
 

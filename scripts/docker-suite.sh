@@ -36,7 +36,29 @@ CORE_ROOT="$(cd "$REPO/../rust-fs-core" 2>/dev/null && pwd)" \
 command -v docker >/dev/null 2>&1 \
     || { echo "docker-suite.sh: docker is not installed — this task IS the container." >&2; exit 1; }
 
-cleanup() { scripts/servers.sh down >/dev/null 2>&1 || true; }
+# IN CI THE WAIT FOR THEM IS BOUNDED. The verdict is known by then, and a slow
+# disk made it cost the run: job 143483066146 was still removing containers
+# 179 s after its suite had passed when its time limit cancelled it. What is
+# left running goes with the runner, as it did then.
+SERVERS_DOWN_SECONDS="${SERVERS_DOWN_SECONDS:-30}"
+cleanup() {
+    local down waited=0
+    if [ -z "${CI:-}" ]; then
+        scripts/servers.sh down >/dev/null 2>&1 || true
+        return 0
+    fi
+    scripts/servers.sh down >/dev/null 2>&1 &
+    down=$!
+    while kill -0 "$down" 2>/dev/null; do
+        if [ "$waited" -ge "$((SERVERS_DOWN_SECONDS * 5))" ]; then
+            echo "docker-suite.sh: the servers did not go away in ${SERVERS_DOWN_SECONDS}s; left running"
+            kill "$down" 2>/dev/null || true
+            return 0
+        fi
+        sleep 0.2
+        waited=$((waited + 1))
+    done
+}
 trap cleanup EXIT
 
 # Each phase reports its own seconds, because a job that runs out of time says
@@ -44,8 +66,41 @@ trap cleanup EXIT
 phase_start=$SECONDS
 phase_done() { printf 'phase %s: %ss\n' "$1" "$((SECONDS - phase_start))"; phase_start=$SECONDS; }
 
-scripts/servers.sh up
+# CI RUNS THE SUITE ON ITS OWN RUNNER, against the same servers. The compiler
+# image is 1.2 GB, which every runner unpacked again: of the 414 s the images
+# took in job 143624442943 it was 59, and that run was cut off before a test.
+SUITE_RUNNER="${SUITE_RUNNER:-container}"
+case "$SUITE_RUNNER" in
+    container) ;;
+    host)
+        export MOCK_COMPILER=host
+        for cache in "${GO_MODULE_CACHE:-}" "${GO_BUILD_CACHE:-}"; do
+            case "$cache" in /*) mkdir -p "$cache" ;; esac
+        done
+        case "${GO_MODULE_CACHE:-}" in /*) export GOMODCACHE="$GO_MODULE_CACHE" ;; esac
+        case "${GO_BUILD_CACHE:-}" in /*) export GOCACHE="$GO_BUILD_CACHE" ;; esac
+        ;;
+    *) echo "docker-suite.sh: SUITE_RUNNER is container or host, not '$SUITE_RUNNER'" >&2; exit 2 ;;
+esac
+
+# The two servers no other container talks to are plain processes here.
+servers=()
+if [ "$SUITE_RUNNER" = host ]; then
+    # In the shell: the sed of macOS knows no word boundary.
+    for name in $(sed -n 's/^ALL_SERVERS="\(.*\)"/\1/p' scripts/servers.sh); do
+        case "$name" in s3|mockapi) name="$name-native" ;; esac
+        servers+=("$name")
+    done
+fi
+scripts/servers.sh up "${servers[@]+"${servers[@]}"}"
 phase_done "servers up"
+
+if [ "$SUITE_RUNNER" = host ]; then
+    export_suite_env
+    trap 'phase_done "suite"; cleanup; phase_done "servers down"' EXIT
+    chore test:ci
+    exit
+fi
 
 # Built from the repository root, not from the Dockerfile's directory: the
 # image copies scripts/ci-install-chore.sh so that how chore is pinned and
@@ -75,7 +130,7 @@ build_cache="$GO_BUILD_CACHE"
 for cache in "$module_cache" "$build_cache"; do
     case "$cache" in /*) mkdir -p "$cache" ;; esac
 done
-trap 'phase_done "suite"; cleanup' EXIT
+trap 'phase_done "suite"; cleanup; phase_done "servers down"' EXIT
 docker run --rm --network "$TEST_NETWORK" \
     -v "$REPO":/src -v "$module_cache":/go/pkg/mod \
     -v "$build_cache":/go/build-cache -e GOCACHE=/go/build-cache \

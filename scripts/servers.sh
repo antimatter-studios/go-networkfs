@@ -49,10 +49,13 @@ cd "$REPO"
 # `all` means these eleven: the containers, on one network, which is what the
 # runner container needs. s3-native is not in it — it is the same server twice.
 #
-# The slowest builds come first, because servers start in this order and only
-# a few at a time.
-ALL_SERVERS="mockapi sabredav samba s3 ftp sftp webdav lighttpd lighttpd-sess lighttpd-sha256 squid"
-KNOWN_SERVERS="$ALL_SERVERS s3-native"
+# The slowest to start come first. Images are fetched in this order, one at a
+# time, and a server starts when its own are there, so the slow ones start while
+# the rest are still being fetched. On the vps runners (jobs 143273613640 and
+# 143280758402) sabredav took 37s and 46s to start, s3 1s and 2s. mockapi is late
+# because it needs the largest image and starts in about 20s.
+ALL_SERVERS="sabredav samba sftp lighttpd lighttpd-sess lighttpd-sha256 squid webdav mockapi ftp s3"
+KNOWN_SERVERS="$ALL_SERVERS s3-native mockapi-native"
 
 # Every address, port, credential and image: scripts/test-env.sh, which the
 # suite and the C harness read too, so a port cannot be 4445 here and 445
@@ -78,11 +81,34 @@ progress() {
 
 die() { echo "servers.sh: $*" >&2; exit 1; }
 
+# need_docker [SECONDS]: Docker answers, or the run ends with Docker's own error. It is
+# asked again for SECONDS: the daemon of a runner can be late.
 need_docker() {
     command -v docker >/dev/null 2>&1 \
         || die "docker is not installed — these test servers are containers. 'chore test:s3' (s3-native) is the one that runs without it."
-    docker info >/dev/null 2>&1 \
-        || die "docker is installed but not running."
+    local wait="${1:-0}" limit said asker status
+    limit=$((SECONDS + (wait > 0 ? wait : 10))) # one that hangs is given up too
+    said="$(mktemp)"
+    while :; do
+        docker info >/dev/null 2>"$said" &
+        asker=$!
+        while kill -0 "$asker" 2>/dev/null && [ "$SECONDS" -lt "$limit" ]; do sleep 0.1; done
+        # A client can ignore the signal to stop, and the wait below would not end.
+        kill "$asker" 2>/dev/null || true
+        for _ in $(seq 1 20); do kill -0 "$asker" 2>/dev/null || break; sleep 0.1; done
+        kill -9 "$asker" 2>/dev/null || true
+        status=0
+        wait "$asker" 2>/dev/null || status=$?
+        if [ "$status" = 0 ]; then rm -f "$said" "$said.last"; return 0; fi
+        # A try cut short says nothing: the error of the one before it is kept.
+        if [ -s "$said" ]; then cp "$said" "$said.last"; fi
+        if [ "$wait" = 0 ] || [ "$SECONDS" -ge "$limit" ]; then break; fi
+        sleep 1
+    done
+    if [ -s "$said.last" ]; then tail -n 5 "$said.last" >&2; fi
+    rm -f "$said" "$said.last"
+    if [ "$wait" = 0 ]; then die "docker is installed but not running."; fi
+    die "docker is installed but did not answer in $wait s."
 }
 
 # Only if something asked for actually is a container. Asking for s3-native
@@ -91,7 +117,7 @@ need_docker() {
 wants_docker() {
     local name
     for name in "$@"; do
-        [ "$name" = "s3-native" ] || return 0
+        case "$name" in *-native) ;; *) return 0 ;; esac
     done
     return 1
 }
@@ -108,6 +134,37 @@ build_image() {   # $1 = tag, rest = docker build arguments
     fi
 }
 
+# The one image of the seven small servers, built once however many of them start at once:
+# the first to take the directory builds, the rest wait for its verdict.
+alpine_image() {
+    local dir="${up_output:?}/alpine" status
+    if mkdir "$dir" 2>/dev/null; then
+        # This shell's number ($$ is the whole script's), for the ones that wait.
+        sh -c 'echo $PPID' > "$dir/builder.new" && mv "$dir/builder.new" "$dir/builder"
+        status=0
+        build_image "$ALPINE_IMAGE" -f .github/docker/alpine/Dockerfile . || status=$?
+        echo "$status" > "$dir/new" && mv "$dir/new" "$dir/status"
+        return "$status"
+    fi
+    local limit=$((SECONDS + ${ALPINE_IMAGE_SECONDS:-400})) builder
+    while [ ! -f "$dir/status" ]; do
+        builder="$(cat "$dir/builder" 2>/dev/null || true)"
+        # It may have ended well between the two looks, so look once more.
+        if [ -n "$builder" ] && ! kill -0 "$builder" 2>/dev/null && [ ! -f "$dir/status" ]; then
+            echo "servers.sh: the build of the small servers' image ended without a result" >&2
+            return 1
+        fi
+        if [ "$SECONDS" -ge "$limit" ]; then
+            echo "servers.sh: the image of the small servers was not built in time" >&2
+            return 1
+        fi
+        sleep 0.2
+    done
+    status="$(cat "$dir/status")"
+    [ "$status" = 0 ] || echo "servers.sh: the image of the small servers was not built" >&2
+    return "$status"
+}
+
 # Pull quietly, so `docker run` has nothing to say about layers.
 #
 # `docker run` pulls a missing image and prints a progress line per layer as it
@@ -117,6 +174,19 @@ build_image() {   # $1 = tag, rest = docker build arguments
 # already local. --verbose pulls the loud way.
 ensure_image() {   # $1 = image reference
     docker image inspect "$1" >/dev/null 2>&1 && return 0
+    local try=1 started=$SECONDS
+    # A registry can close a connection before it answers (job 143668468311:
+    # `Get "https://ghcr.io/v2/": EOF`). Two more tries, and none once the pulls of
+    # this image have taken PULL_RETRY_WITHIN seconds: the job has minutes.
+    until pull_image "$1"; do
+        [ "$try" -lt 3 ] && [ $((SECONDS - started)) -lt "${PULL_RETRY_WITHIN:-60}" ] || return 1
+        echo "servers.sh: pulling '$1' again in $((try * 2))s (try $((try + 1)) of 3)" >&2
+        sleep "$((try * 2))"
+        try=$((try + 1))
+    done
+}
+
+pull_image() {   # $1 = image reference
     if [ "$VERBOSE" = 1 ]; then
         docker pull "$1"
     else
@@ -131,8 +201,10 @@ server_images() {   # $@ = server names
         case "$name" in
             s3) printf '%s\n' "$S3_IMAGE"; continue ;;
             ftp) printf '%s\n' "$FTP_IMAGE"; continue ;;
-            s3-native) continue ;;
-            mockapi) printf '%s\n' "$MOCK_BUILD_IMAGE" ;;
+            *-native) continue ;;
+            samba|sftp|lighttpd|lighttpd-sess|lighttpd-sha256|squid|sabredav)
+                sed -n 's/^FROM //p' .github/docker/alpine/Dockerfile; continue ;;
+            mockapi) [ "$MOCK_COMPILER" = host ] || printf '%s\n' "$MOCK_BUILD_IMAGE" ;;
         esac
         awk '
             toupper($1) == "FROM" {
@@ -146,14 +218,25 @@ server_images() {   # $@ = server names
 
 # Parallel pulls on the Podman sidecar can fail while unpacking layers (#129).
 # Finish pulling run images and build bases before opening the worker pool.
-prepull_images() {   # $@ = server names
+# Fetch one server's images, one at a time. An image is asked for once, however
+# many servers need it and whether or not it could be fetched.
+fetched=" "
+unfetched=" "
+fetch_images_of() {   # $1 = server name
     local images image
-    images="$(server_images "$@" | awk 'NF && !seen[$0]++')" \
-        || die "could not list server images"
-    [ -n "$images" ] || return 0
+    images="$(server_images "$1")" || { echo "servers.sh: could not list the images of $1" >&2; return 1; }
     while IFS= read -r image; do
+        [ -n "$image" ] || continue
+        case "$unfetched" in *" $image "*) return 1 ;; esac
+        case "$fetched" in *" $image "*) continue ;; esac
         progress "image $image: start"
-        ensure_image "$image" || die "failed to pull image '$image'"
+        if ! ensure_image "$image"; then
+            progress "image $image: failed"
+            unfetched="$unfetched$image "
+            echo "servers.sh: failed to pull image '$image'" >&2
+            return 1
+        fi
+        fetched="$fetched$image "
         progress "image $image: ready"
     done <<< "$images"
 }
@@ -173,39 +256,73 @@ prepull_images() {   # $@ = server names
 # where two of these images are amd64-only: both exited with "exec format
 # error" and both were reported ready, and the truth arrived a minute later as
 # a C harness failing to mount.
-wait_for_port() {   # $1 = container, $2 = published port
-    local container="$1" port="$2"
-    for _ in $(seq 1 40); do
+#
+# AND IT ASKS FOR AN ANSWER, for the same reason: an open port is Docker's, and
+# the server may still be starting. Samba was called ready 3s and 4s before smbd
+# ran, and the suite's first connections were reset. So each server is spoken to
+# in its own protocol, within the same time the port had.
+SERVERS_READY_SECONDS="${SERVERS_READY_SECONDS:-40}"
+
+wait_for_answer() {   # $1 = container, $2 = published port, $3 = smb, ssh, ftp or http
+    local container="$1" port="$2" kind="$3" deadline=$((SECONDS + SERVERS_READY_SECONDS))
+    while :; do
         if [ "$(docker inspect -f '{{.State.Running}}' "$container" 2>/dev/null)" != true ]; then
             echo "servers.sh: $container exited before it answered on port $port" >&2
             docker logs "$container" >&2 || true
             return 1
         fi
-        if (exec 3<>"/dev/tcp/127.0.0.1/$port") 2>/dev/null; then
-            exec 3<&- 3>&-
-            return 0
-        fi
+        if (answers "$port" "$kind") 2>/dev/null; then return 0; fi
+        [ "$SECONDS" -lt "$deadline" ] || break
         sleep 1
     done
-    echo "servers.sh: $container did not answer on port $port within 40s" >&2
+    echo "servers.sh: $container did not answer on port $port within ${SERVERS_READY_SECONDS}s" >&2
     docker logs "$container" >&2 || true
     return 1
 }
 
+# Whether the server on port speaks kind. Run in a subshell: a connection reset
+# while it is being written to ends the shell that writes.
+answers() {   # $1 = published port, $2 = kind
+    local line=""
+    exec 3<>"/dev/tcp/127.0.0.1/$1" || return 1
+    case "$2" in
+        ssh) IFS= read -r -t 2 line <&3 || true; [ "${line#SSH-}" != "$line" ] ;;
+        ftp) IFS= read -r -t 2 line <&3 || true; [ "${line#220}" != "$line" ] ;;
+        http)
+            printf 'GET / HTTP/1.0\r\nHost: localhost\r\n\r\n' >&3
+            IFS= read -r -t 2 line <&3 || true; [ "${line#HTTP/}" != "$line" ] ;;
+        smb)
+            # An SMB2 negotiate request offering 2.1 and 3.0.2.
+            printf '\0\0\0\150\376SMB\100\0\0\0\0\0\0\0\0\0\1\0\0\0\0\0\0\0\0\0' >&3
+            printf '\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0' >&3
+            printf '\44\0\2\0\1\0\0\0\0\0\0\0\1\2\3\4\5\6\7\10\11\12\13\14\15\16\17\20' >&3
+            printf '\0\0\0\0\0\0\0\0\20\2\2\3' >&3
+            # bash cannot hold a NUL, so read between them: the reply is a
+            # length, then 0xfe "SMB".
+            local n
+            for n in 1 2 3 4 5; do
+                IFS= LC_ALL=C read -r -t 2 -d '' -n 64 line <&3 || return 1
+                case "$line" in *SMB*) return 0 ;; esac
+            done
+            return 1 ;;
+        *) return 1 ;;
+    esac
+}
+
 # Wait for a container to answer on HTTP, or dump its logs and fail.
 #
-# wait_for_port is not enough on its own: `docker run -p` starts a proxy on the
+# wait_for_answer is not enough on its own: `docker run -p` starts a proxy on the
 # host that accepts connections whether or not anything inside the container is
 # still alive, so a server that exited on startup still passes it. sss3 exiting
 # 1 on an unwritable storage path looked ready and surfaced ninety seconds
 # later as the C harness failing to mount.
 wait_for_health() {   # $1 = container, $2 = published port
     local container="$1" port="$2"
-    for _ in $(seq 1 40); do
+    for _ in $(seq 1 "$SERVERS_READY_SECONDS"); do
         if curl -fsS -o /dev/null "http://127.0.0.1:$port/healthz" 2>/dev/null; then return 0; fi
         sleep 1
     done
-    echo "servers.sh: $container did not answer /healthz on port $port within 40s" >&2
+    echo "servers.sh: $container did not answer /healthz on port $port within ${SERVERS_READY_SECONDS}s" >&2
     docker logs "$container" >&2 || true
     return 1
 }
@@ -218,11 +335,11 @@ network_up() {
 }
 
 up_samba() {
-    build_image "$SMB_IMAGE" .github/docker/samba
+    alpine_image
     rm_container "$SMB_CONTAINER"
     docker run -d --network "$TEST_NETWORK" --network-alias samba \
-        --name "$SMB_CONTAINER" -p "$SMB_PORT:445" "$SMB_IMAGE" >/dev/null
-    wait_for_port "$SMB_CONTAINER" "$SMB_PORT"
+        --name "$SMB_CONTAINER" -p "$SMB_PORT:445" --entrypoint /servers/samba/entrypoint.sh -e SMB_USER="$SMB_USER" -e SMB_PASSWORD="$SMB_PASS" "$ALPINE_IMAGE" >/dev/null
+    wait_for_answer "$SMB_CONTAINER" "$SMB_PORT" smb
     echo "  samba    127.0.0.1:$SMB_PORT (share tmp, user smbuser)"
 }
 
@@ -238,7 +355,7 @@ up_s3() {
         -e STUPID_RW_ACCESS_KEY="$S3_KEY" -e STUPID_RW_SECRET_KEY="$S3_SECRET" \
         -e STUPID_BUCKET_NAME="$S3_BUCKET" -e STUPID_LOG_LEVEL=warn \
         "$S3_IMAGE" >/dev/null
-    wait_for_port "$S3_CONTAINER" "$S3_PORT"
+    wait_for_answer "$S3_CONTAINER" "$S3_PORT" http
     wait_for_health "$S3_CONTAINER" "$S3_PORT"
     echo "  s3       127.0.0.1:$S3_PORT (sss3 $S3_VERSION, bucket $S3_BUCKET)"
 }
@@ -312,7 +429,7 @@ up_ftp() {
             exec "$@"' ftp-entrypoint \
         /usr/sbin/vsftpd /etc/vsftpd.conf \
         -opasv_min_port="$FTP_PASV_LO" -opasv_max_port="$FTP_PASV_HI" >/dev/null
-    wait_for_port "$FTP_CONTAINER" "$FTP_PORT"
+    wait_for_answer "$FTP_CONTAINER" "$FTP_PORT" ftp
     echo "  ftp      127.0.0.1:$FTP_PORT (user $FTP_USER)"
 }
 
@@ -320,14 +437,14 @@ up_ftp() {
 # published for amd64 only, so on arm64 it exited with "exec format error"
 # before answering and took the whole servers chain with it (#16, #20).
 up_sftp() {
-    build_image "$SFTP_IMAGE" .github/docker/sftp
+    alpine_image
     rm_container "$SFTP_CONTAINER"
     docker run -d --network "$TEST_NETWORK" --network-alias sftp \
         --name "$SFTP_CONTAINER" -p "$SFTP_PORT:22" \
         -e SFTP_USER="$SFTP_USER" -e SFTP_PASSWORD="$SFTP_PASS" \
         -e SFTP_ROOT=/upload \
-        "$SFTP_IMAGE" >/dev/null
-    wait_for_port "$SFTP_CONTAINER" "$SFTP_PORT"
+        --entrypoint /servers/sftp/entrypoint.sh "$ALPINE_IMAGE" >/dev/null
+    wait_for_answer "$SFTP_CONTAINER" "$SFTP_PORT" ssh
     echo "  sftp     127.0.0.1:$SFTP_PORT (user $SFTP_USER, root /upload)"
 }
 
@@ -342,8 +459,8 @@ up_webdav() {
         --name "$DAV_CONTAINER" -p "$DAV_PORT:80" -p "$DAV_DIGEST_PORT:81" \
         -e WEBDAVD_USER="$DAV_USER" -e WEBDAVD_PASS="$DAV_PASS" \
         "$DAV_IMAGE" >/dev/null
-    wait_for_port "$DAV_CONTAINER" "$DAV_PORT"
-    wait_for_port "$DAV_CONTAINER" "$DAV_DIGEST_PORT"
+    wait_for_answer "$DAV_CONTAINER" "$DAV_PORT" http
+    wait_for_answer "$DAV_CONTAINER" "$DAV_DIGEST_PORT" http
     echo "  webdav   127.0.0.1:$DAV_PORT (user $DAV_USER), digest auth on 127.0.0.1:$DAV_DIGEST_PORT"
 }
 
@@ -352,13 +469,13 @@ up_webdav() {
 # driver's 409 path needed a server that answers it as RFC 4918 asks (#91);
 # the webdav integration tests run against both.
 up_sabredav() {
-    build_image "$DAV_SABRE_IMAGE" .github/docker/sabredav
+    alpine_image
     rm_container "$DAV_SABRE_CONTAINER"
     docker run -d --network "$TEST_NETWORK" --network-alias sabredav \
         --name "$DAV_SABRE_CONTAINER" -p "$DAV_SABRE_PORT:8080" \
         -e WEBDAVD_USER="$DAV_USER" -e WEBDAVD_PASS="$DAV_PASS" \
-        "$DAV_SABRE_IMAGE" >/dev/null
-    wait_for_port "$DAV_SABRE_CONTAINER" "$DAV_SABRE_PORT"
+        --entrypoint php83 --user www-data -w /opt/sabredav -e PHP_CLI_SERVER_WORKERS=4 "$ALPINE_IMAGE" -S 0.0.0.0:8080 -t /opt/sabredav/public /opt/sabredav/server.php >/dev/null
+    wait_for_answer "$DAV_SABRE_CONTAINER" "$DAV_SABRE_PORT" http
     echo "  sabredav 127.0.0.1:$DAV_SABRE_PORT (user $DAV_USER)"
 }
 
@@ -368,13 +485,13 @@ up_sabredav() {
 # directory had one oracle (#102); the webdav integration tests run against
 # all three.
 up_lighttpd() {
-    build_image "$DAV_LIGHTTPD_IMAGE" -f .github/docker/lighttpd/Dockerfile .
+    alpine_image
     rm_container "$DAV_LIGHTTPD_CONTAINER"
     docker run -d --network "$TEST_NETWORK" --network-alias lighttpd \
         --name "$DAV_LIGHTTPD_CONTAINER" -p "$DAV_LIGHTTPD_PORT:80" \
         -e WEBDAVD_USER="$DAV_USER" -e WEBDAVD_PASS="$DAV_PASS" \
-        "$DAV_LIGHTTPD_IMAGE" >/dev/null
-    wait_for_port "$DAV_LIGHTTPD_CONTAINER" "$DAV_LIGHTTPD_PORT"
+        --entrypoint /servers/lighttpd/entrypoint.sh "$ALPINE_IMAGE" >/dev/null
+    wait_for_answer "$DAV_LIGHTTPD_CONTAINER" "$DAV_LIGHTTPD_PORT" http
     echo "  lighttpd 127.0.0.1:$DAV_LIGHTTPD_PORT (user $DAV_USER)"
 }
 
@@ -383,13 +500,13 @@ up_lighttpd() {
 # offer MD5-sess, so the driver's MD5-sess answers needed a server of their own
 # to check them (#100).
 up_lighttpd_sess() {
-    build_image "$DAV_LIGHTTPD_SESS_IMAGE" .github/docker/lighttpd-sess
+    alpine_image
     rm_container "$DAV_LIGHTTPD_SESS_CONTAINER"
     docker run -d --network "$TEST_NETWORK" --network-alias lighttpd-sess \
         --name "$DAV_LIGHTTPD_SESS_CONTAINER" -p "$DAV_LIGHTTPD_SESS_PORT:8080" \
         -e WEBDAVD_USER="$DAV_USER" -e WEBDAVD_PASS="$DAV_PASS" \
-        "$DAV_LIGHTTPD_SESS_IMAGE" >/dev/null
-    wait_for_port "$DAV_LIGHTTPD_SESS_CONTAINER" "$DAV_LIGHTTPD_SESS_PORT"
+        --entrypoint /servers/lighttpd-sess/entrypoint.sh --user lighttpd "$ALPINE_IMAGE" >/dev/null
+    wait_for_answer "$DAV_LIGHTTPD_SESS_CONTAINER" "$DAV_LIGHTTPD_SESS_PORT" http
     echo "  lighttpd-sess 127.0.0.1:$DAV_LIGHTTPD_SESS_PORT (user $DAV_USER, digest MD5-sess)"
 }
 
@@ -398,15 +515,15 @@ up_lighttpd_sess() {
 # alone and on the other before MD5. Apache offers MD5 alone, so the driver's
 # SHA-256 answers needed a server of their own to check them (#108).
 up_lighttpd_sha256() {
-    build_image "$DAV_LIGHTTPD_SHA256_IMAGE" .github/docker/lighttpd-sha256
+    alpine_image
     rm_container "$DAV_LIGHTTPD_SHA256_CONTAINER"
     docker run -d --network "$TEST_NETWORK" --network-alias lighttpd-sha256 \
         --name "$DAV_LIGHTTPD_SHA256_CONTAINER" \
         -p "$DAV_LIGHTTPD_SHA256_PORT:8080" -p "$DAV_LIGHTTPD_SHA256_MD5_PORT:8081" \
         -e WEBDAVD_USER="$DAV_USER" -e WEBDAVD_PASS="$DAV_PASS" \
-        "$DAV_LIGHTTPD_SHA256_IMAGE" >/dev/null
-    wait_for_port "$DAV_LIGHTTPD_SHA256_CONTAINER" "$DAV_LIGHTTPD_SHA256_PORT"
-    wait_for_port "$DAV_LIGHTTPD_SHA256_CONTAINER" "$DAV_LIGHTTPD_SHA256_MD5_PORT"
+        --entrypoint /servers/lighttpd-sha256/entrypoint.sh --user lighttpd "$ALPINE_IMAGE" >/dev/null
+    wait_for_answer "$DAV_LIGHTTPD_SHA256_CONTAINER" "$DAV_LIGHTTPD_SHA256_PORT" http
+    wait_for_answer "$DAV_LIGHTTPD_SHA256_CONTAINER" "$DAV_LIGHTTPD_SHA256_MD5_PORT" http
     echo "  lighttpd-sha256 127.0.0.1:$DAV_LIGHTTPD_SHA256_PORT (user $DAV_USER, digest SHA-256)," \
          "127.0.0.1:$DAV_LIGHTTPD_SHA256_MD5_PORT (digest SHA-256 then MD5)"
 }
@@ -416,11 +533,11 @@ up_lighttpd_sha256() {
 # on the test network, to show a Digest answer survives a proxy that rewrites
 # the request line (#110).
 up_squid() {
-    build_image "$PROXY_IMAGE" .github/docker/squid
+    alpine_image
     rm_container "$PROXY_CONTAINER"
     docker run -d --network "$TEST_NETWORK" --network-alias squid \
-        --name "$PROXY_CONTAINER" -p "$PROXY_PORT:3128" "$PROXY_IMAGE" >/dev/null
-    wait_for_port "$PROXY_CONTAINER" "$PROXY_PORT"
+        --name "$PROXY_CONTAINER" -p "$PROXY_PORT:3128" --entrypoint squid --user squid "$ALPINE_IMAGE" -N -f /etc/squid/squid.conf >/dev/null
+    wait_for_answer "$PROXY_CONTAINER" "$PROXY_PORT" http
     echo "  squid    127.0.0.1:$PROXY_PORT (forward proxy onto $TEST_NETWORK)"
 }
 
@@ -433,6 +550,11 @@ up_squid() {
 compile_mockapi() {   # $1 = output directory
     # Every step returns its own failure: the caller tests this function, and
     # that switches `set -e` off inside it.
+    # With this host's Go there is no 1.2 GB compiler image to fetch for it.
+    if [ "$MOCK_COMPILER" = host ]; then
+        GOFLAGS=-buildvcs=false CGO_ENABLED=0 GOOS=linux "${GO:-go}" build -o "$1/mockapi" ./test/mockapi
+        return
+    fi
     case "$GO_BUILD_CACHE" in /*) mkdir -p "$GO_BUILD_CACHE" || return ;; esac
     docker run --rm -v "$REPO":/src:ro -v "$GO_BUILD_CACHE":/go/build-cache \
         -e GOCACHE=/go/build-cache -e CGO_ENABLED=0 -e GOFLAGS=-buildvcs=false \
@@ -440,6 +562,42 @@ compile_mockapi() {   # $1 = output directory
         sh -c 'go build -o /tmp/mockapi ./test/mockapi && cat /tmp/mockapi' \
         > "$1/mockapi" || return
     chmod 0755 "$1/mockapi"
+}
+
+# The same mock server as a plain process, from this machine's own Go: no image to build,
+# and no container, each of which makes podman force the disk to save dozens of times.
+up_mockapi_native() {
+    local dir="$REPO/build/mockapi-native"
+    down_mockapi_native
+    (exec 3<>"/dev/tcp/127.0.0.1/$MOCK_PORT") 2>/dev/null && die "mockapi: port $MOCK_PORT is taken by another process"
+    mkdir -p "$dir"
+    GOFLAGS=-buildvcs=false CGO_ENABLED=0 "${GO:-go}" build -o "$dir/mockapi" ./test/mockapi
+    MOCKAPI_ADDR="127.0.0.1:$MOCK_PORT" "$dir/mockapi" >"$dir/log" 2>&1 &
+    echo $! > "$dir/pid"
+    for _ in $(seq 1 100); do
+        # Who answers is asked of the system: another process can have the port.
+        if "$REPO/scripts/listens.sh" "$(cat "$dir/pid")" "$MOCK_PORT"; then
+            echo "  mockapi  127.0.0.1:$MOCK_PORT (dropbox, gdrive, onedrive; a process)"
+            return 0
+        fi
+        kill -0 "$(cat "$dir/pid")" 2>/dev/null || break
+        sleep 0.1
+    done
+    cat "$dir/log" >&2
+    die "mockapi did not answer on port $MOCK_PORT"
+}
+down_mockapi_native() {
+    local dir="$REPO/build/mockapi-native" pid
+    [ -f "$dir/pid" ] || return 0
+    pid="$(cat "$dir/pid")"
+    # Only the process started from that folder: a pid can belong to another by now.
+    case "$(ps -ww -o command= -p "$pid" 2>/dev/null)" in
+        "$dir/mockapi"*)
+            kill "$pid" 2>/dev/null || true
+            # Until it has let go of its port.
+            for _ in $(seq 1 50); do kill -0 "$pid" 2>/dev/null || break; sleep 0.1; done ;;
+    esac
+    mv "$dir/pid" "$dir/pid.old"
 }
 
 # The stand-in for Dropbox, Google Drive and OneDrive. Built from source in
@@ -454,21 +612,10 @@ up_mockapi() {
     rm_container "$MOCK_CONTAINER"
     docker run -d --network "$TEST_NETWORK" --network-alias mockapi \
         --name "$MOCK_CONTAINER" -p "$MOCK_PORT:8081" "$MOCK_IMAGE" >/dev/null
-    wait_for_port "$MOCK_CONTAINER" "$MOCK_PORT"
+    wait_for_answer "$MOCK_CONTAINER" "$MOCK_PORT" http
     echo "  mockapi  127.0.0.1:$MOCK_PORT (dropbox, gdrive, onedrive)"
 }
 
-down_samba()   { rm_container "$SMB_CONTAINER"; }
-down_s3()      { rm_container "$S3_CONTAINER"; }
-down_ftp()     { rm_container "$FTP_CONTAINER"; }
-down_sftp()    { rm_container "$SFTP_CONTAINER"; }
-down_webdav()  { rm_container "$DAV_CONTAINER"; }
-down_sabredav() { rm_container "$DAV_SABRE_CONTAINER"; }
-down_lighttpd() { rm_container "$DAV_LIGHTTPD_CONTAINER"; }
-down_lighttpd_sess() { rm_container "$DAV_LIGHTTPD_SESS_CONTAINER"; }
-down_lighttpd_sha256() { rm_container "$DAV_LIGHTTPD_SHA256_CONTAINER"; }
-down_squid()   { rm_container "$PROXY_CONTAINER"; }
-down_mockapi() { rm_container "$MOCK_CONTAINER"; }
 
 container_of() {
     case "$1" in
@@ -511,7 +658,7 @@ check_names() {
 # POLLED, NOT `wait -n`: macOS ships bash 3.2, which does not have it.
 up_output=""
 up_servers() {   # $@ = server names
-    local name pid status failed=""
+    local name pid status failed="" unstarted=""
     up_output="$(mktemp -d)"
     trap 'rm -rf "$up_output"' EXIT
     # Without this an interrupted run leaves servers starting after the caller's
@@ -521,6 +668,12 @@ up_servers() {   # $@ = server names
 
     : > "$up_output/pids"
     for name in "$@"; do
+        # Fetched here, one image after another, while servers already started
+        # carry on: a server waits for its own images and not for everyone's.
+        if [ "${name%-native}" = "$name" ] && ! fetch_images_of "$name"; then
+            unstarted="$unstarted $name"
+            continue
+        fi
         while [ "$(jobs -rp | wc -l)" -ge "$SERVERS_UP_JOBS" ]; do sleep 0.1; done
         ( progress "server $name: start"; "up_${name//-/_}"; progress "server $name: ready" ) >"$up_output/$name.out" 2>"$up_output/$name.err" &
         printf '%s %s\n' "$name" "$!" >> "$up_output/pids"
@@ -534,6 +687,7 @@ up_servers() {   # $@ = server names
         [ "$status" -eq 0 ] || failed="$failed $name"
     done < "$up_output/pids"
 
+    failed="$unstarted$failed"
     [ -z "$failed" ] || die "failed to start:$failed"
 }
 
@@ -549,10 +703,8 @@ case "$cmd" in
             || die "SERVERS_UP_JOBS must be a positive whole number, not '$SERVERS_UP_JOBS'"
         # shellcheck disable=SC2086
         if wants_docker $names; then
-            need_docker
+            need_docker 30
             network_up
-            # shellcheck disable=SC2086
-            prepull_images $names
         fi
         # shellcheck disable=SC2086
         up_servers $names
@@ -562,23 +714,27 @@ case "$cmd" in
         # The default is everything, the native S3 server included: a developer
         # who ran `chore servers:up -- s3-native` expects `chore servers:down`
         # to mean what it says.
-        names="${*:-$ALL_SERVERS s3-native}"
+        names="${*:-$ALL_SERVERS s3-native mockapi-native}"
         # shellcheck disable=SC2086
         check_names $names
 
         # Native first, and before the docker check: stopping a plain process
         # must work on a machine that has no daemon at all.
         for name in $names; do
-            case "$name" in s3-native) down_s3_native ;; esac
+            case "$name" in s3-native) down_s3_native ;; mockapi-native) down_mockapi_native ;; esac
         done
 
         # NOT need_docker: `down` is what a trap runs when something went
         # wrong, and a teardown that fails because Docker went away would
         # replace the real error with its own.
         command -v docker >/dev/null 2>&1 || exit 0
+        # ONE REQUEST FOR ALL OF THEM: docker removes them side by side. One after
+        # another was 17 to 56 s of the integration job's passing runs.
+        containers=()
         for name in $names; do
-            case "$name" in s3-native) ;; *) "down_${name//-/_}" ;; esac
+            case "$name" in *-native) ;; *) containers+=("$(container_of "$name")") ;; esac
         done
+        [ "${#containers[@]}" -eq 0 ] || docker rm -f "${containers[@]}" >/dev/null 2>&1 || true
         # The network belongs to the whole set, so it only goes when they all do.
         if [ $# -eq 0 ]; then
             docker network rm "$TEST_NETWORK" >/dev/null 2>&1 || true

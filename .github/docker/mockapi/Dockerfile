@@ -9,8 +9,10 @@
 # scripts/servers.sh, and is the whole build context. A compile stage here
 # starts with an empty Go cache on every runner, so each run compiled the
 # standard library again; outside the build it uses the cache CI restores.
-FROM gcr.io/distroless/static-debian12
+#
+# FROM scratch: it is one static binary (CGO_ENABLED=0) that needs no files, so
+# a base image would only be one more download on every runner.
+FROM scratch
 COPY mockapi /mockapi
 ENV MOCKAPI_ADDR=:8081
-EXPOSE 8081
 ENTRYPOINT ["/mockapi"]

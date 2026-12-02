@@ -21,7 +21,7 @@ set -uo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 
-EXPECTED_CHECKS=20
+EXPECTED_CHECKS=41
 checks=0
 fails=0
 
@@ -65,18 +65,9 @@ cleanup() {
 trap cleanup EXIT
 
 # --- Published ports, held open for the whole file. -------------------------
-python3 -c "import os, socket, sys, time
-held = []
-for _ in range(8):
-    s = socket.socket()
-    s.bind(('127.0.0.1', 0))
-    s.listen(64)
-    held.append(s)
-tmp = sys.argv[1] + '.tmp'
-with open(tmp, 'w') as f:
-    f.write(' '.join(str(s.getsockname()[1]) for s in held))
-os.rename(tmp, sys.argv[1])
-time.sleep(120)" "$sandbox/ports" &
+# In the order the ports are read below, each answering as its server does.
+python3 "$ROOT/scripts/tests/answering_ports.py" "$sandbox/ports" 600 \
+    ssh http smb http http http http ftp &
 listener_pid=$!
 
 for _ in $(seq 1 50); do
@@ -111,6 +102,13 @@ case "$1" in
     pull)
         image="${@: -1}"
         call "pull-start $image"
+        tries="$(grep -cFx -- "pull-start $image" "$FAKE_DIR/calls")"
+        if [ "$image" = "${FAKE_PULL_FAIL:-}" ] && [ "$tries" -le "${FAKE_PULL_FAIL_TIMES:-99}" ]; then
+            sleep "${FAKE_PULL_FAIL_SECONDS:-0}"
+            call "pull-end-failed $image"
+            echo "fake docker: $image would not pull" >&2
+            exit 1
+        fi
         sleep "${FAKE_PULL_DELAY:-0}"
         call "pull-end $image"
         exit 0
@@ -128,16 +126,10 @@ case "$1" in
             [ "$1" = -t ] && { tag="$2"; break; }
             shift
         done
-        : > "$FAKE_DIR/started/${tag//[\/:]/_}"
-        echo $(( $(count "$FAKE_DIR/started") - $(count "$FAKE_DIR/finished") )) \
-            >> "$FAKE_DIR/in-flight"
-        for _ in $(seq 1 50); do
-            [ "$(count "$FAKE_DIR/started")" -ge "${FAKE_RENDEZVOUS:-0}" ] && break
-            sleep 0.1
-        done
-        if [ "$(count "$FAKE_DIR/started")" -lt "${FAKE_RENDEZVOUS:-0}" ]; then
-            : > "$FAKE_DIR/rendezvous-missed"
-            echo "fake docker: nothing else started beside $tag" >&2
+        call "build $tag"
+        if [ "$tag" = "${FAKE_BUILD_FAIL:-}" ]; then
+            call "build-failed $tag"
+            echo "fake docker: $tag would not build" >&2
             exit 1
         fi
         sleep 0.3
@@ -152,14 +144,26 @@ case "$1" in
         for arg in "$@"; do
             [ "$previous" = --name ] && name="$arg"
             previous="$arg"
-            image="$arg"
         done
+        : > "$FAKE_DIR/started/$name"
+        echo $(( $(count "$FAKE_DIR/started") - $(count "$FAKE_DIR/finished") )) \
+            >> "$FAKE_DIR/in-flight"
+        for _ in $(seq 1 50); do
+            [ "$(count "$FAKE_DIR/started")" -ge "${FAKE_RENDEZVOUS:-0}" ] && break
+            sleep 0.1
+        done
+        if [ "$(count "$FAKE_DIR/started")" -lt "${FAKE_RENDEZVOUS:-0}" ]; then
+            : > "$FAKE_DIR/rendezvous-missed"
+            echo "fake docker: nothing else started beside $name" >&2
+            exit 1
+        fi
+        sleep 0.3
         if [ "$name" = "${FAKE_FAIL:-}" ]; then
             echo "fake docker: $name would not start" >&2
             exit 1
         fi
         [ "$name" = "${FAKE_SLOW:-}" ] && sleep 1
-        : > "$FAKE_DIR/finished/${image//[\/:]/_}"
+        : > "$FAKE_DIR/finished/$name"
         echo "$name" >> "$FAKE_DIR/completed"
         exit 0
         ;;
@@ -241,10 +245,10 @@ check_equal "the servers that came up, and only those, are ready in the progress
     "lighttpd mockapi sabredav samba squid" \
     "$(awk '$2 == "server" && $4 == "ready" {sub(":", "", $3); print $3}' "$sandbox/progress" 2>/dev/null | LC_ALL=C sort | tr '\n' ' ' | sed 's/ $//')"
 
-# --- All requested images are ready before parallel builds and runs. -------
-# Appends to calls record the event order. Delay the cold pulls so the old
-# workers' simultaneous pulls are visible without relying on elapsed times.
-NAMES="s3 ftp $NAMES" run_up SERVERS_UP_JOBS=8 FAKE_PULL_DELAY=0.3
+# --- A server starts when its own images are there, not all of them. --------
+# Appends to calls record the event order. Delay the cold pulls so a server that
+# waited for every image would be seen starting after the last one.
+NAMES="sabredav samba sftp lighttpd squid mockapi s3 ftp" run_up SERVERS_UP_JOBS=8 FAKE_PULL_DELAY=0.3
 check_equal "the requested servers start with a cold image store" 0 "$rc"
 calls="$sandbox/state/calls"
 check_equal "server image pulls never overlap" "" "$(awk '
@@ -253,17 +257,70 @@ check_equal "server image pulls never overlap" "" "$(awk '
     /^pull-end / {active = 0}
 ' "$calls")"
 
-required_images=(alpine:3.20.10 alpine:3.21 composer:2.8.12 fixture/ftp:1
-                 fixture/mock-compiler:1 fixture/s3:1 gcr.io/distroless/static-debian12
-                 php:8.3.29-cli-alpine)
+required_images=(alpine:3.20.10 fixture/ftp:1 fixture/mock-compiler:1 fixture/s3:1)
 check_equal "each required image is pulled exactly once" \
     "$(printf '%s\n' "${required_images[@]}" | LC_ALL=C sort)" \
     "$(awk '/^pull-end / {print $2}' "$calls" | LC_ALL=C sort)"
-check_equal "every required pull finishes before any build or run starts" \
-    "${#required_images[@]}" "$(awk '
-        /^(build-start|run-start)$/ {print finished + 0; exit}
-        /^pull-end / {finished++}
-    ' "$calls")"
+check_equal "the first server named builds before the last image is pulled" 1 "$(awk '
+    /^build go-networkfs-servers:/ {built = NR}
+    /^pull-end /  {last = NR}
+    END {print (built && built < last) ? 1 : 0}
+' "$calls")"
+check_equal "the small servers' image is built once, however many start at once" 1 \
+    "$(grep -c '^build go-networkfs-servers:' "$calls")"
+# What each of these needs, as its Dockerfile's FROM or servers.sh says.
+early="$(awk '
+    /^pull-end / {have[$2] = 1; next}
+    function need(what, image) {if (!(image in have)) print what " before " image}
+    /^build go-networkfs-servers:/  {need("servers", "alpine:3.20.10")}
+    /^build go-networkfs-mockapi:/  {need("mockapi", "fixture/mock-compiler:1")}
+    /^run .*fixture\/s3:1/          {need("s3", "fixture/s3:1")}
+    /^run .*fixture\/ftp:1/         {need("ftp", "fixture/ftp:1")}
+' "$calls")"
+check_equal "no server starts before its own images" "" "$early"
+check_equal "every one of them was seen starting" 8 "$(grep -c '^run .*--name go-networkfs-' "$calls")"
+check_equal "images are fetched in the order the servers are named" "alpine:3.20.10" \
+    "$(awk '/^pull-start / {print $2; exit}' "$calls")"
+
+# --- An image that cannot be fetched is named, with the servers it stops. ----
+NAMES="samba sftp s3" run_up SERVERS_UP_JOBS=8 FAKE_PULL_FAIL=alpine:3.20.10
+check_equal "an image that cannot be fetched fails the command" 1 "$rc"
+check_contains "the image is named" "alpine:3.20.10" "$err"
+check_contains "both servers it stops are named" "failed to start: samba sftp" "$err"
+check_equal "it is asked for three times at most, whatever number of servers need it" 3 "$(grep -c '^pull-start alpine:3.20.10$' "$sandbox/state/calls")"
+check_contains "a server that does not need it still comes up" "s3       127.0.0.1" "$out"
+
+# --- The small servers' image does not build: each of them is named, no other. ---
+NAMES="samba sftp s3" run_up SERVERS_UP_JOBS=8 FAKE_BUILD_FAIL=go-networkfs-servers:test
+check_equal "an image that does not build fails the command" 1 "$rc"
+check_contains "the servers it stops are named" "failed to start: samba sftp" "$err"
+check_contains "one that does not need it comes up" "s3       127.0.0.1" "$out"
+
+# --- A registry that closes the connection once is asked again (#159's run). ---
+NAMES="s3 ftp" run_up SERVERS_UP_JOBS=8 FAKE_PULL_FAIL=fixture/s3:1 FAKE_PULL_FAIL_TIMES=1
+check_equal "an image that fails once is fetched" 0 "$rc"
+check_equal "with one more try" 2 "$(grep -c '^pull-start fixture/s3:1$' "$sandbox/state/calls")"
+check_contains "and the retry is said" "pulling 'fixture/s3:1' again" "$err"
+check_equal "an image that came at once is asked for once" 1 "$(grep -c '^pull-start fixture/ftp:1$' "$sandbox/state/calls")"
+
+# --- A pull that was slow to fail is not repeated: the job has minutes. ---
+NAMES="s3" run_up SERVERS_UP_JOBS=8 FAKE_PULL_FAIL=fixture/s3:1 FAKE_PULL_FAIL_SECONDS=3 PULL_RETRY_WITHIN=1
+check_equal "a pull that was slow to fail fails" 1 "$rc"
+check_equal "and is not repeated" 1 "$(grep -c '^pull-start fixture/s3:1$' "$sandbox/state/calls")"
+
+# --- The default set: all of them, checked ready, the slow starters first. ---
+all_servers="$(sed -n 's/^ALL_SERVERS="\(.*\)"/\1/p' "$ROOT/scripts/servers.sh")"
+check_equal "the default set is the eleven servers" \
+    "ftp lighttpd lighttpd-sess lighttpd-sha256 mockapi s3 sabredav samba sftp squid webdav" \
+    "$(printf '%s\n' $all_servers | LC_ALL=C sort | tr '\n' ' ' | sed 's/ $//')"
+unready=""
+for name in $all_servers; do
+    body="$(awk "/^up_${name//-/_}\\(\\) \\{/,/^\\}/" "$ROOT/scripts/servers.sh")"
+    case "$body" in *wait_for_answer*) ;; *) unready="$unready $name" ;; esac
+done
+check_equal "every one of them waits until its server answers" "" "$unready"
+check_equal "the slowest to start is fetched first and the quickest last" "sabredav s3" \
+    "$(printf '%s\n' $all_servers | sed -n '1p;$p' | tr '\n' ' ' | sed 's/ $//')"
 
 # --- A limit that could never start anything is refused. --------------------
 run_up SERVERS_UP_JOBS=0

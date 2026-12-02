@@ -154,3 +154,127 @@ func TestCheckWorkflows(t *testing.T) {
 		})
 	}
 }
+
+// The one exception: this job, these minutes, with a reason and its removal named.
+func TestCheckTemporary(t *testing.T) {
+	marked := func(change func(*budget)) budget {
+		entry := budget{Samples: map[string][]sample{}}
+		for variant, samples := range approvedSamples {
+			entry.Samples[variant] = append([]sample(nil), samples...)
+		}
+		entry.Temporary = &temporary{Minutes: 15, Reason: temporaryReason, Remove: temporaryRemove}
+		if change != nil {
+			change(&entry)
+		}
+		return entry
+	}
+	job := workflowJob{Timeout: 15, RunsOn: "any"}
+	for _, test := range []struct {
+		name          string
+		workflow, job string
+		given         workflowJob
+		entry         budget
+		invalid       bool
+	}{
+		{name: "the marked job", workflow: "ci.yml", job: "integration", given: job, entry: marked(nil)},
+		{name: "another job", workflow: "ci.yml", job: "lint", given: job, entry: marked(nil), invalid: true},
+		{name: "another workflow", workflow: "fuzz.yml", job: "integration", given: job, entry: marked(nil), invalid: true},
+		{name: "a longer timeout", workflow: "ci.yml", job: "integration", given: workflowJob{Timeout: 16}, entry: marked(nil), invalid: true},
+		{name: "no timeout", workflow: "ci.yml", job: "integration", entry: marked(nil), invalid: true},
+		{name: "other minutes", workflow: "ci.yml", job: "integration", given: workflowJob{Timeout: 60}, entry: marked(func(b *budget) { b.Temporary.Minutes = 60 }), invalid: true},
+		{name: "another reason", workflow: "ci.yml", job: "integration", given: job, entry: marked(func(b *budget) { b.Temporary.Reason = "x" }), invalid: true},
+		{name: "another removal", workflow: "ci.yml", job: "integration", given: job, entry: marked(func(b *budget) { b.Temporary.Remove = "some day" }), invalid: true},
+		{name: "marker removed, made-up run", workflow: "ci.yml", job: "integration", given: job, entry: measured(600), invalid: true},
+		{name: "marker removed, 15 minutes kept", workflow: "ci.yml", job: "integration", given: job, entry: marked(func(b *budget) { b.Temporary = nil }), invalid: true},
+		{name: "marker removed, made-up run, its limit", workflow: "ci.yml", job: "integration", given: workflowJob{Timeout: 7}, entry: measured(273), invalid: true},
+		{name: "no reason", workflow: "ci.yml", job: "integration", given: job, entry: marked(func(b *budget) { b.Temporary.Reason = " " }), invalid: true},
+		{name: "no removal", workflow: "ci.yml", job: "integration", given: job, entry: marked(func(b *budget) { b.Temporary.Remove = "" }), invalid: true},
+		{name: "no measurements", workflow: "ci.yml", job: "integration", given: job, entry: marked(func(b *budget) { b.Samples = nil }), invalid: true},
+		{name: "other measurements", workflow: "ci.yml", job: "integration", given: job, entry: marked(func(b *budget) { b.Samples = measured(273).Samples }), invalid: true},
+		{name: "a measurement less", workflow: "ci.yml", job: "integration", given: job, entry: marked(func(b *budget) {
+			b.Samples["integration (containerised)"] = b.Samples["integration (containerised)"][1:]
+		}), invalid: true},
+		{name: "a run changed", workflow: "ci.yml", job: "integration", given: job, entry: marked(func(b *budget) { b.Samples["integration (containerised)"][0].RunID = 1 }), invalid: true},
+		{name: "its seconds changed", workflow: "ci.yml", job: "integration", given: job, entry: marked(func(b *budget) { b.Samples["integration (containerised)"][0].Seconds++ }), invalid: true},
+		{name: "a variant less", workflow: "ci.yml", job: "integration", given: job, entry: marked(func(b *budget) { delete(b.Samples, "integration (containerised, homelab-linux-x64)") }), invalid: true},
+		{name: "a variant more", workflow: "ci.yml", job: "integration", given: job, entry: marked(func(b *budget) { b.Samples["other"] = []sample{{RunID: 1, Seconds: 1}} }), invalid: true},
+		{name: "provisional", workflow: "ci.yml", job: "integration", given: job, entry: marked(func(b *budget) { b.Samples = nil; b.Provisional = true }), invalid: true},
+		{name: "a gate", workflow: "ci.yml", job: "integration", given: job, entry: marked(func(b *budget) { b.Gate = true }), invalid: true},
+		{name: "on the gate's runner", workflow: "ci.yml", job: "integration", given: workflowJob{Timeout: 15, RunsOn: gateRunner}, entry: marked(nil), invalid: true},
+		{name: "reusable", workflow: "ci.yml", job: "integration", given: workflowJob{Timeout: 15, Uses: "./x.yml"}, entry: marked(nil), invalid: true},
+		{name: "not marked", workflow: "ci.yml", job: "integration", given: job, entry: measured(273), invalid: true},
+		{name: "not marked, as measured", workflow: "ci.yml", job: "integration", given: workflowJob{Timeout: 7}, entry: marked(func(b *budget) { b.Temporary = nil })},
+		{name: "another job, as measured", workflow: "ci.yml", job: "lint", given: workflowJob{Timeout: 7}, entry: measured(273)},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			if err := checkEntry(t.TempDir(), test.workflow, test.job, test.given, test.entry); (err != nil) != test.invalid {
+				t.Fatalf("checkEntry = %v; invalid=%v", err, test.invalid)
+			}
+		})
+	}
+}
+
+// This repository's evidence marks no other entry.
+func TestOnlyOneTemporaryEntry(t *testing.T) {
+	content, err := os.ReadFile(filepath.Join("..", "..", ".github", "job-budgets.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	recorded, err := readEvidence(content)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for workflow, entries := range recorded.Workflows {
+		for job, entry := range entries {
+			if entry.Temporary != nil && workflow+"/"+job != "ci.yml/integration" {
+				t.Errorf("%s/%s has a temporary limit", workflow, job)
+			}
+		}
+	}
+}
+
+// A second key of the same name hides the first from the checks, and from a reader.
+func TestReadEvidenceRefusesDuplicateKeys(t *testing.T) {
+	for _, test := range []struct {
+		name, content string
+		invalid       bool
+	}{
+		{name: "none", content: `{"workflows": {"ci.yml": {"a": {"samples": {"x": [{"run_id": 1, "seconds": 2}, {"run_id": 2, "seconds": 2}]}}, "b": {"gate": true}}}}`},
+		{name: "temporary", content: `{"workflows": {"ci.yml": {"integration": {"temporary": {"minutes": 15}, "temporary": {"minutes": 60}}}}}`, invalid: true},
+		{name: "temporary in other letters", content: `{"workflows": {"ci.yml": {"integration": {"temporary": {"minutes": 15}, "Temporary": {"minutes": 60}}}}}`, invalid: true},
+		{name: "a job", content: `{"workflows": {"ci.yml": {"integration": {"gate": true}, "integration": {}}}}`, invalid: true},
+		{name: "a workflow", content: `{"workflows": {"ci.yml": {}, "ci.yml": {}}}`, invalid: true},
+		{name: "an escaped spelling", content: `{"workflows": {"ci.yml": {"integration": {}, "integratio\u006e": {}}}}`, invalid: true},
+		{name: "a run's seconds", content: `{"workflows": {"ci.yml": {"a": {"samples": {"x": [{"run_id": 1, "seconds": 2, "seconds": 3}]}}}}}`, invalid: true},
+		{name: "a key nobody reads", content: `{"note": 1, "note": 2}`, invalid: true},
+		{name: "not JSON", content: `{`, invalid: true},
+		{name: "two documents", content: `{} {}`, invalid: true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			if _, err := readEvidence([]byte(test.content)); (err != nil) != test.invalid {
+				t.Fatalf("readEvidence = %v; invalid=%v", err, test.invalid)
+			}
+		})
+	}
+}
+
+func TestReadWorkflowRefusesASecondDocument(t *testing.T) {
+	one := "jobs:\n  a:\n    timeout-minutes: 5\n"
+	for _, test := range []struct {
+		name, content string
+		invalid       bool
+	}{
+		{name: "one", content: one},
+		{name: "one, marked", content: "---\n" + one},
+		{name: "two", content: one + "---\njobs:\n  b:\n    timeout-minutes: 99\n", invalid: true},
+		{name: "an empty second", content: one + "---\n", invalid: true},
+		{name: "a broken second", content: one + "---\n{", invalid: true},
+		{name: "none", invalid: true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			if jobs, err := readJobs([]byte(test.content)); (err != nil) != test.invalid || (err == nil && len(jobs) != 1) {
+				t.Fatalf("readJobs = %v, %v; invalid=%v", jobs, err, test.invalid)
+			}
+		})
+	}
+}

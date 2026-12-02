@@ -99,6 +99,7 @@ fetch() {
 
 up() {
 	down
+	if answers; then die "sss3: port $PORT is taken by another process"; fi
 	fetch
 	mkdir -p "$DIR/data" "$DIR/tmp"
 	# A fresh store each run. Objects surviving into the next run is how
@@ -120,18 +121,38 @@ up() {
 	echo $! >"$PIDFILE"
 
 	for _ in $(seq 1 40); do
-		if curl -fsS -o /dev/null "http://127.0.0.1:$PORT/healthz" 2>/dev/null; then
+		# Who answers is asked of the system: another process can have the port.
+		if "$ROOT/scripts/listens.sh" "$(cat "$PIDFILE")" "$PORT" &&
+			curl -fsS -o /dev/null "http://127.0.0.1:$PORT/healthz" 2>/dev/null; then
 			say "sss3: ready on 127.0.0.1:$PORT (bucket $BUCKET)"
 			return 0
 		fi
+		kill -0 "$(cat "$PIDFILE")" 2>/dev/null || break
 		sleep 0.5
 	done
+	if ! kill -0 "$(cat "$PIDFILE")" 2>/dev/null; then die "sss3: the server ended, port $PORT may be taken; see $LOG"; fi
 	die "sss3: not ready on port $PORT after 20s; see $LOG"
 }
 
+answers() { (exec 3<>"/dev/tcp/127.0.0.1/$PORT") 2>/dev/null; }
+
+# The saved number is this script's server: it can belong to another process by now.
+ours() {
+	case "$(ps -ww -o command= -p "$1" 2>/dev/null)" in "$BIN"*) return 0 ;; *) return 1 ;; esac
+}
+
 down() {
+	local pid
 	if [ -f "$PIDFILE" ]; then
-		kill "$(cat "$PIDFILE")" 2>/dev/null || true
+		pid="$(cat "$PIDFILE")"
+		if ours "$pid"; then
+			kill "$pid" 2>/dev/null || true
+			# Until it has let go of its port.
+			for _ in $(seq 1 50); do
+				kill -0 "$pid" 2>/dev/null || break
+				sleep 0.1
+			done
+		fi
 		rm -f "$PIDFILE"
 	fi
 }
@@ -141,7 +162,8 @@ down() {
 # the same answer to "can I run the S3 tests".
 status() {
 	[ -f "$PIDFILE" ] || return 1
-	kill -0 "$(cat "$PIDFILE")" 2>/dev/null || return 1
+	ours "$(cat "$PIDFILE")" || return 1
+	"$ROOT/scripts/listens.sh" "$(cat "$PIDFILE")" "$PORT" || return 1
 	curl -fsS -o /dev/null "http://127.0.0.1:$PORT/healthz" 2>/dev/null
 }
 

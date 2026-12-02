@@ -77,7 +77,7 @@ compiler="$(env -i bash -c ". '$ROOT/scripts/test-env.sh'; printf '%s' \"\${MOCK
 [ "$compiler" = "$runner_base" ] \
     || fail "the mock server compiles in the runner's base image, pulled once ('$compiler', '$runner_base')"
 first_two="$(env -i bash -c "eval \"\$(grep '^ALL_SERVERS=' '$ROOT/scripts/servers.sh')\"; set -- \$ALL_SERVERS; printf '%s %s' \"\$1\" \"\$2\"" 2>/dev/null)"
-[ "$first_two" = "mockapi sabredav" ] \
+[ "$first_two" = "sabredav samba" ] \
     || fail "the two slowest servers take the first slots, not '$first_two'"
 
 mkdir -p "$sandbox/mock-bin"
@@ -122,7 +122,7 @@ run_up_mockapi() {
         . "$ROOT/scripts/quiet-docker-build.sh"
         eval "$(sed -n '/^build_image() {/,/^}/p; /^ensure_image() {/,/^}/p; /^compile_mockapi() {/,/^}/p; /^up_mockapi() {/,/^}/p' "$ROOT/scripts/servers.sh")"
         rm_container() { :; }
-        wait_for_port() { :; }
+        wait_for_answer() { :; }
         up_mockapi
     ) 2>&1
 }

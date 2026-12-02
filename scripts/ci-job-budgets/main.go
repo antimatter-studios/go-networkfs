@@ -1,11 +1,14 @@
 package main
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
+	"io"
 	"math"
 	"os"
 	"path/filepath"
+	"reflect"
 	"regexp"
 	"strings"
 
@@ -23,6 +26,47 @@ type budget struct {
 	ReusableWorkflow       string              `json:"reusable_workflow,omitempty"`
 	ReusableTimeoutMinutes int                 `json:"reusable_timeout_minutes,omitempty"`
 	Gate                   bool                `json:"gate,omitempty"`
+	Temporary              *temporary          `json:"temporary,omitempty"`
+}
+
+// temporary is a limit above the measured one, until a whole run is measured: a job cut
+// at its limit never gives the successful run that would raise it.
+type temporary struct {
+	Minutes int    `json:"minutes"`
+	Reason  string `json:"reason"`
+	Remove  string `json:"remove"`
+}
+
+// The only entry that may have one, and its minutes.
+const (
+	temporaryWorkflow = "ci.yml"
+	temporaryJob      = "integration"
+	temporaryMinutes  = 15
+	// Word for word as approved: another text is another exception.
+	temporaryReason = "To measure one whole run on a busy homelab: runs 46964417627 and 46977819182 were healthy and were cut at 7 minutes, after 300 and 320 s of server start."
+	temporaryRemove = "When the integration job of pull request 158 has concluded success on a homelab-linux-x64 runner: the follow-up commit removes this entry and temporaryJob's exception in scripts/ci-job-budgets/main.go, and records that run's ID and seconds in the samples here and in approvedSamples."
+)
+
+// The reviewed measurements of that job, with the temporary limit and after it: retiring
+// the limit with other measurements is a change here, for review.
+var approvedSamples = map[string][]sample{
+	"integration (containerised)": {
+		{RunID: 43876553785, Seconds: 273},
+		{RunID: 43876635012, Seconds: 107},
+		{RunID: 43876356114, Seconds: 145},
+		{RunID: 43876356505, Seconds: 120},
+		{RunID: 43876356047, Seconds: 136},
+		{RunID: 43876616534, Seconds: 146},
+		{RunID: 43876635080, Seconds: 152},
+		{RunID: 43876563881, Seconds: 144},
+		{RunID: 43876671533, Seconds: 163},
+		{RunID: 43876357988, Seconds: 150},
+	},
+	"integration (containerised, homelab-linux-x64)": {
+		{RunID: 46712822745, Seconds: 279},
+		{RunID: 46696199277, Seconds: 264},
+		{RunID: 46691129448, Seconds: 257},
+	},
 }
 
 type evidence struct {
@@ -89,6 +133,34 @@ func checkGate(job workflowJob, entry budget) error {
 	return nil
 }
 
+// checkEntry checks one job by its own name: only the one named job may be temporary.
+func checkEntry(root, workflow, name string, job workflowJob, entry budget) error {
+	named := workflow == temporaryWorkflow && name == temporaryJob
+	if named && !reflect.DeepEqual(entry.Samples, approvedSamples) {
+		return fmt.Errorf("its measurements are not the reviewed ones in approvedSamples")
+	}
+	if entry.Temporary == nil {
+		return checkJob(root, job, entry)
+	}
+	if !named {
+		return fmt.Errorf("only %s job %s may have a temporary limit", temporaryWorkflow, temporaryJob)
+	}
+	if entry.Gate || entry.Provisional || entry.ReusableWorkflow != "" || entry.ReusableTimeoutMinutes != 0 ||
+		job.Uses != "" || job.RunsOn == gateRunner {
+		return fmt.Errorf("a temporary limit is for an ordinary, measured job")
+	}
+	if _, err := minutes(entry); err != nil {
+		return err
+	}
+	if entry.Temporary.Reason != temporaryReason || entry.Temporary.Remove != temporaryRemove {
+		return fmt.Errorf("a temporary limit gives its approved reason and removal, word for word")
+	}
+	if entry.Temporary.Minutes != temporaryMinutes || job.Timeout != temporaryMinutes {
+		return fmt.Errorf("the temporary limit is %d minutes, in the workflow and in the evidence", temporaryMinutes)
+	}
+	return nil
+}
+
 func checkJob(root string, job workflowJob, entry budget) error {
 	if entry.Gate {
 		return checkGate(job, entry)
@@ -137,16 +209,14 @@ func checkLocalReusable(root string, job workflowJob, entry budget, expected int
 	if err != nil {
 		return fmt.Errorf("reusable workflow %s: %w", job.Uses, err)
 	}
-	var called struct {
-		Jobs map[string]workflowJob `yaml:"jobs"`
-	}
-	if err := yaml.Unmarshal(content, &called); err != nil {
+	called, err := readJobs(content)
+	if err != nil {
 		return fmt.Errorf("%s: %w", job.Uses, err)
 	}
-	if len(called.Jobs) == 0 {
+	if len(called) == 0 {
 		return fmt.Errorf("%s: no jobs found", job.Uses)
 	}
-	for name, calledJob := range called.Jobs {
+	for name, calledJob := range called {
 		if calledJob.Uses != "" {
 			return fmt.Errorf("%s job %s: a nested reusable workflow is not verified", job.Uses, name)
 		}
@@ -157,13 +227,59 @@ func checkLocalReusable(root string, job workflowJob, entry budget, expected int
 	return nil
 }
 
+// readEvidence reads the evidence, and refuses a key that is there twice: the last one
+// would count, without a word.
+func readEvidence(content []byte) (evidence, error) {
+	var recorded evidence
+	if err := json.Unmarshal(content, &recorded); err != nil {
+		return evidence{}, err
+	}
+	return recorded, uniqueKeys(json.NewDecoder(bytes.NewReader(content)))
+}
+
+// uniqueKeys reads one value. Field names match whatever their letters' case, so do these.
+func uniqueKeys(decoder *json.Decoder) error {
+	token, err := decoder.Token()
+	if err != nil {
+		return err
+	}
+	delim, nested := token.(json.Delim)
+	if !nested {
+		return nil
+	}
+	var keys []string
+	for decoder.More() {
+		if delim == '{' {
+			token, err := decoder.Token()
+			if err != nil {
+				return err
+			}
+			key, ok := token.(string)
+			if !ok {
+				return fmt.Errorf("a key is %v, not text", token)
+			}
+			for _, other := range keys {
+				if strings.EqualFold(key, other) {
+					return fmt.Errorf("the key %q is there twice", key)
+				}
+			}
+			keys = append(keys, key)
+		}
+		if err := uniqueKeys(decoder); err != nil {
+			return err
+		}
+	}
+	_, err = decoder.Token()
+	return err
+}
+
 func check(root string) (int, error) {
 	content, err := os.ReadFile(filepath.Join(root, ".github", "job-budgets.json"))
 	if err != nil {
 		return 0, err
 	}
-	var recorded evidence
-	if err := json.Unmarshal(content, &recorded); err != nil {
+	recorded, err := readEvidence(content)
+	if err != nil {
 		return 0, err
 	}
 	paths, err := filepath.Glob(filepath.Join(root, ".github", "workflows", "*"))
@@ -179,23 +295,22 @@ func check(root string) (int, error) {
 		if err != nil {
 			return checked, err
 		}
-		var workflow struct {
-			Jobs map[string]workflowJob `yaml:"jobs"`
-		}
-		if err := yaml.Unmarshal(content, &workflow); err != nil {
+		jobs, err := readJobs(content)
+		if err != nil {
 			return checked, fmt.Errorf("%s: %w", path, err)
 		}
 		name := filepath.Base(path)
+		workflowName := name
 		entries := recorded.Workflows[name]
-		if len(workflow.Jobs) == 0 {
+		if len(jobs) == 0 {
 			return checked, fmt.Errorf("%s: no jobs found", name)
 		}
-		for name, job := range workflow.Jobs {
+		for name, job := range jobs {
 			entry, exists := entries[name]
 			if !exists {
 				return checked, fmt.Errorf("%s job %s: missing budget evidence", path, name)
 			}
-			if err := checkJob(root, job, entry); err != nil {
+			if err := checkEntry(root, workflowName, name, job, entry); err != nil {
 				return checked, fmt.Errorf("%s job %s: %w", path, name, err)
 			}
 			delete(entries, name)
@@ -219,4 +334,19 @@ func main() {
 		os.Exit(1)
 	}
 	fmt.Printf("ci-job-budgets: %d jobs have measured timeout budgets\n", checked)
+}
+
+// readJobs reads a workflow's jobs. A second document would go unchecked.
+func readJobs(content []byte) (map[string]workflowJob, error) {
+	var workflow struct {
+		Jobs map[string]workflowJob `yaml:"jobs"`
+	}
+	decoder := yaml.NewDecoder(bytes.NewReader(content))
+	if err := decoder.Decode(&workflow); err != nil {
+		return nil, err
+	}
+	if err := decoder.Decode(new(yaml.Node)); err != io.EOF {
+		return nil, fmt.Errorf("more than one document in the file")
+	}
+	return workflow.Jobs, nil
 }
