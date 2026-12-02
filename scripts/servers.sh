@@ -458,17 +458,6 @@ up_mockapi() {
     echo "  mockapi  127.0.0.1:$MOCK_PORT (dropbox, gdrive, onedrive)"
 }
 
-down_samba()   { rm_container "$SMB_CONTAINER"; }
-down_s3()      { rm_container "$S3_CONTAINER"; }
-down_ftp()     { rm_container "$FTP_CONTAINER"; }
-down_sftp()    { rm_container "$SFTP_CONTAINER"; }
-down_webdav()  { rm_container "$DAV_CONTAINER"; }
-down_sabredav() { rm_container "$DAV_SABRE_CONTAINER"; }
-down_lighttpd() { rm_container "$DAV_LIGHTTPD_CONTAINER"; }
-down_lighttpd_sess() { rm_container "$DAV_LIGHTTPD_SESS_CONTAINER"; }
-down_lighttpd_sha256() { rm_container "$DAV_LIGHTTPD_SHA256_CONTAINER"; }
-down_squid()   { rm_container "$PROXY_CONTAINER"; }
-down_mockapi() { rm_container "$MOCK_CONTAINER"; }
 
 container_of() {
     case "$1" in
@@ -576,9 +565,13 @@ case "$cmd" in
         # wrong, and a teardown that fails because Docker went away would
         # replace the real error with its own.
         command -v docker >/dev/null 2>&1 || exit 0
+        # ONE REQUEST FOR ALL OF THEM: docker removes them side by side. One after
+        # another was 17 to 56 s of the integration job's passing runs.
+        containers=()
         for name in $names; do
-            case "$name" in s3-native) ;; *) "down_${name//-/_}" ;; esac
+            case "$name" in s3-native) ;; *) containers+=("$(container_of "$name")") ;; esac
         done
+        [ "${#containers[@]}" -eq 0 ] || docker rm -f "${containers[@]}" >/dev/null 2>&1 || true
         # The network belongs to the whole set, so it only goes when they all do.
         if [ $# -eq 0 ]; then
             docker network rm "$TEST_NETWORK" >/dev/null 2>&1 || true

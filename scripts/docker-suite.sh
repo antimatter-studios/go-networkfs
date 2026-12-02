@@ -36,7 +36,29 @@ CORE_ROOT="$(cd "$REPO/../rust-fs-core" 2>/dev/null && pwd)" \
 command -v docker >/dev/null 2>&1 \
     || { echo "docker-suite.sh: docker is not installed — this task IS the container." >&2; exit 1; }
 
-cleanup() { scripts/servers.sh down >/dev/null 2>&1 || true; }
+# IN CI THE WAIT FOR THEM IS BOUNDED. The verdict is known by then, and a slow
+# disk made it cost the run: job 143483066146 was still removing containers
+# 179 s after its suite had passed when its time limit cancelled it. What is
+# left running goes with the runner, as it did then.
+SERVERS_DOWN_SECONDS="${SERVERS_DOWN_SECONDS:-30}"
+cleanup() {
+    local down waited=0
+    if [ -z "${CI:-}" ]; then
+        scripts/servers.sh down >/dev/null 2>&1 || true
+        return 0
+    fi
+    scripts/servers.sh down >/dev/null 2>&1 &
+    down=$!
+    while kill -0 "$down" 2>/dev/null; do
+        if [ "$waited" -ge "$((SERVERS_DOWN_SECONDS * 5))" ]; then
+            echo "docker-suite.sh: the servers did not go away in ${SERVERS_DOWN_SECONDS}s; left running"
+            kill "$down" 2>/dev/null || true
+            return 0
+        fi
+        sleep 0.2
+        waited=$((waited + 1))
+    done
+}
 trap cleanup EXIT
 
 # Each phase reports its own seconds, because a job that runs out of time says
@@ -75,7 +97,7 @@ build_cache="$GO_BUILD_CACHE"
 for cache in "$module_cache" "$build_cache"; do
     case "$cache" in /*) mkdir -p "$cache" ;; esac
 done
-trap 'phase_done "suite"; cleanup' EXIT
+trap 'phase_done "suite"; cleanup; phase_done "servers down"' EXIT
 docker run --rm --network "$TEST_NETWORK" \
     -v "$REPO":/src -v "$module_cache":/go/pkg/mod \
     -v "$build_cache":/go/build-cache -e GOCACHE=/go/build-cache \
