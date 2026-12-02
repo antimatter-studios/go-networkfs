@@ -139,7 +139,7 @@ jobs:
   # anything (#133). A gate job takes no hosted runner at all.
   #
   # ONE JOB PER PLATFORM, NOT A MATRIX OVER `os`. A gate answers one class,
-  # so `test` and `build-archives` are a Linux job and a macOS job, each with
+  # so the Linux checks are one job and the macOS ones their own, each with
   # its own gate. The check names stay `test (<os>)` and
   # `c-archive builds (<os>)`.
   #
@@ -151,81 +151,6 @@ jobs:
   #
   # scripts/tests/runner-gate-jobs.sh holds every job to this shape, and
   # scripts/tests/merge-group-macos-legs.sh holds the merge-group rule.
-  test-linux-gate:
-    needs: changes
-    if: needs.changes.outputs.code == 'true'
-    runs-on: antimatter-vps-gate
-    timeout-minutes: 1
-    outputs: { runner: "${{ steps.pick.outputs.runner }}" }
-    steps: [{ id: pick, run: runner-gate pick linux-x64 }]
-
-  test-linux:
-    name: test (ubuntu-latest)
-    needs: [changes, test-linux-gate]
-    if: needs.changes.outputs.code == 'true'
-    runs-on: ${{ needs.test-linux-gate.outputs.runner }}
-    # 8, not 5: this job can be placed on antimatter-vps, where a cold Go
-    # toolchain and module cache cost about five times what GitHub's warm image
-    # costs (303s against 91s, run 44308179842). The budget covers the slower
-    # runner, because that is the one it may get.
-    timeout-minutes: 8
-    steps:
-      - uses: actions/checkout@v4
-
-      # The antimatter-vps image is not GitHub's: cgo needs a C compiler.
-      - name: C toolchain for the gated runner
-        if: runner.os == 'Linux'
-        run: command -v gcc >/dev/null || { sudo apt-get update && sudo apt-get install -y build-essential; }
-
-      # The antimatter-vps image has no Go in its tool cache: extracting it there
-      # first spares setup-go a minute-long copy into the cache (issue #121).
-      - name: Go in the tool cache for the gated runner
-        if: runner.os == 'Linux'
-        run: scripts/ci-go-toolcache.sh
-
-      - uses: actions/setup-go@v5
-        with:
-          go-version-file: go.mod
-          cache: true
-
-      - name: install chore
-        run: scripts/ci-install-chore.sh
-
-      - name: chore deps:verify
-        run: chore deps:verify
-
-      - name: chore vet
-        run: chore vet
-
-      # The pinned rust-fs-core beside this checkout: `chore test:native` and
-      # `chore test:scripts` both run rust-fs-core's tier.sh in place from it.
-      - name: chore siblings
-        run: chore siblings
-
-      # BOTH platforms, because the guards are shell, where the platforms
-      # differ: macOS runners ship bash 3.2. A guard that only ever ran on ubuntu would be a guard that
-      # had never met half the machines this repository is developed on.
-      - name: chore test:scripts
-        run: chore test:scripts
-
-      # Quiet: one verdict line naming tmp/logs/native.log, which is uploaded
-      # below. A failure names that log, which is in the artifact.
-      - name: chore test:native
-        run: chore test:native
-
-      # BOTH platforms, because the log is where the detail went. A tier that
-      # breaches its output budget says how big it was and nothing about what
-      # was in it, so the run that has to be diagnosed is exactly the one whose
-      # log must be here — and the platform that prints more is the one that
-      # was not uploading anything.
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: coverage-ubuntu-latest
-          path: |
-            coverage.out
-            tmp/logs/
-
   test-macos-gate:
     needs: changes
     if: needs.changes.outputs.code == 'true' && github.event_name != 'merge_group'
@@ -296,6 +221,135 @@ jobs:
           path: |
             coverage.out
             tmp/logs/
+
+  # THE SHORT LINUX CHECKS ARE ONE JOB. Lint, govulncheck, the c-archive builds
+  # and the Linux tests each took a runner of their own and wrote a toolchain and
+  # caches to its disk before doing a minute or two of work. They share one
+  # setup here. Each check is its own named step with an id, runs even when an
+  # earlier one failed (`!cancelled()`, never continue-on-error), and the last
+  # step fails the job naming every check that did not succeed
+  # (scripts/tests/short-checks-job.sh). Checks of code run only when the change
+  # is not documentation alone, as their own jobs did.
+  checks-gate:
+    needs: changes
+    runs-on: antimatter-vps-gate
+    timeout-minutes: 1
+    outputs: { runner: "${{ steps.pick.outputs.runner }}" }
+    steps: [{ id: pick, run: runner-gate pick linux-x64 }]
+
+  checks:
+    name: checks (lint, govulncheck, c-archive, test)
+    needs: [changes, checks-gate]
+    runs-on: ${{ needs.checks-gate.outputs.runner }}
+    # From .github/job-budgets.json: the four jobs' slowest samples added.
+    timeout-minutes: 27
+    steps:
+      - uses: actions/checkout@v4
+
+      # The antimatter-vps image is not GitHub's: cgo needs a C compiler.
+      - name: C toolchain for the gated runner
+        if: runner.os == 'Linux'
+        run: command -v gcc >/dev/null || { sudo apt-get update && sudo apt-get install -y build-essential; }
+
+      # The antimatter-vps image has no Go in its tool cache: extracting it there
+      # first spares setup-go a minute-long copy into the cache (issue #121).
+      - name: Go in the tool cache for the gated runner
+        if: runner.os == 'Linux'
+        run: scripts/ci-go-toolcache.sh
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: install chore
+        run: scripts/ci-install-chore.sh
+
+      # The pinned golangci-lint, and the pinned rust-fs-core beside this checkout.
+      - name: chore tools
+        run: chore tools
+      - name: chore siblings
+        run: chore siblings
+
+      # rust-fs-core's ci-gate reads YAML with PyYAML, which GitHub's image
+      # carries and the antimatter-vps image may not.
+      - name: PyYAML for the gate scripts
+        run: python3 -c 'import yaml' 2>/dev/null || sudo apt-get install -y python3-yaml
+
+      - name: chore lint
+        id: lint
+        if: ${{ !cancelled() }}
+        run: chore lint
+
+      # Not `govulncheck ./...` directly: the gate fails on anything this project
+      # calls that has not been consciously accepted.
+      - name: chore vulncheck
+        id: vulncheck
+        if: ${{ !cancelled() }}
+        run: chore vulncheck
+
+      - name: chore deps:verify
+        id: deps
+        if: ${{ !cancelled() && needs.changes.outputs.code == 'true' }}
+        run: chore deps:verify
+
+      - name: chore vet
+        id: vet
+        if: ${{ !cancelled() && needs.changes.outputs.code == 'true' }}
+        run: chore vet
+
+      - name: chore test:scripts
+        id: scripts
+        if: ${{ !cancelled() && needs.changes.outputs.code == 'true' }}
+        run: chore test:scripts
+
+      - name: chore test:native
+        id: native
+        if: ${{ !cancelled() && needs.changes.outputs.code == 'true' }}
+        run: chore test:native
+
+      # The log is where the detail went, so it is kept whatever the tests did.
+      - uses: actions/upload-artifact@v4
+        if: ${{ always() && needs.changes.outputs.code == 'true' }}
+        with:
+          name: coverage-ubuntu-latest
+          path: |
+            coverage.out
+            tmp/logs/
+
+      # `archives:host`, not `archives`: the shipping task cross-builds for darwin,
+      # and what this proves is that the c-archive path links on this machine.
+      - name: chore archives:host
+        id: archives
+        if: ${{ !cancelled() && needs.changes.outputs.code == 'true' }}
+        run: chore archives:host
+
+      - name: chore tui
+        id: tui
+        if: ${{ !cancelled() && needs.changes.outputs.code == 'true' }}
+        run: chore tui
+
+      - name: every check succeeded
+        if: ${{ !cancelled() }}
+        env:
+          STEPS: ${{ toJSON(steps) }}
+          CODE: ${{ needs.changes.outputs.code }}
+        run: |
+          set -euo pipefail
+          bad=
+          for check in lint vulncheck deps vet scripts native archives tui; do
+            outcome="$(echo "$STEPS" | jq -r --arg c "$check" '.[$c].outcome // "missing"')"
+            echo "$check: $outcome"
+            [ "$outcome" = success ] && continue
+            # A change to documentation alone skips the checks of code, and only those.
+            case "$check" in
+              lint | vulncheck) ;;
+              *) [ "$CODE" = false ] && [ "$outcome" = skipped ] && continue ;;
+            esac
+            echo "::error::check '$check' did not succeed: $outcome"
+            bad="$bad $check"
+          done
+          [ -z "$bad" ] || { echo "failed:$bad"; exit 1; }
 
   integration-gate:
     needs: changes
@@ -405,157 +459,6 @@ jobs:
             coverage.out
             tmp/logs/
 
-  lint-gate:
-    runs-on: antimatter-vps-gate
-    timeout-minutes: 1
-    outputs: { runner: "${{ steps.pick.outputs.runner }}" }
-    steps: [{ id: pick, run: runner-gate pick linux-x64 }]
-
-  lint:
-    name: lint
-    needs: lint-gate
-    runs-on: ${{ needs.lint-gate.outputs.runner }}
-    # 8 for the same reason as `test`: 303s on the vps runner against 40s on
-    # GitHub's, and the vps downloads golangci-lint on every job.
-    timeout-minutes: 8
-    steps:
-      - uses: actions/checkout@v4
-
-      # The antimatter-vps image is not GitHub's: cgo needs a C compiler.
-      - name: C toolchain for the gated runner
-        if: runner.os == 'Linux'
-        run: command -v gcc >/dev/null || { sudo apt-get update && sudo apt-get install -y build-essential; }
-
-      # The antimatter-vps image has no Go in its tool cache: extracting it there
-      # first spares setup-go a minute-long copy into the cache (issue #121).
-      - name: Go in the tool cache for the gated runner
-        if: runner.os == 'Linux'
-        run: scripts/ci-go-toolcache.sh
-
-      - uses: actions/setup-go@v5
-        with:
-          go-version-file: go.mod
-          cache: true
-
-      - name: install chore
-        run: scripts/ci-install-chore.sh
-
-      # The pinned golangci-lint, fetched as the release binary — the same one
-      # golangci/golangci-lint-action used to install, now installed by a task
-      # so `chore lint` locally is this job.
-      - name: chore tools
-        run: chore tools
-
-      # `chore lint` runs rust-fs-core's ci-gate and family-check in place,
-      # so it needs the pinned sibling like the tiers do.
-      - name: chore siblings
-        run: chore siblings
-
-      # rust-fs-core's ci-gate reads YAML with PyYAML, which GitHub's image
-      # carries and the antimatter-vps image may not.
-      - name: PyYAML for the gate scripts
-        run: python3 -c 'import yaml' 2>/dev/null || sudo apt-get install -y python3-yaml
-
-      - name: chore lint
-        run: chore lint
-
-  vulncheck-gate:
-    runs-on: antimatter-vps-gate
-    timeout-minutes: 1
-    outputs: { runner: "${{ steps.pick.outputs.runner }}" }
-    steps: [{ id: pick, run: runner-gate pick linux-x64 }]
-
-  vulncheck:
-    name: govulncheck
-    needs: vulncheck-gate
-    runs-on: ${{ needs.vulncheck-gate.outputs.runner }}
-    # 6: 219s on the vps runner, against 18-31s on GitHub's.
-    timeout-minutes: 6
-    steps:
-      - uses: actions/checkout@v4
-
-      # The antimatter-vps image is not GitHub's: cgo needs a C compiler.
-      - name: C toolchain for the gated runner
-        if: runner.os == 'Linux'
-        run: command -v gcc >/dev/null || { sudo apt-get update && sudo apt-get install -y build-essential; }
-
-      # The antimatter-vps image has no Go in its tool cache: extracting it there
-      # first spares setup-go a minute-long copy into the cache (issue #121).
-      - name: Go in the tool cache for the gated runner
-        if: runner.os == 'Linux'
-        run: scripts/ci-go-toolcache.sh
-
-      - uses: actions/setup-go@v5
-        with:
-          go-version-file: go.mod
-          cache: true
-
-      - name: install chore
-        run: scripts/ci-install-chore.sh
-
-      - name: chore tools
-        run: chore tools
-
-      # `chore vulncheck` runs rust-fs-core's agents-core check in place, so
-      # it needs the pinned sibling like the tiers do.
-      - name: chore siblings
-        run: chore siblings
-
-      # Not `govulncheck ./...` directly: the gate fails on anything this
-      # project calls that has not been consciously accepted, and the accepted
-      # list carries the reason each one is there. A check that is permanently
-      # red because of one unfixable finding reports nothing at all.
-      - name: chore vulncheck
-        run: chore vulncheck
-
-  archives-linux-gate:
-    needs: changes
-    if: needs.changes.outputs.code == 'true'
-    runs-on: antimatter-vps-gate
-    timeout-minutes: 1
-    outputs: { runner: "${{ steps.pick.outputs.runner }}" }
-    steps: [{ id: pick, run: runner-gate pick linux-x64 }]
-
-  archives-linux:
-    name: c-archive builds (ubuntu-latest)
-    needs: [changes, archives-linux-gate]
-    if: needs.changes.outputs.code == 'true'
-    runs-on: ${{ needs.archives-linux-gate.outputs.runner }}
-    # 6: 222s on the vps runner, against 30-58s on GitHub's.
-    timeout-minutes: 6
-    steps:
-      - uses: actions/checkout@v4
-
-      # The antimatter-vps image is not GitHub's: cgo needs a C compiler.
-      - name: C toolchain for the gated runner
-        if: runner.os == 'Linux'
-        run: command -v gcc >/dev/null || { sudo apt-get update && sudo apt-get install -y build-essential; }
-
-      # The antimatter-vps image has no Go in its tool cache: extracting it there
-      # first spares setup-go a minute-long copy into the cache (issue #121).
-      - name: Go in the tool cache for the gated runner
-        if: runner.os == 'Linux'
-        run: scripts/ci-go-toolcache.sh
-
-      - uses: actions/setup-go@v5
-        with:
-          go-version-file: go.mod
-          cache: true
-
-      - name: install chore
-        run: scripts/ci-install-chore.sh
-
-      # `archives:host`, not `archives`: the shipping task cross-builds for
-      # darwin because its consumer is a macOS app, and what this job is for is
-      # that the c-archive path still links on the machine it is running on.
-      # One task, nine archives — the nine `go build` steps this replaced could
-      # drift from the driver list and did not check it.
-      - name: chore archives:host
-        run: chore archives:host
-
-      - name: chore tui
-        run: chore tui
-
   archives-macos-gate:
     needs: changes
     if: needs.changes.outputs.code == 'true' && github.event_name != 'merge_group'
@@ -607,7 +510,7 @@ jobs:
   # ubuntu-24.04 when the gate gave no answer: an empty runs-on never starts,
   # and the one required check would never report.
   ci-ok-gate:
-    needs: [changes-gate, changes, test-linux-gate, test-linux, test-macos-gate, test-macos, integration-gate, integration, lint-gate, lint, vulncheck-gate, vulncheck, archives-linux-gate, archives-linux, archives-macos-gate, archives-macos]
+    needs: [changes-gate, changes, checks-gate, checks, test-macos-gate, test-macos, integration-gate, integration, archives-macos-gate, archives-macos]
     if: always()
     runs-on: antimatter-vps-gate
     timeout-minutes: 1
@@ -623,7 +526,7 @@ jobs:
     # other jobs, judged from `needs` as a whole, so a job added to `needs:`
     # is judged without editing this step.
     if: always()
-    needs: [changes-gate, changes, test-linux-gate, test-linux, test-macos-gate, test-macos, integration-gate, integration, lint-gate, lint, vulncheck-gate, vulncheck, archives-linux-gate, archives-linux, archives-macos-gate, archives-macos, ci-ok-gate]
+    needs: [changes-gate, changes, checks-gate, checks, test-macos-gate, test-macos, integration-gate, integration, archives-macos-gate, archives-macos, ci-ok-gate]
     runs-on: ${{ needs.ci-ok-gate.outputs.runner || 'ubuntu-24.04' }}
     timeout-minutes: 5
     # actions: read lists this run's jobs, so a failed gate can say which of

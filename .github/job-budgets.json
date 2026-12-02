@@ -1,63 +1,8 @@
 {
   "measured_at": "2026-11-16T16:57:11.858826+00:00",
-  "method": "Ten most recent successful runs per workflow across branches, plus the antimatter-vps and homelab runs of a job the runner gate may place there. Successful jobs only; elapsed time from first executed step start to last executed step completion, excluding runner queue time. Matrix variants and runners averaged independently; a job's budget is the largest, because the pick is made per run and the budget must cover whichever runner it gets. max(5, ceil(mean_seconds * 1.5 / 60)). Failed, cancelled and skipped jobs never increase budgets, with one reviewed exception recorded here: a job killed at its budget while every one of its steps had already concluded success (run 44308179842, test and lint on antimatter-vps-linux-x64) is not a hang -- its elapsed time is a floor for that runner, and the budget is the formula applied to it. Reusable timeout verified in the called workflow at its exact SHA; a reusable workflow in this repository is verified in place, at the commit the caller lands on. A gate job (`<job>-gate`, on antimatter-vps-gate) runs one `runner-gate pick` and nothing else; the runner gate's design fixes its limit at one minute, so it is recorded as \"gate\": true with no samples, and the guard holds it to timeout-minutes: 1 on that runner alone. test and build-archives became one job per platform (test-linux, test-macos, archives-linux, archives-macos), each keeping its platform's samples from the matrix job.",
+  "method": "Ten most recent successful runs per workflow across branches, plus the antimatter-vps and homelab runs of a job the runner gate may place there. Successful jobs only; elapsed time from first executed step start to last executed step completion, excluding runner queue time. Matrix variants and runners averaged independently; a job's budget is the largest, because the pick is made per run and the budget must cover whichever runner it gets. max(5, ceil(mean_seconds * 1.5 / 60)). Failed, cancelled and skipped jobs never increase budgets, with one reviewed exception recorded here: a job killed at its budget while every one of its steps had already concluded success (run 44308179842, test and lint on antimatter-vps-linux-x64) is not a hang -- its elapsed time is a floor for that runner, and the budget is the formula applied to it. Reusable timeout verified in the called workflow at its exact SHA; a reusable workflow in this repository is verified in place, at the commit the caller lands on. A gate job (`<job>-gate`, on antimatter-vps-gate) runs one `runner-gate pick` and nothing else; the runner gate's design fixes its limit at one minute, so it is recorded as \"gate\": true with no samples, and the guard holds it to timeout-minutes: 1 on that runner alone. test and build-archives became one job per platform (test-linux, test-macos, archives-linux, archives-macos), each keeping its platform's samples from the matrix job. The Linux checks became one job, `checks`, before it had run: its samples are derived, not measured -- for each sample the four old jobs' slowest variants added, run_id the lint sample's -- and are to be replaced by measured ones.",
   "workflows": {
     "ci.yml": {
-      "archives-linux": {
-        "samples": {
-          "c-archive builds (ubuntu-latest)": [
-            {
-              "run_id": 43876553785,
-              "seconds": 45
-            },
-            {
-              "run_id": 43876635012,
-              "seconds": 39
-            },
-            {
-              "run_id": 43876356114,
-              "seconds": 58
-            },
-            {
-              "run_id": 43876356505,
-              "seconds": 39
-            },
-            {
-              "run_id": 43876356047,
-              "seconds": 44
-            },
-            {
-              "run_id": 43876616534,
-              "seconds": 38
-            },
-            {
-              "run_id": 43876635080,
-              "seconds": 34
-            },
-            {
-              "run_id": 43876563881,
-              "seconds": 30
-            },
-            {
-              "run_id": 43876671533,
-              "seconds": 38
-            },
-            {
-              "run_id": 43876357988,
-              "seconds": 40
-            }
-          ],
-          "c-archive builds (antimatter-vps-linux-x64)": [
-            {
-              "run_id": 44308179842,
-              "seconds": 222
-            }
-          ]
-        }
-      },
-      "archives-linux-gate": {
-        "gate": true
-      },
       "archives-macos": {
         "samples": {
           "c-archive builds (macos-latest)": [
@@ -273,115 +218,18 @@
       "integration-gate": {
         "gate": true
       },
-      "lint": {
+      "checks-gate": {
+        "gate": true
+      },
+      "checks": {
         "samples": {
-          "lint": [
-            {
-              "run_id": 43876553785,
-              "seconds": 25
-            },
-            {
-              "run_id": 43876635012,
-              "seconds": 21
-            },
-            {
-              "run_id": 43876356114,
-              "seconds": 22
-            },
-            {
-              "run_id": 43876356505,
-              "seconds": 27
-            },
-            {
-              "run_id": 43876356047,
-              "seconds": 27
-            },
-            {
-              "run_id": 43876616534,
-              "seconds": 23
-            },
-            {
-              "run_id": 43876635080,
-              "seconds": 29
-            },
-            {
-              "run_id": 43876563881,
-              "seconds": 39
-            },
-            {
-              "run_id": 43876671533,
-              "seconds": 28
-            },
-            {
-              "run_id": 43876357988,
-              "seconds": 23
-            }
-          ],
-          "lint (antimatter-vps-linux-x64)": [
+          "checks (derived: the slowest variant of lint, govulncheck, test and c-archive, added)": [
             {
               "run_id": 44308179842,
-              "seconds": 303
+              "seconds": 1047
             }
           ]
         }
-      },
-      "lint-gate": {
-        "gate": true
-      },
-      "test-linux": {
-        "samples": {
-          "test (ubuntu-latest)": [
-            {
-              "run_id": 43876553785,
-              "seconds": 53
-            },
-            {
-              "run_id": 43876635012,
-              "seconds": 68
-            },
-            {
-              "run_id": 43876356114,
-              "seconds": 69
-            },
-            {
-              "run_id": 43876356505,
-              "seconds": 60
-            },
-            {
-              "run_id": 43876356047,
-              "seconds": 66
-            },
-            {
-              "run_id": 43876616534,
-              "seconds": 69
-            },
-            {
-              "run_id": 43876635080,
-              "seconds": 70
-            },
-            {
-              "run_id": 43876563881,
-              "seconds": 58
-            },
-            {
-              "run_id": 43876671533,
-              "seconds": 77
-            },
-            {
-              "run_id": 43876357988,
-              "seconds": 73
-            }
-          ],
-          "test (antimatter-vps-linux-x64)": [
-            {
-              "run_id": 44308179842,
-              "seconds": 303
-            }
-          ]
-        }
-      },
-      "test-linux-gate": {
-        "gate": true
       },
       "test-macos": {
         "samples": {
@@ -430,61 +278,6 @@
         }
       },
       "test-macos-gate": {
-        "gate": true
-      },
-      "vulncheck": {
-        "samples": {
-          "govulncheck": [
-            {
-              "run_id": 43876553785,
-              "seconds": 18
-            },
-            {
-              "run_id": 43876635012,
-              "seconds": 19
-            },
-            {
-              "run_id": 43876356114,
-              "seconds": 18
-            },
-            {
-              "run_id": 43876356505,
-              "seconds": 21
-            },
-            {
-              "run_id": 43876356047,
-              "seconds": 23
-            },
-            {
-              "run_id": 43876616534,
-              "seconds": 31
-            },
-            {
-              "run_id": 43876635080,
-              "seconds": 16
-            },
-            {
-              "run_id": 43876563881,
-              "seconds": 21
-            },
-            {
-              "run_id": 43876671533,
-              "seconds": 18
-            },
-            {
-              "run_id": 43876357988,
-              "seconds": 12
-            }
-          ],
-          "govulncheck (antimatter-vps-linux-x64)": [
-            {
-              "run_id": 44308179842,
-              "seconds": 219
-            }
-          ]
-        }
-      },
-      "vulncheck-gate": {
         "gate": true
       }
     },

@@ -32,8 +32,8 @@ fail() { fails=$((fails + 1)); printf '  FAIL  %s\n' "$1"; [ $# -gt 1 ] && print
 #
 # Each platform is its own job with its own gate (a gate answers one runner
 # class, so a matrix over os cannot share one). The macOS jobs and their gates
-# carry a job-level `if:` that is false for a merge group; the Ubuntu jobs
-# carry none beyond the changes job's answer.
+# carry a job-level `if:` that is false for a merge group; the Ubuntu job carries
+# none.
 
 # job_if <job>: the job-level `if:` of that job, or nothing.
 job_if() {
@@ -47,14 +47,16 @@ job_if() {
 has_job() { grep -Eq "^  $1:[[:space:]]*\$" "$WF"; }
 
 path_gate="needs.changes.outputs.code == 'true'"
-for job in test-linux test-linux-gate archives-linux archives-linux-gate; do
+# The Linux checks are one job, `checks`, which runs for every event: its steps that
+# check code carry the changes job's answer (scripts/tests/short-checks-job.sh).
+for job in checks checks-gate; do
     if ! has_job "$job"; then
         fail "$WF has no job $job"
         continue
     fi
     got="$(job_if "$job")"
-    if [ "$got" != "$path_gate" ]; then
-        fail "$job must run on every event its changes job asks for" "if: $got"
+    if [ -n "$got" ]; then
+        fail "$job must run on every event; its steps carry the changes job's answer" "if: $got"
     fi
 done
 for job in test-macos test-macos-gate archives-macos archives-macos-gate; do
