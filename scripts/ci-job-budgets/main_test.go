@@ -159,10 +159,10 @@ func TestCheckWorkflows(t *testing.T) {
 func TestCheckTemporary(t *testing.T) {
 	marked := func(change func(*budget)) budget {
 		entry := budget{Samples: map[string][]sample{}}
-		for variant, samples := range temporarySamples {
+		for variant, samples := range approvedSamples {
 			entry.Samples[variant] = append([]sample(nil), samples...)
 		}
-		entry.Temporary = &temporary{Minutes: 15, Reason: "why", Remove: "when"}
+		entry.Temporary = &temporary{Minutes: 15, Reason: temporaryReason, Remove: temporaryRemove}
 		if change != nil {
 			change(&entry)
 		}
@@ -182,6 +182,11 @@ func TestCheckTemporary(t *testing.T) {
 		{name: "a longer timeout", workflow: "ci.yml", job: "integration", given: workflowJob{Timeout: 16}, entry: marked(nil), invalid: true},
 		{name: "no timeout", workflow: "ci.yml", job: "integration", entry: marked(nil), invalid: true},
 		{name: "other minutes", workflow: "ci.yml", job: "integration", given: workflowJob{Timeout: 60}, entry: marked(func(b *budget) { b.Temporary.Minutes = 60 }), invalid: true},
+		{name: "another reason", workflow: "ci.yml", job: "integration", given: job, entry: marked(func(b *budget) { b.Temporary.Reason = "x" }), invalid: true},
+		{name: "another removal", workflow: "ci.yml", job: "integration", given: job, entry: marked(func(b *budget) { b.Temporary.Remove = "some day" }), invalid: true},
+		{name: "marker removed, made-up run", workflow: "ci.yml", job: "integration", given: job, entry: measured(600), invalid: true},
+		{name: "marker removed, 15 minutes kept", workflow: "ci.yml", job: "integration", given: job, entry: marked(func(b *budget) { b.Temporary = nil }), invalid: true},
+		{name: "marker removed, made-up run, its limit", workflow: "ci.yml", job: "integration", given: workflowJob{Timeout: 7}, entry: measured(273), invalid: true},
 		{name: "no reason", workflow: "ci.yml", job: "integration", given: job, entry: marked(func(b *budget) { b.Temporary.Reason = " " }), invalid: true},
 		{name: "no removal", workflow: "ci.yml", job: "integration", given: job, entry: marked(func(b *budget) { b.Temporary.Remove = "" }), invalid: true},
 		{name: "no measurements", workflow: "ci.yml", job: "integration", given: job, entry: marked(func(b *budget) { b.Samples = nil }), invalid: true},
@@ -198,7 +203,8 @@ func TestCheckTemporary(t *testing.T) {
 		{name: "on the gate's runner", workflow: "ci.yml", job: "integration", given: workflowJob{Timeout: 15, RunsOn: gateRunner}, entry: marked(nil), invalid: true},
 		{name: "reusable", workflow: "ci.yml", job: "integration", given: workflowJob{Timeout: 15, Uses: "./x.yml"}, entry: marked(nil), invalid: true},
 		{name: "not marked", workflow: "ci.yml", job: "integration", given: job, entry: measured(273), invalid: true},
-		{name: "not marked, as measured", workflow: "ci.yml", job: "integration", given: workflowJob{Timeout: 7}, entry: measured(273)},
+		{name: "not marked, as measured", workflow: "ci.yml", job: "integration", given: workflowJob{Timeout: 7}, entry: marked(func(b *budget) { b.Temporary = nil })},
+		{name: "another job, as measured", workflow: "ci.yml", job: "lint", given: workflowJob{Timeout: 7}, entry: measured(273)},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			if err := checkEntry(t.TempDir(), test.workflow, test.job, test.given, test.entry); (err != nil) != test.invalid {
@@ -247,6 +253,27 @@ func TestReadEvidenceRefusesDuplicateKeys(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			if _, err := readEvidence([]byte(test.content)); (err != nil) != test.invalid {
 				t.Fatalf("readEvidence = %v; invalid=%v", err, test.invalid)
+			}
+		})
+	}
+}
+
+func TestReadWorkflowRefusesASecondDocument(t *testing.T) {
+	one := "jobs:\n  a:\n    timeout-minutes: 5\n"
+	for _, test := range []struct {
+		name, content string
+		invalid       bool
+	}{
+		{name: "one", content: one},
+		{name: "one, marked", content: "---\n" + one},
+		{name: "two", content: one + "---\njobs:\n  b:\n    timeout-minutes: 99\n", invalid: true},
+		{name: "an empty second", content: one + "---\n", invalid: true},
+		{name: "a broken second", content: one + "---\n{", invalid: true},
+		{name: "none", invalid: true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			if jobs, err := readJobs([]byte(test.content)); (err != nil) != test.invalid || (err == nil && len(jobs) != 1) {
+				t.Fatalf("readJobs = %v, %v; invalid=%v", jobs, err, test.invalid)
 			}
 		})
 	}
