@@ -11,7 +11,7 @@
 set -uo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
-EXPECTED_CHECKS=14
+EXPECTED_CHECKS=16
 checks=0
 fails=0
 ok()   { checks=$((checks + 1)); }
@@ -52,9 +52,10 @@ cp "$ROOT/scripts/"{docker-suite,test-env,quiet-docker-build}.sh "$sandbox/repo/
 cp "$ROOT/scripts/servers.sh" "$sandbox/repo/scripts/servers-real.sh"
 cat > "$sandbox/repo/scripts/servers.sh" <<'FAKE'
 #!/usr/bin/env bash
-[ "$1" = up ] && exit 0
+[ "$1" = up ] && { echo "up $*" >> "${FAKE_LOG:-/dev/null}"; exit 0; }
 docker rm -f everything
 FAKE
+grep '^ALL_SERVERS=' "$ROOT/scripts/servers.sh" >> "$sandbox/repo/scripts/servers.sh"   # docker-suite.sh reads the list
 chmod +x "$sandbox/repo/scripts/servers.sh"
 suite() { # CI SUITE-STATUS HANGS
     CI="$1" FAKE_RUN_STATUS="$2" FAKE_RM_HANGS="$3" SERVERS_DOWN_SECONDS=2 \
@@ -79,9 +80,15 @@ chmod +x "$sandbox/bin/chore"
 out="$(SUITE_RUNNER=host suite true 0 0)"
 is "the suite on the runner passes" 0 $?
 case "$out" in *"chore test:ci MOCK=host FTP=127.0.0.1"*) ok ;; *) fail "it reaches the servers on this machine" "$out" ;; esac
+is "S3 and the mock server are processes, the rest containers" \
+    "up up sabredav samba sftp lighttpd lighttpd-sess lighttpd-sha256 squid webdav mockapi-native ftp s3-native" "$(grep '^up ' "$FAKE_LOG" | tail -1)"
 is "it builds and runs no container of its own" 0 "$(grep -cE '^(build|run) ' "$FAKE_LOG")"
 FAKE_SUITE_STATUS=7 SUITE_RUNNER=host suite true 0 0 >/dev/null
 is "and a suite that failed fails" 7 $?
+
+# In a container, every server is one: the suite reaches them by name.
+: > "$FAKE_LOG"; suite true 0 0 >/dev/null
+is "the containerised suite asks for the default servers" "up up" "$(grep '^up ' "$FAKE_LOG" | tail -1)"
 
 if [ "$checks" -ne "$EXPECTED_CHECKS" ]; then
     printf '  FAIL  %s checks ran, not %s\n' "$checks" "$EXPECTED_CHECKS"; fails=$((fails + 1))

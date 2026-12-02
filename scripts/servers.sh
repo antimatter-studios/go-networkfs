@@ -55,7 +55,7 @@ cd "$REPO"
 # 143280758402) sabredav took 37s and 46s to start, s3 1s and 2s. mockapi is late
 # because it needs the largest image and starts in about 20s.
 ALL_SERVERS="sabredav samba sftp lighttpd lighttpd-sess lighttpd-sha256 squid webdav mockapi ftp s3"
-KNOWN_SERVERS="$ALL_SERVERS s3-native"
+KNOWN_SERVERS="$ALL_SERVERS s3-native mockapi-native"
 
 # Every address, port, credential and image: scripts/test-env.sh, which the
 # suite and the C harness read too, so a port cannot be 4445 here and 445
@@ -94,7 +94,7 @@ need_docker() {
 wants_docker() {
     local name
     for name in "$@"; do
-        [ "$name" = "s3-native" ] || return 0
+        case "$name" in *-native) ;; *) return 0 ;; esac
     done
     return 1
 }
@@ -163,7 +163,7 @@ server_images() {   # $@ = server names
         case "$name" in
             s3) printf '%s\n' "$S3_IMAGE"; continue ;;
             ftp) printf '%s\n' "$FTP_IMAGE"; continue ;;
-            s3-native) continue ;;
+            *-native) continue ;;
             samba|sftp|lighttpd|lighttpd-sess|lighttpd-sha256|squid|sabredav)
                 sed -n 's/^FROM //p' .github/docker/alpine/Dockerfile; continue ;;
             mockapi) [ "$MOCK_COMPILER" = host ] || printf '%s\n' "$MOCK_BUILD_IMAGE" ;;
@@ -526,6 +526,35 @@ compile_mockapi() {   # $1 = output directory
     chmod 0755 "$1/mockapi"
 }
 
+# The same mock server as a plain process, from this machine's own Go: no image to build,
+# and no container, each of which makes podman force the disk to save dozens of times.
+up_mockapi_native() {
+    local dir="$REPO/build/mockapi-native"
+    down_mockapi_native
+    mkdir -p "$dir"
+    GOFLAGS=-buildvcs=false CGO_ENABLED=0 "${GO:-go}" build -o "$dir/mockapi" ./test/mockapi
+    MOCKAPI_ADDR="127.0.0.1:$MOCK_PORT" "$dir/mockapi" >"$dir/log" 2>&1 &
+    echo $! > "$dir/pid"
+    for _ in $(seq 1 100); do
+        if (exec 3<>"/dev/tcp/127.0.0.1/$MOCK_PORT") 2>/dev/null; then
+            echo "  mockapi  127.0.0.1:$MOCK_PORT (dropbox, gdrive, onedrive; a process)"
+            return 0
+        fi
+        kill -0 "$(cat "$dir/pid")" 2>/dev/null || break
+        sleep 0.1
+    done
+    cat "$dir/log" >&2
+    die "mockapi did not answer on port $MOCK_PORT"
+}
+down_mockapi_native() {
+    local dir="$REPO/build/mockapi-native" pid
+    [ -f "$dir/pid" ] || return 0
+    pid="$(cat "$dir/pid")"
+    # Only the process started from that folder: a pid can belong to another by now.
+    case "$(ps -o command= -p "$pid" 2>/dev/null)" in "$dir/mockapi"*) kill "$pid" 2>/dev/null || true ;; esac
+    mv "$dir/pid" "$dir/pid.old"
+}
+
 # The stand-in for Dropbox, Google Drive and OneDrive. Built from source in
 # this repository rather than pulled, so it cannot drift from the drivers.
 up_mockapi() {
@@ -596,7 +625,7 @@ up_servers() {   # $@ = server names
     for name in "$@"; do
         # Fetched here, one image after another, while servers already started
         # carry on: a server waits for its own images and not for everyone's.
-        if [ "$name" != s3-native ] && ! fetch_images_of "$name"; then
+        if [ "${name%-native}" = "$name" ] && ! fetch_images_of "$name"; then
             unstarted="$unstarted $name"
             continue
         fi
@@ -640,14 +669,14 @@ case "$cmd" in
         # The default is everything, the native S3 server included: a developer
         # who ran `chore servers:up -- s3-native` expects `chore servers:down`
         # to mean what it says.
-        names="${*:-$ALL_SERVERS s3-native}"
+        names="${*:-$ALL_SERVERS s3-native mockapi-native}"
         # shellcheck disable=SC2086
         check_names $names
 
         # Native first, and before the docker check: stopping a plain process
         # must work on a machine that has no daemon at all.
         for name in $names; do
-            case "$name" in s3-native) down_s3_native ;; esac
+            case "$name" in s3-native) down_s3_native ;; mockapi-native) down_mockapi_native ;; esac
         done
 
         # NOT need_docker: `down` is what a trap runs when something went
@@ -658,7 +687,7 @@ case "$cmd" in
         # another was 17 to 56 s of the integration job's passing runs.
         containers=()
         for name in $names; do
-            case "$name" in s3-native) ;; *) containers+=("$(container_of "$name")") ;; esac
+            case "$name" in *-native) ;; *) containers+=("$(container_of "$name")") ;; esac
         done
         [ "${#containers[@]}" -eq 0 ] || docker rm -f "${containers[@]}" >/dev/null 2>&1 || true
         # The network belongs to the whole set, so it only goes when they all do.

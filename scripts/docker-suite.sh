@@ -83,7 +83,12 @@ case "$SUITE_RUNNER" in
     *) echo "docker-suite.sh: SUITE_RUNNER is container or host, not '$SUITE_RUNNER'" >&2; exit 2 ;;
 esac
 
-scripts/servers.sh up
+# The two servers no other container talks to are plain processes here.
+servers=()
+if [ "$SUITE_RUNNER" = host ]; then
+    read -r -a servers <<< "$(sed -n 's/^ALL_SERVERS="\(.*\)"/\1/p' scripts/servers.sh | sed 's/\bs3\b/s3-native/; s/\bmockapi\b/mockapi-native/')"
+fi
+scripts/servers.sh up "${servers[@]+"${servers[@]}"}"
 phase_done "servers up"
 
 if [ "$SUITE_RUNNER" = host ]; then
