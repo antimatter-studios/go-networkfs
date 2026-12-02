@@ -110,9 +110,10 @@ static void stream_check_unmounted(const stream_abi *abi, stream_check_fn check)
     check(abi->read(12345, &byte, 1, &n, NULL) == 1 && n == 0, "read of an unknown handle fails");
 }
 
-// Five checks on a mounted driver: a payload of several chunks goes up and
+// Eight checks on a mounted driver: a payload of several chunks goes up and
 // comes back, an upload is abandoned with the status the driver's kind
-// promises (0 untouched, 2 partly written), and a download is left open for
+// promises (0 untouched, 2 partly written), an upload that refused a buffer is
+// not published, and a download is left open for
 // stream_check_ended after the caller unmounts. Returns that handle.
 static int64_t stream_check_mounted(const stream_abi *abi, int mount, const char *path,
                                     int abort_status, stream_check_fn check) {
@@ -128,6 +129,26 @@ static int64_t stream_check_mounted(const stream_abi *abi, int mount, const char
     int wrote = opened == 0 ? abi->write(handle, buf, sizeof buf, NULL) : 1;
     check(opened == 0 && wrote == 0, "an upload opens and accepts bytes");
     check(abi->abort_transfer(handle, NULL) == abort_status, "abort reports what it left behind");
+
+    // A write refused for its buffer fails the upload like any other write: it
+    // can never be published without the bytes it refused.
+    snprintf(abandoned, sizeof abandoned, "%s.refused", path);
+    handle = 0;
+    opened = abi->open_write(mount, abandoned, &handle, NULL);
+    check(opened == 0 && abi->write(handle, buf, 1, NULL) == 0 &&
+              abi->write(handle, NULL, 4, NULL) == 1,
+          "a write of a missing buffer fails");
+    check(abi->commit(handle, NULL) == 1, "an upload that refused a buffer cannot be committed");
+    // A driver that sends bytes as they are written may leave some behind.
+    int64_t found = 0;
+    size_t got = 0;
+    // Some drivers report a missing file at the first read, not at the open.
+    int published = 0;
+    if (abi->open_read(mount, abandoned, &found, NULL) == 0) {
+        published = abi->read(found, buf, sizeof buf, &got, NULL) != 1;
+        abi->close_transfer(found, NULL);
+    }
+    check(abort_status == 2 || !published, "an upload that refused a buffer is not published");
 
     handle = 0;
     check(abi->open_read(mount, (char *)path, &handle, NULL) == 0 && handle != 0, "a download stays open");

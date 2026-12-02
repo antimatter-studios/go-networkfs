@@ -38,7 +38,7 @@ static int checks = 0;
 // unreviewed change to what this file claims to prove, and it is exactly as
 // interesting as one removed. Raise it in the same commit that adds the check.
 #define EXPECTED_CHECKS_OFFLINE 61
-#define EXPECTED_CHECKS_MOUNTED 112
+#define EXPECTED_CHECKS_MOUNTED 115
 
 static void check(int cond, const char *what) {
     checks++;

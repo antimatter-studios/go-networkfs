@@ -30,13 +30,13 @@ static int checks = 0;
 // TWO NUMBERS, because a skip is right on a laptop with no servers up and
 // wrong in the job whose whole reason for existing is that the servers are
 // there. Without CABI_CONFIG the mounted round trip does not run and 19
-// checks is the honest total; with it, all 37 must.
+// checks is the honest total; with it, all 40 must.
 //
 // EQUALITY, NOT "AT LEAST". A check added without moving the number is an
 // unreviewed change to what this file claims to prove, and it is exactly as
 // interesting as one removed. Raise it in the same commit that adds the check.
 #define EXPECTED_CHECKS_OFFLINE 19
-#define EXPECTED_CHECKS_MOUNTED 37
+#define EXPECTED_CHECKS_MOUNTED 40
 
 static void check(int cond, const char *what) {
     checks++;
