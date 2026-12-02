@@ -241,8 +241,8 @@ jobs:
     name: checks (lint, govulncheck, c-archive, test)
     needs: [changes, checks-gate]
     runs-on: ${{ needs.checks-gate.outputs.runner }}
-    # From .github/job-budgets.json: the four jobs' slowest samples added.
-    timeout-minutes: 27
+    # From .github/job-budgets.json: the slowest run's four old jobs added, 847 s.
+    timeout-minutes: 22
     steps:
       - uses: actions/checkout@v4
 
