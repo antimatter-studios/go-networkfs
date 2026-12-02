@@ -21,7 +21,7 @@ set -uo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 
-EXPECTED_CHECKS=20
+EXPECTED_CHECKS=31
 checks=0
 fails=0
 
@@ -111,6 +111,11 @@ case "$1" in
     pull)
         image="${@: -1}"
         call "pull-start $image"
+        if [ "$image" = "${FAKE_PULL_FAIL:-}" ]; then
+            call "pull-end-failed $image"
+            echo "fake docker: $image would not pull" >&2
+            exit 1
+        fi
         sleep "${FAKE_PULL_DELAY:-0}"
         call "pull-end $image"
         exit 0
@@ -128,6 +133,7 @@ case "$1" in
             [ "$1" = -t ] && { tag="$2"; break; }
             shift
         done
+        call "build $tag"
         : > "$FAKE_DIR/started/${tag//[\/:]/_}"
         echo $(( $(count "$FAKE_DIR/started") - $(count "$FAKE_DIR/finished") )) \
             >> "$FAKE_DIR/in-flight"
@@ -241,10 +247,10 @@ check_equal "the servers that came up, and only those, are ready in the progress
     "lighttpd mockapi sabredav samba squid" \
     "$(awk '$2 == "server" && $4 == "ready" {sub(":", "", $3); print $3}' "$sandbox/progress" 2>/dev/null | LC_ALL=C sort | tr '\n' ' ' | sed 's/ $//')"
 
-# --- All requested images are ready before parallel builds and runs. -------
-# Appends to calls record the event order. Delay the cold pulls so the old
-# workers' simultaneous pulls are visible without relying on elapsed times.
-NAMES="s3 ftp $NAMES" run_up SERVERS_UP_JOBS=8 FAKE_PULL_DELAY=0.3
+# --- A server starts when its own images are there, not all of them. --------
+# Appends to calls record the event order. Delay the cold pulls so a server that
+# waited for every image would be seen starting after the last one.
+NAMES="sabredav samba sftp lighttpd squid mockapi s3 ftp" run_up SERVERS_UP_JOBS=8 FAKE_PULL_DELAY=0.3
 check_equal "the requested servers start with a cold image store" 0 "$rc"
 calls="$sandbox/state/calls"
 check_equal "server image pulls never overlap" "" "$(awk '
@@ -259,11 +265,54 @@ required_images=(alpine:3.20.10 alpine:3.21 composer:2.8.12 fixture/ftp:1
 check_equal "each required image is pulled exactly once" \
     "$(printf '%s\n' "${required_images[@]}" | LC_ALL=C sort)" \
     "$(awk '/^pull-end / {print $2}' "$calls" | LC_ALL=C sort)"
-check_equal "every required pull finishes before any build or run starts" \
-    "${#required_images[@]}" "$(awk '
-        /^(build-start|run-start)$/ {print finished + 0; exit}
-        /^pull-end / {finished++}
-    ' "$calls")"
+check_equal "the first server named builds before the last image is pulled" 1 "$(awk '
+    /^build go-networkfs-sabredav:/ {built = NR}
+    /^pull-end /  {last = NR}
+    END {print (built && built < last) ? 1 : 0}
+' "$calls")"
+# What each of these needs, as its Dockerfile's FROM or servers.sh says.
+early="$(awk '
+    /^pull-end / {have[$2] = 1; next}
+    function need(what, image) {if (!(image in have)) print what " before " image}
+    /^build go-networkfs-sabredav:/ {need("sabredav", "composer:2.8.12"); need("sabredav", "php:8.3.29-cli-alpine")}
+    /^build go-networkfs-samba:/    {need("samba", "alpine:3.21")}
+    /^build go-networkfs-sftp:/     {need("sftp", "alpine:3.21")}
+    /^build go-networkfs-lighttpd:/ {need("lighttpd", "alpine:3.20.10")}
+    /^build go-networkfs-squid:/    {need("squid", "alpine:3.20.10")}
+    /^build go-networkfs-mockapi:/  {need("mockapi", "fixture/mock-compiler:1")}
+    /^run .*fixture\/s3:1/          {need("s3", "fixture/s3:1")}
+    /^run .*fixture\/ftp:1/         {need("ftp", "fixture/ftp:1")}
+' "$calls")"
+check_equal "no server starts before its own images" "" "$early"
+check_equal "every one of them was seen starting" 8 "$(awk '
+    /^build go-networkfs-/ {n++}
+    /^run .*fixture\/(s3|ftp):1/ {n++}
+    END {print n + 0}
+' "$calls")"
+check_equal "images are fetched in the order the servers are named" "composer:2.8.12" \
+    "$(awk '/^pull-start / {print $2; exit}' "$calls")"
+
+# --- An image that cannot be fetched is named, with the servers it stops. ----
+NAMES="sabredav samba sftp squid" run_up SERVERS_UP_JOBS=8 FAKE_PULL_FAIL=alpine:3.21
+check_equal "an image that cannot be fetched fails the command" 1 "$rc"
+check_contains "the image is named" "alpine:3.21" "$err"
+check_contains "both servers it stops are named" "failed to start: samba sftp" "$err"
+check_equal "it is asked for once, not once a server" 1 "$(grep -c '^pull-start alpine:3.21$' "$sandbox/state/calls")"
+check_contains "a server that does not need it still comes up" "squid    127.0.0.1" "$out"
+
+# --- The default set: all of them, checked ready, the slow starters first. ---
+all_servers="$(sed -n 's/^ALL_SERVERS="\(.*\)"/\1/p' "$ROOT/scripts/servers.sh")"
+check_equal "the default set is the eleven servers" \
+    "ftp lighttpd lighttpd-sess lighttpd-sha256 mockapi s3 sabredav samba sftp squid webdav" \
+    "$(printf '%s\n' $all_servers | LC_ALL=C sort | tr '\n' ' ' | sed 's/ $//')"
+unready=""
+for name in $all_servers; do
+    body="$(awk "/^up_${name//-/_}\\(\\) \\{/,/^\\}/" "$ROOT/scripts/servers.sh")"
+    case "$body" in *wait_for_port*) ;; *) unready="$unready $name" ;; esac
+done
+check_equal "every one of them waits until its server answers" "" "$unready"
+check_equal "the slowest to start is fetched first and the quickest last" "sabredav s3" \
+    "$(printf '%s\n' $all_servers | sed -n '1p;$p' | tr '\n' ' ' | sed 's/ $//')"
 
 # --- A limit that could never start anything is refused. --------------------
 run_up SERVERS_UP_JOBS=0
