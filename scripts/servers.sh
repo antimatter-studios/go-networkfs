@@ -116,12 +116,27 @@ build_image() {   # $1 = tag, rest = docker build arguments
 alpine_image() {
     local dir="${up_output:?}/alpine" status
     if mkdir "$dir" 2>/dev/null; then
+        # This shell's number ($$ is the whole script's), for the ones that wait.
+        sh -c 'echo $PPID' > "$dir/builder.new" && mv "$dir/builder.new" "$dir/builder"
         status=0
         build_image "$ALPINE_IMAGE" -f .github/docker/alpine/Dockerfile . || status=$?
         echo "$status" > "$dir/new" && mv "$dir/new" "$dir/status"
         return "$status"
     fi
-    while [ ! -f "$dir/status" ]; do sleep 0.2; done
+    local limit=$((SECONDS + ${ALPINE_IMAGE_SECONDS:-400})) builder
+    while [ ! -f "$dir/status" ]; do
+        builder="$(cat "$dir/builder" 2>/dev/null || true)"
+        # It may have ended well between the two looks, so look once more.
+        if [ -n "$builder" ] && ! kill -0 "$builder" 2>/dev/null && [ ! -f "$dir/status" ]; then
+            echo "servers.sh: the build of the small servers' image ended without a result" >&2
+            return 1
+        fi
+        if [ "$SECONDS" -ge "$limit" ]; then
+            echo "servers.sh: the image of the small servers was not built in time" >&2
+            return 1
+        fi
+        sleep 0.2
+    done
     status="$(cat "$dir/status")"
     [ "$status" = 0 ] || echo "servers.sh: the image of the small servers was not built" >&2
     return "$status"
@@ -531,12 +546,16 @@ compile_mockapi() {   # $1 = output directory
 up_mockapi_native() {
     local dir="$REPO/build/mockapi-native"
     down_mockapi_native
+    (exec 3<>"/dev/tcp/127.0.0.1/$MOCK_PORT") 2>/dev/null && die "mockapi: port $MOCK_PORT is taken by another process"
     mkdir -p "$dir"
     GOFLAGS=-buildvcs=false CGO_ENABLED=0 "${GO:-go}" build -o "$dir/mockapi" ./test/mockapi
     MOCKAPI_ADDR="127.0.0.1:$MOCK_PORT" "$dir/mockapi" >"$dir/log" 2>&1 &
     echo $! > "$dir/pid"
     for _ in $(seq 1 100); do
         if (exec 3<>"/dev/tcp/127.0.0.1/$MOCK_PORT") 2>/dev/null; then
+            # Another process can answer there: then ours ends, a moment later.
+            sleep 1
+            kill -0 "$(cat "$dir/pid")" 2>/dev/null || break
             echo "  mockapi  127.0.0.1:$MOCK_PORT (dropbox, gdrive, onedrive; a process)"
             return 0
         fi
@@ -551,7 +570,12 @@ down_mockapi_native() {
     [ -f "$dir/pid" ] || return 0
     pid="$(cat "$dir/pid")"
     # Only the process started from that folder: a pid can belong to another by now.
-    case "$(ps -o command= -p "$pid" 2>/dev/null)" in "$dir/mockapi"*) kill "$pid" 2>/dev/null || true ;; esac
+    case "$(ps -ww -o command= -p "$pid" 2>/dev/null)" in
+        "$dir/mockapi"*)
+            kill "$pid" 2>/dev/null || true
+            # Until it has let go of its port.
+            for _ in $(seq 1 50); do kill -0 "$pid" 2>/dev/null || break; sleep 0.1; done ;;
+    esac
     mv "$dir/pid" "$dir/pid.old"
 }
 
