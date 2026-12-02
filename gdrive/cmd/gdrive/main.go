@@ -26,12 +26,15 @@ import "C"
 
 import (
 	"encoding/json"
+	"io"
+	"math"
 	"unsafe"
 
 	"github.com/antimatter-studios/go-networkfs/gdrive"
+	"github.com/antimatter-studios/go-networkfs/pkg/api"
 )
 
-var driver = &gdrive.GDriveDriver{}
+var driver api.Driver = &gdrive.GDriveDriver{}
 
 // --- local cgo marshaling helpers (see NOTE above) -------------------------
 
@@ -78,6 +81,24 @@ func setOutBytes(outData **C.char, outLen *C.size_t, data []byte) {
 	}
 	*outData = (*C.char)(C.CBytes(data))
 	*outLen = C.size_t(len(data))
+}
+
+// maxWriteLen is the longest buffer a write accepts: C.GoBytes takes its
+// length as a C int, and a write is buffered in memory whole.
+const maxWriteLen = math.MaxInt32
+
+// bytesFromC copies a caller's buffer into Go memory, after checking that its
+// length can be represented and that a nonzero length comes with a pointer.
+// It reads nothing when either check fails. A zero length is a valid, empty
+// buffer whatever the pointer holds.
+func bytesFromC(data C.ByteSlice) ([]byte, bool) {
+	if data.len == 0 {
+		return []byte{}, true
+	}
+	if data.data == nil || uint64(data.len) > maxWriteLen {
+		return nil, false
+	}
+	return C.GoBytes(unsafe.Pointer(data.data), C.int(data.len)), true
 }
 
 // --- exports ---------------------------------------------------------------
@@ -137,47 +158,48 @@ func gdrive_listdir(mountID C.int, path *C.char, outJSON **C.char) C.int {
 	return 0
 }
 
-// Returns file data in out buffer (caller must free with gdrive_free)
+// Returns file data in out buffer (caller must free out.data with gdrive_free).
+// On failure, and for an empty file, out.data is NULL and out.len is 0: there
+// is nothing to free. The whole file is read before 0 is returned; a download
+// that ends early returns 1, never a successful prefix.
 //
 //export gdrive_openfile
 func gdrive_openfile(mountID C.int, path *C.char, out *C.ByteSlice) C.int {
+	if out == nil {
+		return 1
+	}
+	out.data = nil
+	out.len = 0
 	reader, err := driver.OpenFile(int(mountID), stringFromC(path))
 	if err != nil {
 		return 1
 	}
-	defer reader.Close()
-
-	data := make([]byte, 0, 64*1024)
-	buf := make([]byte, 32*1024)
-	for {
-		n, err := reader.Read(buf)
-		if n > 0 {
-			data = append(data, buf[:n]...)
-		}
-		if err != nil {
-			break
-		}
+	// Only io.EOF ends a read cleanly; io.ReadAll does not report it. Any
+	// other error, io.ErrUnexpectedEOF from a body cut short of its
+	// Content-Length included, fails the call.
+	data, readErr := io.ReadAll(reader)
+	closeErr := reader.Close()
+	if readErr != nil || closeErr != nil {
+		return 1
 	}
 
 	setOutBytes(&out.data, &out.len, data)
 	return 0
 }
 
-// data: file contents to write
-// Returns: 0 on success
+// data: file contents to write. data.len is at most 2^31 - 1, and a nonzero
+// data.len needs a non-NULL data.data; a buffer that breaks either rule is
+// refused before it is read, and nothing is sent. A zero data.len writes an
+// empty file whatever data.data holds.
+// Returns: 0 once the driver has accepted the whole file, closing it included.
 //
 //export gdrive_writefile
 func gdrive_writefile(mountID C.int, path *C.char, data C.ByteSlice) C.int {
-	writer, err := driver.CreateFile(int(mountID), stringFromC(path))
-	if err != nil {
+	goData, ok := bytesFromC(data)
+	if !ok {
 		return 1
 	}
-	goData := C.GoBytes(unsafe.Pointer(data.data), C.int(data.len))
-	if _, err := writer.Write(goData); err != nil {
-		writer.Close()
-		return 1
-	}
-	if err := writer.Close(); err != nil {
+	if err := api.WriteFile(driver, int(mountID), stringFromC(path), goData); err != nil {
 		return 1
 	}
 	return 0
