@@ -34,7 +34,7 @@ set -uo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 
-EXPECTED_CHECKS=11
+EXPECTED_CHECKS=35
 checks=0
 fails=0
 
@@ -74,6 +74,7 @@ sandbox="$(mktemp -d)"
 listener_pid=""
 cleanup() {
     [ -n "$listener_pid" ] && kill "$listener_pid" 2>/dev/null
+    [ -n "${answering_pid:-}" ] && kill "$answering_pid" 2>/dev/null
     rm -rf "$sandbox"
 }
 trap cleanup EXIT
@@ -149,7 +150,7 @@ run_up() { # $1 = what .State.Running answers
         PATH="$sandbox/bin:$PATH" \
         FAKE_DOCKER_STATE="$sandbox/state" \
         RUN_TAG=fixture \
-        SFTP_PORT="$port" \
+        SFTP_PORT="${2:-$port}" \
             scripts/servers.sh up sftp
     ) 2>&1
 }
@@ -172,13 +173,59 @@ check_lacks "it does not report a dead server ready" \
 if [ "$elapsed" -lt 15 ]; then ok
 else fail "it fails on the first pass rather than waiting out the timeout" "took ${elapsed}s"; fi
 
+# --- An open port is not an answer: every server must speak. ---------------
+#
+# Samba was reported ready 3s and 4s before smbd was running, because Docker
+# opens the published port first, and the tests' first connections were reset.
+python3 "$ROOT/scripts/tests/answering_ports.py" "$sandbox/ports" 600 \
+    smb ssh ftp http http silent &
+answering_pid=$!
+for _ in $(seq 1 50); do [ -f "$sandbox/ports" ] && break; sleep 0.1; done
+read -r p_smb p_ssh p_ftp p_http p_http2 p_silent < "$sandbox/ports" || true
+
+up_one() { # SERVER, then VAR=PORT...
+    local name="$1"; shift
+    echo true > "$sandbox/state"
+    (
+        cd "$ROOT" || exit 98
+        env PATH="$sandbox/bin:$PATH" FAKE_DOCKER_STATE="$sandbox/state" RUN_TAG=fixture \
+            SERVERS_READY_SECONDS=2 "$@" scripts/servers.sh up "$name"
+    ) 2>&1
+}
+# The server, the port variable that is probed first, the port that answers.
+while read -r name var good extra; do
+    out="$(up_one "$name" "$var=$p_silent" ${extra:+"$extra"})"; rc=$?
+    case "$rc:$out" in
+        1:*"did not answer"*"failed to start: $name"*) ok ;;
+        *) fail "$name is not ready while its port only accepts" "exit $rc: $(printf '%s' "$out" | tr '\n' '|')" ;;
+    esac
+    out="$(up_one "$name" "$var=$good" ${extra:+"$extra"})"; rc=$?
+    check_status "$name is ready once it answers" 0 "$rc" "$out"
+done <<EOF
+samba SMB_PORT $p_smb
+sftp SFTP_PORT $p_ssh
+ftp FTP_PORT $p_ftp
+webdav DAV_PORT $p_http DAV_DIGEST_PORT=$p_http2
+sabredav DAV_SABRE_PORT $p_http
+lighttpd DAV_LIGHTTPD_PORT $p_http
+lighttpd-sess DAV_LIGHTTPD_SESS_PORT $p_http
+lighttpd-sha256 DAV_LIGHTTPD_SHA256_PORT $p_http DAV_LIGHTTPD_SHA256_MD5_PORT=$p_http2
+squid PROXY_PORT $p_http
+mockapi MOCK_PORT $p_http
+s3 S3_PORT $p_http
+EOF
+# A server that answers in another protocol is not the one that was asked for.
+out="$(up_one samba "SMB_PORT=$p_http")"; rc=$?
+check_status "another protocol's answer is not Samba's" 1 "$rc" "$out"
+check_contains "and the server is named" "go-networkfs-samba-fixture did not answer" "$out"
+
 # --- The control: the same fixture, alive. ---------------------------------
 #
 # Without it this file would pass against a wait_for_port that failed
 # unconditionally, which is a check that cannot tell the two apart.
-out="$(run_up true)"; rc=$?
+out="$(run_up true "$p_ssh")"; rc=$?
 check_status "servers.sh up succeeds when the container is running" 0 "$rc" "$out"
-check_contains "it reports where the server is listening" "127.0.0.1:$port" "$out"
+check_contains "it reports where the server is listening" "127.0.0.1:$p_ssh" "$out"
 check_lacks "it says nothing about the container having exited" "exited before" "$out"
 
 # --- The check is in the script, not only in this guard. -------------------

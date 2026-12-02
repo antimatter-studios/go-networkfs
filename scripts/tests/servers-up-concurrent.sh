@@ -65,18 +65,9 @@ cleanup() {
 trap cleanup EXIT
 
 # --- Published ports, held open for the whole file. -------------------------
-python3 -c "import os, socket, sys, time
-held = []
-for _ in range(8):
-    s = socket.socket()
-    s.bind(('127.0.0.1', 0))
-    s.listen(64)
-    held.append(s)
-tmp = sys.argv[1] + '.tmp'
-with open(tmp, 'w') as f:
-    f.write(' '.join(str(s.getsockname()[1]) for s in held))
-os.rename(tmp, sys.argv[1])
-time.sleep(120)" "$sandbox/ports" &
+# In the order the ports are read below, each answering as its server does.
+python3 "$ROOT/scripts/tests/answering_ports.py" "$sandbox/ports" 600 \
+    ssh http smb http http http http ftp &
 listener_pid=$!
 
 for _ in $(seq 1 50); do
@@ -308,7 +299,7 @@ check_equal "the default set is the eleven servers" \
 unready=""
 for name in $all_servers; do
     body="$(awk "/^up_${name//-/_}\\(\\) \\{/,/^\\}/" "$ROOT/scripts/servers.sh")"
-    case "$body" in *wait_for_port*) ;; *) unready="$unready $name" ;; esac
+    case "$body" in *wait_for_answer*) ;; *) unready="$unready $name" ;; esac
 done
 check_equal "every one of them waits until its server answers" "" "$unready"
 check_equal "the slowest to start is fetched first and the quickest last" "sabredav s3" \
