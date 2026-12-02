@@ -5,4 +5,4 @@ set -eu
 printf '%s:%s\n' "$WEBDAVD_USER" "$WEBDAVD_PASS" > /var/lib/lighttpd-dav/users
 chown lighttpd:lighttpd /var/lib/lighttpd-dav/users
 chmod 0600 /var/lib/lighttpd-dav/users
-exec lighttpd -D -f /etc/lighttpd/dav.conf
+exec lighttpd -D -f /servers/lighttpd/lighttpd.conf

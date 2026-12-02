@@ -111,6 +111,22 @@ build_image() {   # $1 = tag, rest = docker build arguments
     fi
 }
 
+# The one image of the seven small servers, built once however many of them start at once:
+# the first to take the directory builds, the rest wait for its verdict.
+alpine_image() {
+    local dir="${up_output:?}/alpine" status
+    if mkdir "$dir" 2>/dev/null; then
+        status=0
+        build_image "$ALPINE_IMAGE" -f .github/docker/alpine/Dockerfile . || status=$?
+        echo "$status" > "$dir/new" && mv "$dir/new" "$dir/status"
+        return "$status"
+    fi
+    while [ ! -f "$dir/status" ]; do sleep 0.2; done
+    status="$(cat "$dir/status")"
+    [ "$status" = 0 ] || echo "servers.sh: the image of the small servers was not built" >&2
+    return "$status"
+}
+
 # Pull quietly, so `docker run` has nothing to say about layers.
 #
 # `docker run` pulls a missing image and prints a progress line per layer as it
@@ -148,6 +164,8 @@ server_images() {   # $@ = server names
             s3) printf '%s\n' "$S3_IMAGE"; continue ;;
             ftp) printf '%s\n' "$FTP_IMAGE"; continue ;;
             s3-native) continue ;;
+            samba|sftp|lighttpd|lighttpd-sess|lighttpd-sha256|squid|sabredav)
+                sed -n 's/^FROM //p' .github/docker/alpine/Dockerfile; continue ;;
             mockapi) [ "$MOCK_COMPILER" = host ] || printf '%s\n' "$MOCK_BUILD_IMAGE" ;;
         esac
         awk '
@@ -279,10 +297,10 @@ network_up() {
 }
 
 up_samba() {
-    build_image "$SMB_IMAGE" .github/docker/samba
+    alpine_image
     rm_container "$SMB_CONTAINER"
     docker run -d --network "$TEST_NETWORK" --network-alias samba \
-        --name "$SMB_CONTAINER" -p "$SMB_PORT:445" "$SMB_IMAGE" >/dev/null
+        --name "$SMB_CONTAINER" -p "$SMB_PORT:445" --entrypoint /servers/samba/entrypoint.sh -e SMB_USER="$SMB_USER" -e SMB_PASSWORD="$SMB_PASS" "$ALPINE_IMAGE" >/dev/null
     wait_for_answer "$SMB_CONTAINER" "$SMB_PORT" smb
     echo "  samba    127.0.0.1:$SMB_PORT (share tmp, user smbuser)"
 }
@@ -381,13 +399,13 @@ up_ftp() {
 # published for amd64 only, so on arm64 it exited with "exec format error"
 # before answering and took the whole servers chain with it (#16, #20).
 up_sftp() {
-    build_image "$SFTP_IMAGE" .github/docker/sftp
+    alpine_image
     rm_container "$SFTP_CONTAINER"
     docker run -d --network "$TEST_NETWORK" --network-alias sftp \
         --name "$SFTP_CONTAINER" -p "$SFTP_PORT:22" \
         -e SFTP_USER="$SFTP_USER" -e SFTP_PASSWORD="$SFTP_PASS" \
         -e SFTP_ROOT=/upload \
-        "$SFTP_IMAGE" >/dev/null
+        --entrypoint /servers/sftp/entrypoint.sh "$ALPINE_IMAGE" >/dev/null
     wait_for_answer "$SFTP_CONTAINER" "$SFTP_PORT" ssh
     echo "  sftp     127.0.0.1:$SFTP_PORT (user $SFTP_USER, root /upload)"
 }
@@ -413,12 +431,12 @@ up_webdav() {
 # driver's 409 path needed a server that answers it as RFC 4918 asks (#91);
 # the webdav integration tests run against both.
 up_sabredav() {
-    build_image "$DAV_SABRE_IMAGE" .github/docker/sabredav
+    alpine_image
     rm_container "$DAV_SABRE_CONTAINER"
     docker run -d --network "$TEST_NETWORK" --network-alias sabredav \
         --name "$DAV_SABRE_CONTAINER" -p "$DAV_SABRE_PORT:8080" \
         -e WEBDAVD_USER="$DAV_USER" -e WEBDAVD_PASS="$DAV_PASS" \
-        "$DAV_SABRE_IMAGE" >/dev/null
+        --entrypoint php83 --user www-data -w /opt/sabredav -e PHP_CLI_SERVER_WORKERS=4 "$ALPINE_IMAGE" -S 0.0.0.0:8080 -t /opt/sabredav/public /opt/sabredav/server.php >/dev/null
     wait_for_answer "$DAV_SABRE_CONTAINER" "$DAV_SABRE_PORT" http
     echo "  sabredav 127.0.0.1:$DAV_SABRE_PORT (user $DAV_USER)"
 }
@@ -429,12 +447,12 @@ up_sabredav() {
 # directory had one oracle (#102); the webdav integration tests run against
 # all three.
 up_lighttpd() {
-    build_image "$DAV_LIGHTTPD_IMAGE" -f .github/docker/lighttpd/Dockerfile .
+    alpine_image
     rm_container "$DAV_LIGHTTPD_CONTAINER"
     docker run -d --network "$TEST_NETWORK" --network-alias lighttpd \
         --name "$DAV_LIGHTTPD_CONTAINER" -p "$DAV_LIGHTTPD_PORT:80" \
         -e WEBDAVD_USER="$DAV_USER" -e WEBDAVD_PASS="$DAV_PASS" \
-        "$DAV_LIGHTTPD_IMAGE" >/dev/null
+        --entrypoint /servers/lighttpd/entrypoint.sh "$ALPINE_IMAGE" >/dev/null
     wait_for_answer "$DAV_LIGHTTPD_CONTAINER" "$DAV_LIGHTTPD_PORT" http
     echo "  lighttpd 127.0.0.1:$DAV_LIGHTTPD_PORT (user $DAV_USER)"
 }
@@ -444,12 +462,12 @@ up_lighttpd() {
 # offer MD5-sess, so the driver's MD5-sess answers needed a server of their own
 # to check them (#100).
 up_lighttpd_sess() {
-    build_image "$DAV_LIGHTTPD_SESS_IMAGE" .github/docker/lighttpd-sess
+    alpine_image
     rm_container "$DAV_LIGHTTPD_SESS_CONTAINER"
     docker run -d --network "$TEST_NETWORK" --network-alias lighttpd-sess \
         --name "$DAV_LIGHTTPD_SESS_CONTAINER" -p "$DAV_LIGHTTPD_SESS_PORT:8080" \
         -e WEBDAVD_USER="$DAV_USER" -e WEBDAVD_PASS="$DAV_PASS" \
-        "$DAV_LIGHTTPD_SESS_IMAGE" >/dev/null
+        --entrypoint /servers/lighttpd-sess/entrypoint.sh --user lighttpd "$ALPINE_IMAGE" >/dev/null
     wait_for_answer "$DAV_LIGHTTPD_SESS_CONTAINER" "$DAV_LIGHTTPD_SESS_PORT" http
     echo "  lighttpd-sess 127.0.0.1:$DAV_LIGHTTPD_SESS_PORT (user $DAV_USER, digest MD5-sess)"
 }
@@ -459,13 +477,13 @@ up_lighttpd_sess() {
 # alone and on the other before MD5. Apache offers MD5 alone, so the driver's
 # SHA-256 answers needed a server of their own to check them (#108).
 up_lighttpd_sha256() {
-    build_image "$DAV_LIGHTTPD_SHA256_IMAGE" .github/docker/lighttpd-sha256
+    alpine_image
     rm_container "$DAV_LIGHTTPD_SHA256_CONTAINER"
     docker run -d --network "$TEST_NETWORK" --network-alias lighttpd-sha256 \
         --name "$DAV_LIGHTTPD_SHA256_CONTAINER" \
         -p "$DAV_LIGHTTPD_SHA256_PORT:8080" -p "$DAV_LIGHTTPD_SHA256_MD5_PORT:8081" \
         -e WEBDAVD_USER="$DAV_USER" -e WEBDAVD_PASS="$DAV_PASS" \
-        "$DAV_LIGHTTPD_SHA256_IMAGE" >/dev/null
+        --entrypoint /servers/lighttpd-sha256/entrypoint.sh --user lighttpd "$ALPINE_IMAGE" >/dev/null
     wait_for_answer "$DAV_LIGHTTPD_SHA256_CONTAINER" "$DAV_LIGHTTPD_SHA256_PORT" http
     wait_for_answer "$DAV_LIGHTTPD_SHA256_CONTAINER" "$DAV_LIGHTTPD_SHA256_MD5_PORT" http
     echo "  lighttpd-sha256 127.0.0.1:$DAV_LIGHTTPD_SHA256_PORT (user $DAV_USER, digest SHA-256)," \
@@ -477,10 +495,10 @@ up_lighttpd_sha256() {
 # on the test network, to show a Digest answer survives a proxy that rewrites
 # the request line (#110).
 up_squid() {
-    build_image "$PROXY_IMAGE" .github/docker/squid
+    alpine_image
     rm_container "$PROXY_CONTAINER"
     docker run -d --network "$TEST_NETWORK" --network-alias squid \
-        --name "$PROXY_CONTAINER" -p "$PROXY_PORT:3128" "$PROXY_IMAGE" >/dev/null
+        --name "$PROXY_CONTAINER" -p "$PROXY_PORT:3128" --entrypoint squid --user squid "$ALPINE_IMAGE" -N -f /etc/squid/squid.conf >/dev/null
     wait_for_answer "$PROXY_CONTAINER" "$PROXY_PORT" http
     echo "  squid    127.0.0.1:$PROXY_PORT (forward proxy onto $TEST_NETWORK)"
 }

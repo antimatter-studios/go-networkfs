@@ -45,7 +45,6 @@ RUNNER_IMAGE="${RUNNER_IMAGE:-go-networkfs-test:latest}"
 # The SMB driver cannot be tested without a real server: there is no in-process
 # Go SMB server to stand in for one.
 SMB_PORT="${SMB_PORT:-4445}"
-SMB_IMAGE="${SMB_IMAGE:-go-networkfs-samba:test}"
 SMB_CONTAINER="${SMB_CONTAINER:-go-networkfs-samba}"
 SMB_SHARE="${SMB_SHARE:-tmp}"
 SMB_USER="${SMB_USER:-smbuser}"
@@ -109,7 +108,6 @@ FTP_PASS="${FTP_PASS:-Ftppasswd12345}"
 # #20. Built here it is multi-arch by construction and pinned by this
 # repository's own commit.
 SFTP_PORT="${SFTP_PORT:-2222}"
-SFTP_IMAGE="${SFTP_IMAGE:-go-networkfs-sftp:test}"
 SFTP_CONTAINER="${SFTP_CONTAINER:-go-networkfs-sftp}"
 SFTP_USER="${SFTP_USER:-testuser}"
 SFTP_PASS="${SFTP_PASS:-testpass}"
@@ -137,7 +135,6 @@ DAV_PASS="${DAV_PASS:-testpass}"
 # The webdav integration tests run against both. It listens on 8080 inside the
 # container because it runs unprivileged.
 DAV_SABRE_PORT="${DAV_SABRE_PORT:-8082}"
-DAV_SABRE_IMAGE="${DAV_SABRE_IMAGE:-go-networkfs-sabredav:test}"
 DAV_SABRE_CONTAINER="${DAV_SABRE_CONTAINER:-go-networkfs-sabredav}"
 
 # A THIRD WebDAV server, lighttpd's mod_webdav, BUILT FROM .github/docker/lighttpd,
@@ -145,7 +142,6 @@ DAV_SABRE_CONTAINER="${DAV_SABRE_CONTAINER:-go-networkfs-sabredav}"
 # conditional operations on a directory had Apache as their one oracle (#102);
 # lighttpd reports one. The webdav integration tests run against all three.
 DAV_LIGHTTPD_PORT="${DAV_LIGHTTPD_PORT:-8084}"
-DAV_LIGHTTPD_IMAGE="${DAV_LIGHTTPD_IMAGE:-go-networkfs-lighttpd:test}"
 DAV_LIGHTTPD_CONTAINER="${DAV_LIGHTTPD_CONTAINER:-go-networkfs-lighttpd}"
 
 # lighttpd AGAIN, BUILT FROM .github/docker/lighttpd-sess, with the same
@@ -155,7 +151,6 @@ DAV_LIGHTTPD_CONTAINER="${DAV_LIGHTTPD_CONTAINER:-go-networkfs-lighttpd}"
 # alone use it. It listens on 8080 inside the container because it runs
 # unprivileged.
 DAV_LIGHTTPD_SESS_PORT="${DAV_LIGHTTPD_SESS_PORT:-8085}"
-DAV_LIGHTTPD_SESS_IMAGE="${DAV_LIGHTTPD_SESS_IMAGE:-go-networkfs-lighttpd-sess:test}"
 DAV_LIGHTTPD_SESS_CONTAINER="${DAV_LIGHTTPD_SESS_CONTAINER:-go-networkfs-lighttpd-sess}"
 
 # lighttpd ONCE MORE, BUILT FROM .github/docker/lighttpd-sha256, with the same
@@ -165,7 +160,6 @@ DAV_LIGHTTPD_SESS_CONTAINER="${DAV_LIGHTTPD_SESS_CONTAINER:-go-networkfs-lighttp
 # inside the container because it runs unprivileged.
 DAV_LIGHTTPD_SHA256_PORT="${DAV_LIGHTTPD_SHA256_PORT:-8086}"
 DAV_LIGHTTPD_SHA256_MD5_PORT="${DAV_LIGHTTPD_SHA256_MD5_PORT:-8087}"
-DAV_LIGHTTPD_SHA256_IMAGE="${DAV_LIGHTTPD_SHA256_IMAGE:-go-networkfs-lighttpd-sha256:test}"
 DAV_LIGHTTPD_SHA256_CONTAINER="${DAV_LIGHTTPD_SHA256_CONTAINER:-go-networkfs-lighttpd-sha256}"
 
 # A FORWARD PROXY, Squid, BUILT FROM .github/docker/squid. Go sends a plain
@@ -178,12 +172,13 @@ DAV_LIGHTTPD_SHA256_CONTAINER="${DAV_LIGHTTPD_SHA256_CONTAINER:-go-networkfs-lig
 # host, only the proxy can reach them there, so nothing goes around it. It
 # listens on 3128 inside the container because it runs unprivileged.
 PROXY_PORT="${PROXY_PORT:-8088}"
-PROXY_IMAGE="${PROXY_IMAGE:-go-networkfs-squid:test}"
 PROXY_CONTAINER="${PROXY_CONTAINER:-go-networkfs-squid}"
 
 # Dropbox, Google Drive and OneDrive cannot be run locally the way Samba can.
 # One mock API stands in for all three, built from test/mockapi in this repo.
 MOCK_PORT="${MOCK_PORT:-8081}"
+# The seven small servers: samba, sftp, the lighttpds, squid and sabredav.
+ALPINE_IMAGE="${ALPINE_IMAGE:-go-networkfs-servers:test}"
 MOCK_IMAGE="${MOCK_IMAGE:-go-networkfs-mockapi:test}"
 MOCK_CONTAINER="${MOCK_CONTAINER:-go-networkfs-mockapi}"
 # It compiles in the runner image's base, so the large pull is paid once, and

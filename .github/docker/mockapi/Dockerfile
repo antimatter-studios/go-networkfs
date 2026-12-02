@@ -15,5 +15,4 @@
 FROM scratch
 COPY mockapi /mockapi
 ENV MOCKAPI_ADDR=:8081
-EXPOSE 8081
 ENTRYPOINT ["/mockapi"]

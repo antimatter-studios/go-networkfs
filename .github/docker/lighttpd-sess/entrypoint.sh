@@ -6,4 +6,4 @@ set -eu
 realm=webdav-md5-sess
 hash=$(printf '%s:%s:%s' "$WEBDAVD_USER" "$realm" "$WEBDAVD_PASS" | md5sum | cut -d' ' -f1)
 printf '%s:%s:%s\n' "$WEBDAVD_USER" "$realm" "$hash" > /var/lib/lighttpd-dav/htdigest
-exec lighttpd -D -f /etc/lighttpd/lighttpd.conf
+exec lighttpd -D -f /servers/lighttpd-sess/lighttpd.conf

@@ -30,7 +30,5 @@ RUN echo 'Include conf/extra/dav.conf' >> /usr/local/apache2/conf/httpd.conf \
 
 # The account comes from the environment at start, as it did for webdavd, so
 # scripts/servers.sh passes the same two variables to either.
-ENV WEBDAVD_USER=testuser
-ENV WEBDAVD_PASS=testpass
-EXPOSE 80 81
+ENV WEBDAVD_USER=testuser WEBDAVD_PASS=testpass
 ENTRYPOINT ["/usr/local/bin/webdav-entrypoint"]
