@@ -158,7 +158,10 @@ func TestCheckWorkflows(t *testing.T) {
 // The one exception: this job, these minutes, with a reason and its removal named.
 func TestCheckTemporary(t *testing.T) {
 	marked := func(change func(*budget)) budget {
-		entry := measured(273)
+		entry := budget{Samples: map[string][]sample{}}
+		for variant, samples := range temporarySamples {
+			entry.Samples[variant] = append([]sample(nil), samples...)
+		}
 		entry.Temporary = &temporary{Minutes: 15, Reason: "why", Remove: "when"}
 		if change != nil {
 			change(&entry)
@@ -182,6 +185,14 @@ func TestCheckTemporary(t *testing.T) {
 		{name: "no reason", workflow: "ci.yml", job: "integration", given: job, entry: marked(func(b *budget) { b.Temporary.Reason = " " }), invalid: true},
 		{name: "no removal", workflow: "ci.yml", job: "integration", given: job, entry: marked(func(b *budget) { b.Temporary.Remove = "" }), invalid: true},
 		{name: "no measurements", workflow: "ci.yml", job: "integration", given: job, entry: marked(func(b *budget) { b.Samples = nil }), invalid: true},
+		{name: "other measurements", workflow: "ci.yml", job: "integration", given: job, entry: marked(func(b *budget) { b.Samples = measured(273).Samples }), invalid: true},
+		{name: "a measurement less", workflow: "ci.yml", job: "integration", given: job, entry: marked(func(b *budget) {
+			b.Samples["integration (containerised)"] = b.Samples["integration (containerised)"][1:]
+		}), invalid: true},
+		{name: "a run changed", workflow: "ci.yml", job: "integration", given: job, entry: marked(func(b *budget) { b.Samples["integration (containerised)"][0].RunID = 1 }), invalid: true},
+		{name: "its seconds changed", workflow: "ci.yml", job: "integration", given: job, entry: marked(func(b *budget) { b.Samples["integration (containerised)"][0].Seconds++ }), invalid: true},
+		{name: "a variant less", workflow: "ci.yml", job: "integration", given: job, entry: marked(func(b *budget) { delete(b.Samples, "integration (containerised, homelab-linux-x64)") }), invalid: true},
+		{name: "a variant more", workflow: "ci.yml", job: "integration", given: job, entry: marked(func(b *budget) { b.Samples["other"] = []sample{{RunID: 1, Seconds: 1}} }), invalid: true},
 		{name: "provisional", workflow: "ci.yml", job: "integration", given: job, entry: marked(func(b *budget) { b.Samples = nil; b.Provisional = true }), invalid: true},
 		{name: "a gate", workflow: "ci.yml", job: "integration", given: job, entry: marked(func(b *budget) { b.Gate = true }), invalid: true},
 		{name: "on the gate's runner", workflow: "ci.yml", job: "integration", given: workflowJob{Timeout: 15, RunsOn: gateRunner}, entry: marked(nil), invalid: true},
@@ -203,8 +214,8 @@ func TestOnlyOneTemporaryEntry(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var recorded evidence
-	if err := json.Unmarshal(content, &recorded); err != nil {
+	recorded, err := readEvidence(content)
+	if err != nil {
 		t.Fatal(err)
 	}
 	for workflow, entries := range recorded.Workflows {
@@ -213,5 +224,30 @@ func TestOnlyOneTemporaryEntry(t *testing.T) {
 				t.Errorf("%s/%s has a temporary limit", workflow, job)
 			}
 		}
+	}
+}
+
+// A second key of the same name hides the first from the checks, and from a reader.
+func TestReadEvidenceRefusesDuplicateKeys(t *testing.T) {
+	for _, test := range []struct {
+		name, content string
+		invalid       bool
+	}{
+		{name: "none", content: `{"workflows": {"ci.yml": {"a": {"samples": {"x": [{"run_id": 1, "seconds": 2}, {"run_id": 2, "seconds": 2}]}}, "b": {"gate": true}}}}`},
+		{name: "temporary", content: `{"workflows": {"ci.yml": {"integration": {"temporary": {"minutes": 15}, "temporary": {"minutes": 60}}}}}`, invalid: true},
+		{name: "temporary in other letters", content: `{"workflows": {"ci.yml": {"integration": {"temporary": {"minutes": 15}, "Temporary": {"minutes": 60}}}}}`, invalid: true},
+		{name: "a job", content: `{"workflows": {"ci.yml": {"integration": {"gate": true}, "integration": {}}}}`, invalid: true},
+		{name: "a workflow", content: `{"workflows": {"ci.yml": {}, "ci.yml": {}}}`, invalid: true},
+		{name: "an escaped spelling", content: `{"workflows": {"ci.yml": {"integration": {}, "integratio\u006e": {}}}}`, invalid: true},
+		{name: "a run's seconds", content: `{"workflows": {"ci.yml": {"a": {"samples": {"x": [{"run_id": 1, "seconds": 2, "seconds": 3}]}}}}}`, invalid: true},
+		{name: "a key nobody reads", content: `{"note": 1, "note": 2}`, invalid: true},
+		{name: "not JSON", content: `{`, invalid: true},
+		{name: "two documents", content: `{} {}`, invalid: true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			if _, err := readEvidence([]byte(test.content)); (err != nil) != test.invalid {
+				t.Fatalf("readEvidence = %v; invalid=%v", err, test.invalid)
+			}
+		})
 	}
 }

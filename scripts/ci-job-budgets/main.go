@@ -1,11 +1,13 @@
 package main
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"math"
 	"os"
 	"path/filepath"
+	"reflect"
 	"regexp"
 	"strings"
 
@@ -40,6 +42,27 @@ const (
 	temporaryJob      = "integration"
 	temporaryMinutes  = 15
 )
+
+// The measurements it was approved with: they stay as they are while it lasts.
+var temporarySamples = map[string][]sample{
+	"integration (containerised)": {
+		{RunID: 43876553785, Seconds: 273},
+		{RunID: 43876635012, Seconds: 107},
+		{RunID: 43876356114, Seconds: 145},
+		{RunID: 43876356505, Seconds: 120},
+		{RunID: 43876356047, Seconds: 136},
+		{RunID: 43876616534, Seconds: 146},
+		{RunID: 43876635080, Seconds: 152},
+		{RunID: 43876563881, Seconds: 144},
+		{RunID: 43876671533, Seconds: 163},
+		{RunID: 43876357988, Seconds: 150},
+	},
+	"integration (containerised, homelab-linux-x64)": {
+		{RunID: 46712822745, Seconds: 279},
+		{RunID: 46696199277, Seconds: 264},
+		{RunID: 46691129448, Seconds: 257},
+	},
+}
 
 type evidence struct {
 	MeasuredAt string                       `json:"measured_at"`
@@ -120,6 +143,9 @@ func checkEntry(root, workflow, name string, job workflowJob, entry budget) erro
 	if _, err := minutes(entry); err != nil {
 		return err
 	}
+	if !reflect.DeepEqual(entry.Samples, temporarySamples) {
+		return fmt.Errorf("a temporary limit keeps the measurements it was approved with")
+	}
 	if strings.TrimSpace(entry.Temporary.Reason) == "" || strings.TrimSpace(entry.Temporary.Remove) == "" {
 		return fmt.Errorf("a temporary limit says why, and when it is removed")
 	}
@@ -197,13 +223,59 @@ func checkLocalReusable(root string, job workflowJob, entry budget, expected int
 	return nil
 }
 
+// readEvidence reads the evidence, and refuses a key that is there twice: the last one
+// would count, without a word.
+func readEvidence(content []byte) (evidence, error) {
+	var recorded evidence
+	if err := json.Unmarshal(content, &recorded); err != nil {
+		return evidence{}, err
+	}
+	return recorded, uniqueKeys(json.NewDecoder(bytes.NewReader(content)))
+}
+
+// uniqueKeys reads one value. Field names match whatever their letters' case, so do these.
+func uniqueKeys(decoder *json.Decoder) error {
+	token, err := decoder.Token()
+	if err != nil {
+		return err
+	}
+	delim, nested := token.(json.Delim)
+	if !nested {
+		return nil
+	}
+	var keys []string
+	for decoder.More() {
+		if delim == '{' {
+			token, err := decoder.Token()
+			if err != nil {
+				return err
+			}
+			key, ok := token.(string)
+			if !ok {
+				return fmt.Errorf("a key is %v, not text", token)
+			}
+			for _, other := range keys {
+				if strings.EqualFold(key, other) {
+					return fmt.Errorf("the key %q is there twice", key)
+				}
+			}
+			keys = append(keys, key)
+		}
+		if err := uniqueKeys(decoder); err != nil {
+			return err
+		}
+	}
+	_, err = decoder.Token()
+	return err
+}
+
 func check(root string) (int, error) {
 	content, err := os.ReadFile(filepath.Join(root, ".github", "job-budgets.json"))
 	if err != nil {
 		return 0, err
 	}
-	var recorded evidence
-	if err := json.Unmarshal(content, &recorded); err != nil {
+	recorded, err := readEvidence(content)
+	if err != nil {
 		return 0, err
 	}
 	paths, err := filepath.Glob(filepath.Join(root, ".github", "workflows", "*"))
