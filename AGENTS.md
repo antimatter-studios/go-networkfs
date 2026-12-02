@@ -279,7 +279,7 @@ chore servers:down
 ```
 
 CI runs `test-linux`, `test-macos`, `integration`, `lint`, `vulncheck`,
-`archives-linux` and `archives-macos`, and `ci-ok`, the aggregate that needs
+`archives-linux`, and `ci-ok`, the aggregate that needs
 all of them. `.github-guard` requires **`ci-ok`** alone — see the note below.
 
 Every job takes its runner from its own `<job>-gate` job, which runs on
