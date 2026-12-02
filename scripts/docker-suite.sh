@@ -86,7 +86,11 @@ esac
 # The two servers no other container talks to are plain processes here.
 servers=()
 if [ "$SUITE_RUNNER" = host ]; then
-    read -r -a servers <<< "$(sed -n 's/^ALL_SERVERS="\(.*\)"/\1/p' scripts/servers.sh | sed 's/\bs3\b/s3-native/; s/\bmockapi\b/mockapi-native/')"
+    # In the shell: the sed of macOS knows no word boundary.
+    for name in $(sed -n 's/^ALL_SERVERS="\(.*\)"/\1/p' scripts/servers.sh); do
+        case "$name" in s3|mockapi) name="$name-native" ;; esac
+        servers+=("$name")
+    done
 fi
 scripts/servers.sh up "${servers[@]+"${servers[@]}"}"
 phase_done "servers up"

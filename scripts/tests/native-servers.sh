@@ -38,36 +38,77 @@ except OSError as e:
 P
 free_port() { python3 -c 'import socket; s = socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])'; }
 wait_port() { for _ in $(seq 1 50); do (exec 3<>"/dev/tcp/127.0.0.1/$1") 2>/dev/null && return; sleep 0.1; done; }
-hold() { python3 "$sandbox/listen.py" "$1" & pids="$pids $!"; held=$!; wait_port "$1"; }
+hold() { python3 "$sandbox/listen.py" "$1" & held=$!; disown; pids="$pids $held"; wait_port "$1"; }
 
-# The program behind any launcher: a launcher looks at the name it is run under.
-python="$(python3 -c 'import sys; print(sys.executable)')"
-home="$(python3 -c 'import sys; print(sys.base_prefix)')"
+# A server's program, a real one as ours are: on a Mac a script's interpreter takes
+# another name than the one it is run under. It can meet a rival that takes its port first.
+command -v go >/dev/null || { echo "  FAIL  go is required"; exit 1; }
+mkdir -p "$sandbox/server"
+cat > "$sandbox/server/main.go" <<'G'
+package main
 
-# A server's program: one that can meet a rival which takes its port first.
-cat > "$sandbox/server.sh" <<S
-if [ -n "\${FAKE_RIVAL:-}" ]; then
-    python3 "$sandbox/listen.py" "\$1" > /dev/null 2>&1 &
-    echo \$! > "\$FAKE_RIVAL"
-    for _ in \$(seq 1 50); do (exec 3<>"/dev/tcp/127.0.0.1/\$1") 2>/dev/null && break; sleep 0.1; done
-    sleep 3
-fi
-PYTHONHOME="$home" exec -a "\$2" "$python" "$sandbox/listen.py" "\$1"
-S
+import (
+	"bufio"
+	"fmt"
+	"net"
+	"os"
+	"os/exec"
+	"strconv"
+	"time"
+)
 
-# What `go build` makes here: a program that listens as the mock server does.
+func main() {
+	address := os.Getenv("MOCKAPI_ADDR")
+	if address == "" {
+		address = "127.0.0.1:" + os.Getenv("STUPID_PORT")
+	}
+	if file := os.Getenv("FAKE_RIVAL"); file != "" {
+		_, port, _ := net.SplitHostPort(address)
+		rival := exec.Command("python3", os.Getenv("FAKE_LISTEN"), port)
+		if err := rival.Start(); err != nil {
+			panic(err)
+		}
+		_ = os.WriteFile(file, []byte(strconv.Itoa(rival.Process.Pid)), 0o600)
+		for i := 0; i < 50; i++ {
+			if c, err := net.Dial("tcp", address); err == nil {
+				_ = c.Close()
+				break
+			}
+			time.Sleep(100 * time.Millisecond)
+		}
+		time.Sleep(3 * time.Second)
+	}
+	listener, err := net.Listen("tcp", address)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "cannot listen:", err)
+		os.Exit(1)
+	}
+	for {
+		c, err := listener.Accept()
+		if err != nil {
+			os.Exit(1)
+		}
+		go func() {
+			_, _ = bufio.NewReader(c).ReadString('\n')
+			_, _ = c.Write([]byte("HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"))
+			_ = c.Close()
+		}()
+	}
+}
+G
+(cd "$sandbox/server" && GO111MODULE=off GOFLAGS= CGO_ENABLED=0 go build -o "$sandbox/server/program" main.go) || { echo "  FAIL  the stand-in server does not build"; exit 1; }
+export FAKE_LISTEN="$sandbox/listen.py"
+
+# What `go build` makes here, and the S3 server's program with its own checksum.
 cat > "$sandbox/bin/go" <<G
 #!/usr/bin/env bash
 while [ \$# -gt 0 ]; do [ "\$1" = -o ] && out="\$2"; shift; done
-printf '#!/usr/bin/env bash\nexec bash %s "\${MOCKAPI_ADDR##*:}" "\$0"\n' "$sandbox/server.sh" > "\$out"
-chmod +x "\$out"
+cp "$sandbox/server/program" "\$out"
 G
 chmod +x "$sandbox/bin/go"
-# The S3 server's program, with its own checksum in place of the pinned ones.
 mkdir -p "$sandbox/repo/build/sss3"
 s3bin="$sandbox/repo/build/sss3/stupid-simple-s3-1.0.7"
-printf '#!/usr/bin/env bash\nexec bash %s "$STUPID_PORT" "$0"\n' "$sandbox/server.sh" > "$s3bin"
-chmod +x "$s3bin"
+cp "$sandbox/server/program" "$s3bin"
 sum="$(if command -v sha256sum >/dev/null; then sha256sum "$s3bin"; else shasum -a 256 "$s3bin"; fi | cut -d' ' -f1)"
 sed -i.bak -E "s/echo [0-9a-f]{64}/echo $sum/" "$sandbox/repo/scripts/sss3-server.sh"
 
@@ -95,7 +136,7 @@ for server in mockapi s3; do
 
     # A saved number that now belongs to another process.
     mkdir -p "$(dirname "$(pidfile $server)")"
-    sleep 60 & other=$!; pids="$pids $other"
+    sleep 60 & other=$!; disown; pids="$pids $other"
     echo "$other" > "$(pidfile $server)"
     servers "down $server-native"
     is "$server: a process that is not ours is not stopped" alive "$(alive "$other")"
@@ -109,7 +150,7 @@ started=$SECONDS; ( run_wait ) & w=$!; pids="$pids $w"
 for _ in $(seq 1 100); do kill -0 "$w" 2>/dev/null || break; sleep 0.1; done
 is "a builder that died fails the ones that wait" gone "$(alive "$w")"
 is "and says why" 1 "$(grep -c "ended without a result" "$sandbox/said")"; kill "$w" 2>/dev/null
-rm -rf "$sandbox/up"; mkdir -p "$sandbox/up/alpine"; sleep 60 & slow=$!; pids="$pids $slow"; echo "$slow" > "$sandbox/up/alpine/builder"
+rm -rf "$sandbox/up"; mkdir -p "$sandbox/up/alpine"; sleep 60 & slow=$!; disown; pids="$pids $slow"; echo "$slow" > "$sandbox/up/alpine/builder"
 ( ALPINE_IMAGE_SECONDS=1; export ALPINE_IMAGE_SECONDS; run_wait ) & w=$!; pids="$pids $w"
 for _ in $(seq 1 100); do kill -0 "$w" 2>/dev/null || break; sleep 0.1; done
 is "a build that never ends is given up" gone "$(alive "$w")"
