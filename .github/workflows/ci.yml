@@ -310,11 +310,14 @@ jobs:
     needs: [changes, integration-gate]
     if: needs.changes.outputs.code == 'true'
     runs-on: ${{ needs.integration-gate.outputs.runner }}
-    timeout-minutes: 5
+    timeout-minutes: 7
     env:
       # Every server starts at once: four at a time was three waves of image
-      # builds and port waits inside a five-minute budget.
+      # builds and port waits inside a seven-minute budget.
       SERVERS_UP_JOBS: 11
+      # Where the start of the servers has got to, printed below even when the
+      # job runs out of time: the tier's own log is empty until they are all up.
+      SERVERS_PROGRESS_LOG: tmp/logs/servers-up.log
     steps:
       - uses: actions/checkout@v4
 
@@ -373,9 +376,13 @@ jobs:
       - name: chore test
         run: chore test
 
+      - name: how far the servers got
+        if: always()
+        run: cat "$SERVERS_PROGRESS_LOG" || echo "the servers were never started"
+
       # Only a run that restored nothing, or only a cache of an older hash,
       # saves: the upload of a warm run's
-      # 230MB took 2m32s of the five-minute budget and added nothing.
+      # 230MB took 2m32s of what was then a five-minute budget and added nothing.
       - uses: actions/cache/save@v4
         if: always() && (steps.gocache.outputs.cache-matched-key == '' || !contains(steps.gocache.outputs.cache-matched-key, hashFiles('go.mod', 'go.sum', '.github/docker/testrunner/Dockerfile')))
         with:
