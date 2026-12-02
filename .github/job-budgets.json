@@ -105,7 +105,7 @@
         "temporary": {
           "minutes": 15,
           "reason": "To measure one whole run on a busy homelab: runs 46964417627 and 46977819182 were healthy and were cut at 7 minutes, after 300 and 320 s of server start.",
-          "remove": "When the integration job of pull request 158 has concluded success on a homelab-linux-x64 runner: the follow-up commit removes this entry and temporaryJob's exception in scripts/ci-job-budgets/main.go, and records that run's ID and seconds in the samples here and in approvedSamples."
+          "remove": "When the integration job of a run of main, or of a pull request based on it, has concluded success on a homelab-linux-x64 runner after pull request 158 merged: the follow-up commit removes this entry and temporaryJob's exception in scripts/ci-job-budgets/main.go, and records that run's ID and seconds in the samples here and in approvedSamples."
         },
         "samples": {
           "integration (containerised)": [

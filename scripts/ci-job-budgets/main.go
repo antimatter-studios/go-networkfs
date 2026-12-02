@@ -44,7 +44,7 @@ const (
 	temporaryMinutes  = 15
 	// Word for word as approved: another text is another exception.
 	temporaryReason = "To measure one whole run on a busy homelab: runs 46964417627 and 46977819182 were healthy and were cut at 7 minutes, after 300 and 320 s of server start."
-	temporaryRemove = "When the integration job of pull request 158 has concluded success on a homelab-linux-x64 runner: the follow-up commit removes this entry and temporaryJob's exception in scripts/ci-job-budgets/main.go, and records that run's ID and seconds in the samples here and in approvedSamples."
+	temporaryRemove = "When the integration job of a run of main, or of a pull request based on it, has concluded success on a homelab-linux-x64 runner after pull request 158 merged: the follow-up commit removes this entry and temporaryJob's exception in scripts/ci-job-budgets/main.go, and records that run's ID and seconds in the samples here and in approvedSamples."
 )
 
 // The reviewed measurements of that job, with the temporary limit and after it: retiring
