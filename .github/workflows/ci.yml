@@ -59,6 +59,13 @@ env:
   # One pin for every job. chore is how this repository is driven, so it is
   # installed before anything else and checked against the release checksums.
   CHORE_VERSION: "0.11.0"
+  # A cache download that stalls is dropped after 90 seconds per 128 MiB, and
+  # the job goes on without the cache. The default is 10 minutes, and it bites
+  # even after the download has already failed: one read gives up at 100
+  # seconds, and setup-go then sits on the unfinished 10-minute timer (run
+  # 47186733965: 602 s, and the job hit its limit). Keep this under 100 seconds,
+  # so this limit, which also closes the connections, always fires first.
+  SEGMENT_DOWNLOAD_TIMEOUT_MINS: "1.5"
 
 jobs:
   # Does this change need the full pipeline? rust-fs-core's
