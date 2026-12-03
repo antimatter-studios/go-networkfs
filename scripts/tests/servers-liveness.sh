@@ -95,6 +95,7 @@ s.bind(('127.0.0.1', $port))
 s.listen(16)
 time.sleep(300)" &
 listener_pid=$!
+disown # a killed job is not announced: macOS prints its whole command
 
 for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do
     if (exec 3<>"/dev/tcp/127.0.0.1/$port") 2>/dev/null; then
@@ -180,6 +181,7 @@ else fail "it fails on the first pass rather than waiting out the timeout" "took
 python3 "$ROOT/scripts/tests/answering_ports.py" "$sandbox/ports" 600 \
     smb ssh ftp http http silent &
 answering_pid=$!
+disown
 for _ in $(seq 1 50); do [ -f "$sandbox/ports" ] && break; sleep 0.1; done
 read -r p_smb p_ssh p_ftp p_http p_http2 p_silent < "$sandbox/ports" || true
 
