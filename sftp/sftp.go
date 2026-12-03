@@ -60,13 +60,34 @@ func (d *SFTPDriver) Name() string {
 // transport counters back through the C ABI.
 func (d *SFTPDriver) Stats() *api.MountStats { return d.stats }
 
+// portFrom reads the config's port, or the protocol's own.
+func portFrom(config map[string]string) (int, error) {
+	if config["port"] == "" {
+		return 22, nil
+	}
+	port, err := strconv.Atoi(config["port"])
+	if err != nil {
+		return 0, &api.DriverError{Code: 11, Message: "invalid port: " + config["port"]}
+	}
+	return port, nil
+}
+
+// CheckConfig implements api.ConfigChecker.
+func (d *SFTPDriver) CheckConfig(config map[string]string) error {
+	if config["host"] == "" {
+		return &api.DriverError{Code: 10, Message: "config missing 'host'"}
+	}
+	_, err := portFrom(config)
+	return err
+}
+
 // Mount establishes SFTP connection
 // Config expects: host, port, user, pass, root, use_ssh_agent
 func (d *SFTPDriver) Mount(mountID int, config map[string]string) error {
-	host, ok := config["host"]
-	if !ok || host == "" {
-		return &api.DriverError{Code: 10, Message: "config missing 'host'"}
+	if err := d.CheckConfig(config); err != nil {
+		return err
 	}
+	host := config["host"]
 
 	user := config["user"]
 	pass := config["pass"]
@@ -75,13 +96,9 @@ func (d *SFTPDriver) Mount(mountID int, config map[string]string) error {
 		rootPath = "/"
 	}
 
-	portStr := config["port"]
-	if portStr == "" {
-		portStr = "22"
-	}
-	port, err := strconv.Atoi(portStr)
+	port, err := portFrom(config)
 	if err != nil {
-		return &api.DriverError{Code: 11, Message: "invalid port: " + portStr}
+		return err
 	}
 
 	useAgent := config["use_ssh_agent"] == "true" || config["use_ssh_agent"] == "1"

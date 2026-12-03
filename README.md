@@ -129,10 +129,9 @@ Passed to `Mount` as `map[string]string` (Go) or a JSON object (C ABI).
 - **`context.Context` in the driver interface** — `api.Driver` methods
   don't take a `ctx`, so there's no way to cancel a hanging RETR or
   bound a `ListDir` from the caller side. ROADMAP §4.
-- **Random-access reads on the C ABI** — `networkfs_openfile` / 
-  `networkfs_writefile` round-trip whole files through a single
-  `ByteSlice`. ROADMAP §3 has the handle-based replacement design
-  (`fs_open`/`fs_read`/`fs_seek`/`fs_close`); not implemented.
+- **Random-access reads on the C ABI** — the
+  [streaming transfers](#streaming-file-transfers) read a file from its
+  start to its end; there is no seek. ROADMAP §3 has the design.
 - **`ReadAt` / `Range` reads** — every protocol supports it natively
   (FTP `REST`, SFTP offsets, WebDAV `Range:`, SMB offsets, S3/Dropbox
   `Range:`); the interface just doesn't expose it yet.
@@ -352,6 +351,61 @@ eighteen of them, and a consumer copies the contents.
 `2` mount failed, `-1` invalid JSON. `networkfs_get_stats` returns
 zero counters for drivers that don't implement `StatsProvider`.
 
+### Streaming file transfers
+
+`openfile` and `writefile` hold a whole file in memory, twice over while it
+crosses the boundary. For a file of any real size, open a transfer and move
+it through a buffer of your own:
+
+```c
+int networkfs_open_read (int mount_id, const char* path, int64_t* handle, char** err);
+int networkfs_read      (int64_t handle, char* buf, size_t size, size_t* len, char** err);
+int networkfs_open_write(int mount_id, const char* path, int64_t* handle, char** err);
+int networkfs_write     (int64_t handle, char* data, size_t size, char** err);
+int networkfs_commit    (int64_t handle, char** err);
+int networkfs_abort     (int64_t handle, char** err);
+int networkfs_close     (int64_t handle, char** err);
+```
+
+Every driver archive exports the same seven under its own prefix
+(`ftp_open_read` and so on). `err` may be `NULL`; when it is not, a failing
+call sets it to a message to free with `networkfs_free`.
+
+- `read` returns `0` with `*len` bytes (possibly fewer than asked, never
+  more than 256 KiB), `2` once the whole file has been delivered, or `1`.
+  **Only `2` means the file is complete.** After a `1`, what arrived is a
+  prefix, and every later read of the handle fails too.
+- `write` accepts all of the buffer or returns `1`. After a `1` the upload
+  cannot be published: `commit` abandons it and returns `1`.
+- `commit` publishes an upload and releases the handle, whatever it returns.
+  Only `0` means the file was written. FTP, SFTP and SMB write straight into
+  the remote file, starting at `open_write`, so after a `1` from one of them
+  the remote path may hold a truncated file, and what it held before is gone.
+- `abort` publishes nothing and releases the handle: `0` when the remote file
+  is untouched, `2` when it may be partly written. S3, Dropbox, Google Drive,
+  OneDrive and WebDAV stage an upload until `commit`, so aborting one leaves
+  the remote file as it was; staging past a few MiB uses a temporary file.
+  FTP, SFTP and SMB send bytes as they are written, so aborting one of those
+  returns `2`.
+- `close` ends a download. It refuses an upload, which must be committed or
+  aborted.
+- A handle runs one call at a time. `abort` and `close` wait for a call
+  already running on it, so they cannot cut short a read or write that is
+  stuck on the network.
+- An FTP mount uses at most five connections in total, even when the server's
+  name has several addresses. Every open transfer that has started holds one,
+  and other calls on the mount wait for one to come free. Unmounting fails
+  those waiting calls, and an upload that was still waiting is never started.
+- Unmounting a mount, or mounting its ID again, waits for the call in
+  progress on its transfers and then abandons them: nothing is committed, and
+  later calls say the mount was unmounted. Still release the handle, with
+  `close` or `abort`. In a per-driver archive other than WebDAV's, which
+  holds one connection, any mount or unmount ends every open transfer, and a
+  transfer opens only on the mounted ID. A mount refused for its config alone
+  ends nothing.
+
+In Go the same transfers are `MountManager.OpenReader` and `OpenWriter`.
+
 ### Revisions and conditional mutations
 
 A client that edits a remote file other clients can also edit needs the
@@ -500,6 +554,8 @@ int  ftp_stat(int mount_id, const char* path, char** out_json);
 int  ftp_listdir(int mount_id, const char* path, char** out_json);
 int  ftp_openfile(int mount_id, const char* path, ByteSlice* out);
 int  ftp_writefile(int mount_id, const char* path, ByteSlice data);
+/* ftp_open_read, _read, _open_write, _write, _commit, _abort, _close:
+   see "Streaming file transfers" */
 int  ftp_mkdir(int mount_id, const char* path);
 int  ftp_remove(int mount_id, const char* path);
 int  ftp_rename(int mount_id, const char* old_path, const char* new_path);
@@ -522,6 +578,8 @@ int  networkfs_stat(int mount_id, const char* path, char** out_json);
 int  networkfs_listdir(int mount_id, const char* path, char** out_json);
 int  networkfs_openfile(int mount_id, const char* path, ByteSlice* out);
 int  networkfs_writefile(int mount_id, const char* path, ByteSlice data);
+/* networkfs_open_read, _read, _open_write, _write, _commit, _abort, _close:
+   see "Streaming file transfers" */
 int  networkfs_mkdir(int mount_id, const char* path);
 int  networkfs_remove(int mount_id, const char* path);
 int  networkfs_rename(int mount_id, const char* old_path, const char* new_path);

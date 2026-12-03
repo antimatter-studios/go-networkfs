@@ -17,10 +17,14 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#ifndef __linux__
+#include <sys/resource.h>
+#endif
 
 #include "libnetworkfs.h"
 #include "http_fixture.h"
 #include "revision.h"
+#include "stream_check.h"
 
 static int failures = 0;
 static int checks = 0;
@@ -40,8 +44,8 @@ static int checks = 0;
 // EQUALITY, NOT "AT LEAST". A check added without moving the number is an
 // unreviewed change to what this file claims to prove, and it is exactly as
 // interesting as one removed. Raise it in the same commit that adds the check.
-#define EXPECTED_CHECKS_OFFLINE 56
-#define EXPECTED_CHECKS_MOUNTED 88
+#define EXPECTED_CHECKS_OFFLINE 58
+#define EXPECTED_CHECKS_MOUNTED 116
 
 static void check(int cond, const char *what) {
     checks++;
@@ -517,6 +521,100 @@ static void test_conditional_webdav(void) {
 
 // ---------------------------------------------------------------------------
 
+static const stream_abi streams_abi = NETWORKFS_STREAM_ABI(networkfs);
+
+#define STREAM_WARM_UP ((size_t)8 << 20)
+#define STREAM_LARGE ((size_t)256 << 20)
+// How far the process's peak memory may rise between the two payloads.
+#define STREAM_GROWTH_KIB (64L * 1024)
+
+// The most resident memory this process has held, in KiB, since the last
+// reset_peak_memory; -1 if it cannot be read.
+static long peak_memory_kib(void) {
+#ifdef __linux__
+    FILE *status = fopen("/proc/self/status", "r");
+    if (!status) return -1;
+    char line[256];
+    long kib = -1;
+    while (fgets(line, sizeof line, status)) {
+        if (sscanf(line, "VmHWM: %ld kB", &kib) == 1) break;
+    }
+    fclose(status);
+    return kib;
+#else
+    struct rusage usage;
+    if (getrusage(RUSAGE_SELF, &usage) != 0) return -1;
+    return usage.ru_maxrss / 1024; // bytes on Darwin
+#endif
+}
+
+// Linux can start the peak again from what is held now, so what earlier tests
+// reached cannot hide what the transfers below reach.
+static int reset_peak_memory(void) {
+#ifdef __linux__
+    FILE *refs = fopen("/proc/self/clear_refs", "w");
+    if (!refs) return -1;
+    int wrote = fputs("5", refs) >= 0;
+    return fclose(refs) == 0 && wrote ? 0 : -1;
+#else
+    return 0;
+#endif
+}
+
+// The transfer contract on one mount, and the bound it exists for: a payload
+// thirty-two times larger raises the process's peak memory by no more than a
+// fixed amount, in both directions.
+static void check_streams(int id, const char *path, int abort_status) {
+    int small = stream_upload(&streams_abi, id, path, STREAM_WARM_UP) == 0 &&
+                stream_download(&streams_abi, id, path, STREAM_WARM_UP) == 0;
+    int reset = reset_peak_memory() == 0;
+    long before = peak_memory_kib();
+    int large = stream_upload(&streams_abi, id, path, STREAM_LARGE) == 0 &&
+                stream_download(&streams_abi, id, path, STREAM_LARGE) == 0;
+    long after = peak_memory_kib();
+    int bounded = reset && before > 0 && after - before <= STREAM_GROWTH_KIB;
+    if (!small || !large || !bounded) {
+        fprintf(stderr, "  stream: small %d, large %d, peak %ld KiB then %ld KiB\n",
+                small, large, before, after);
+    }
+    printf("stream %s: 256 MiB each way, peak memory %ld KiB after 8 MiB, %ld KiB after 256 MiB\n",
+           path, before, after);
+    check(small && large && bounded, "a 256 MiB transfer holds bounded memory");
+
+    int64_t live = stream_check_mounted(&streams_abi, id, path, abort_status, check);
+    networkfs_remove(id, (char *)path);
+    check(networkfs_unmount(id) == 0, "unmount with a transfer open succeeds");
+    stream_check_ended(&streams_abi, live, check);
+}
+
+static void test_streams(void) {
+    const int smb = 7;
+    if (mount_smb(smb) != 0) {
+        check(0, "mount SMB for streaming");
+    } else {
+        check(1, "mount SMB for streaming");
+        check_streams(smb, "/cabi-networkfs-streamed-smb.bin", 2);
+    }
+
+    const char *url = getenv("WEBDAV_URL");
+    const char *user = getenv("WEBDAV_USER");
+    const char *pass = getenv("WEBDAV_PASS");
+    char config[1024];
+    snprintf(config, sizeof config, "{\"url\":\"%s\",\"user\":\"%s\",\"pass\":\"%s\"}",
+             url ? url : "", user ? user : "", pass ? pass : "");
+    const int dav = 8;
+    char *err = NULL;
+    if (networkfs_mount(dav, 5 /* WebDAV */, config, &err) != 0) {
+        check(0, "mount WebDAV for streaming");
+    } else {
+        check(1, "mount WebDAV for streaming");
+        check_streams(dav, "/cabi-networkfs-streamed-dav.bin", 0);
+    }
+    if (err) networkfs_free(err);
+}
+
+// ---------------------------------------------------------------------------
+
 // The ABI's contract is that the caller frees what it is given. Doing that a
 // few thousand times is what turns a leak or a double free into a crash or an
 // ASan report rather than something a consumer meets in production.
@@ -565,6 +663,7 @@ int main(void) {
     test_free_contract_under_repetition();
     test_download_fidelity();
     test_write_length_bounds();
+    stream_check_unmounted(&streams_abi, check);
 
     if (have_server()) {
         test_write_then_read_back();
@@ -572,6 +671,7 @@ int main(void) {
         test_mkdir_and_rename();
         test_conditional_unsupported();
         test_conditional_webdav();
+        test_streams();
     } else {
         // A SKIP IS RIGHT ON A LAPTOP AND WRONG IN CI — see the per-driver
         // harnesses. In the job that exists because Samba is up, no SMB_HOST

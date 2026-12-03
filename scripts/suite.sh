@@ -18,7 +18,9 @@
 # falls every time the test harness grows, which is the wrong incentive. It is
 # excluded twice over — from -coverpkg, so its own statements are never
 # instrumented, and from the profile afterwards, because the C harness's
-# profiles are merged in and carry blocks -coverpkg never saw.
+# profiles are merged in and carry blocks -coverpkg never saw. So is
+# internal/streamtest, the archives' shared test helpers: nothing but tests
+# imports it, and -coverpkg repeats each name on every package's line.
 set -euo pipefail
 
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -35,7 +37,7 @@ export_suite_env
 
 GO="${GO:-go}"
 
-pkgs="$($GO list ./... | grep -v '/test/' | paste -sd, -)"
+pkgs="$($GO list ./... | grep -Ev '/test/|/internal/streamtest$' | paste -sd, -)"
 
 # Each phase reports its seconds: a job that runs out of time says only that it
 # did, never which phase ate the budget.

@@ -60,18 +60,39 @@ func (d *SMBDriver) Name() string {
 // transport counters back through the C ABI.
 func (d *SMBDriver) Stats() *api.MountStats { return d.stats }
 
+// portFrom reads the config's port, or the protocol's own.
+func portFrom(config map[string]string) (int, error) {
+	if config["port"] == "" {
+		return 445, nil
+	}
+	port, err := strconv.Atoi(config["port"])
+	if err != nil {
+		return 0, &api.DriverError{Code: 11, Message: "invalid port: " + config["port"]}
+	}
+	return port, nil
+}
+
+// CheckConfig implements api.ConfigChecker.
+func (d *SMBDriver) CheckConfig(config map[string]string) error {
+	if config["host"] == "" {
+		return &api.DriverError{Code: 10, Message: "config missing 'host'"}
+	}
+	if config["share"] == "" {
+		return &api.DriverError{Code: 10, Message: "config missing 'share'"}
+	}
+	_, err := portFrom(config)
+	return err
+}
+
 // Mount establishes the SMB connection, session and mounts the share.
 // Config expects: host, port, user, pass, share, root
 func (d *SMBDriver) Mount(mountID int, config map[string]string) error {
-	host, ok := config["host"]
-	if !ok || host == "" {
-		return &api.DriverError{Code: 10, Message: "config missing 'host'"}
+	if err := d.CheckConfig(config); err != nil {
+		return err
 	}
+	host := config["host"]
 
-	shareName, ok := config["share"]
-	if !ok || shareName == "" {
-		return &api.DriverError{Code: 10, Message: "config missing 'share'"}
-	}
+	shareName := config["share"]
 
 	user := config["user"]
 	pass := config["pass"]
@@ -81,13 +102,9 @@ func (d *SMBDriver) Mount(mountID int, config map[string]string) error {
 		rootPath = "/"
 	}
 
-	portStr := config["port"]
-	if portStr == "" {
-		portStr = "445"
-	}
-	port, err := strconv.Atoi(portStr)
+	port, err := portFrom(config)
 	if err != nil {
-		return &api.DriverError{Code: 11, Message: "invalid port: " + portStr}
+		return err
 	}
 
 	d.host = host

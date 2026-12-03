@@ -56,6 +56,18 @@ func (d *S3Driver) Name() string {
 // our transport counters back through the C ABI.
 func (d *S3Driver) Stats() *api.MountStats { return d.stats }
 
+// CheckConfig implements api.ConfigChecker.
+func (d *S3Driver) CheckConfig(config map[string]string) error {
+	if config["endpoint"] == "" || config["bucket"] == "" || config["access_key_id"] == "" || config["secret_access_key"] == "" {
+		return &api.DriverError{Code: 10, Message: "s3: endpoint, bucket, access_key_id, and secret_access_key are required"}
+	}
+	// Building a client checks the endpoint, and reaches no server.
+	if _, err := minio.New(config["endpoint"], &minio.Options{Secure: !strings.EqualFold(config["secure"], "false")}); err != nil {
+		return &api.DriverError{Code: 12, Message: "s3 new client: " + err.Error()}
+	}
+	return nil
+}
+
 // Mount establishes an S3 client.
 //
 // Config keys (strings):
@@ -72,14 +84,13 @@ func (d *S3Driver) Stats() *api.MountStats { return d.stats }
 //	prefix            - optional key prefix treated as the filesystem root
 //	use_path_style    - "true" forces path-style addressing (MinIO etc.)
 func (d *S3Driver) Mount(mountID int, config map[string]string) error {
+	if err := d.CheckConfig(config); err != nil {
+		return err
+	}
 	endpoint := config["endpoint"]
 	bucket := config["bucket"]
 	accessKey := config["access_key_id"]
 	secretKey := config["secret_access_key"]
-
-	if endpoint == "" || bucket == "" || accessKey == "" || secretKey == "" {
-		return &api.DriverError{Code: 10, Message: "s3: endpoint, bucket, access_key_id, and secret_access_key are required"}
-	}
 
 	secure := true
 	if v := config["secure"]; strings.EqualFold(v, "false") {
@@ -289,6 +300,16 @@ func (w *s3Writer) Write(p []byte) (int, error) {
 		return 0, fmt.Errorf("writer closed")
 	}
 	return w.buf.Write(p)
+}
+
+// Abort implements api.Aborter: the staged upload is dropped before any of
+// it is sent.
+func (w *s3Writer) Abort() error {
+	if w.closed {
+		return nil
+	}
+	w.closed = true
+	return w.buf.Discard()
 }
 
 func (w *s3Writer) Close() error {

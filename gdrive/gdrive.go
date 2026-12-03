@@ -85,6 +85,14 @@ func (d *GDriveDriver) Name() string {
 	return "gdrive"
 }
 
+// CheckConfig implements api.ConfigChecker.
+func (d *GDriveDriver) CheckConfig(config map[string]string) error {
+	if config["client_id"] == "" || config["client_secret"] == "" || config["refresh_token"] == "" {
+		return &api.DriverError{Code: 10, Message: "gdrive: client_id, client_secret, and refresh_token are required"}
+	}
+	return nil
+}
+
 // Mount initialises the OAuth2 client and verifies/refreshes the access token.
 //
 // Config keys:
@@ -94,13 +102,12 @@ func (d *GDriveDriver) Name() string {
 //	refresh_token  - long-lived refresh token (required)
 //	access_token   - optional short-lived token; refreshed on first 401
 func (d *GDriveDriver) Mount(mountID int, config map[string]string) error {
+	if err := d.CheckConfig(config); err != nil {
+		return err
+	}
 	clientID := config["client_id"]
 	clientSecret := config["client_secret"]
 	refreshToken := config["refresh_token"]
-
-	if clientID == "" || clientSecret == "" || refreshToken == "" {
-		return &api.DriverError{Code: 10, Message: "gdrive: client_id, client_secret, and refresh_token are required"}
-	}
 
 	d.clientID = clientID
 	d.clientSecret = clientSecret
@@ -307,6 +314,16 @@ func (w *gdriveWriter) Write(p []byte) (int, error) {
 		return 0, fmt.Errorf("writer closed")
 	}
 	return w.buf.Write(p)
+}
+
+// Abort implements api.Aborter: the staged upload is dropped before any of
+// it is sent.
+func (w *gdriveWriter) Abort() error {
+	if w.closed {
+		return nil
+	}
+	w.closed = true
+	return w.buf.Discard()
 }
 
 func (w *gdriveWriter) Close() error {

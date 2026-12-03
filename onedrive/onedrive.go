@@ -97,6 +97,14 @@ func (d *OneDriveDriver) tokenEndpoint() string {
 	return tokenURL
 }
 
+// CheckConfig implements api.ConfigChecker.
+func (d *OneDriveDriver) CheckConfig(config map[string]string) error {
+	if config["client_id"] == "" || config["refresh_token"] == "" {
+		return &api.DriverError{Code: 10, Message: "onedrive: client_id and refresh_token are required"}
+	}
+	return nil
+}
+
 // Mount validates config and obtains an initial access token.
 //
 // Config keys:
@@ -105,12 +113,12 @@ func (d *OneDriveDriver) tokenEndpoint() string {
 //	client_secret  - client secret; empty for PKCE public clients (optional)
 //	refresh_token  - long-lived refresh token from offline_access scope (required)
 func (d *OneDriveDriver) Mount(mountID int, config map[string]string) error {
+	if err := d.CheckConfig(config); err != nil {
+		return err
+	}
 	d.clientID = config["client_id"]
 	d.clientSecret = config["client_secret"]
 	d.refreshToken = config["refresh_token"]
-	if d.clientID == "" || d.refreshToken == "" {
-		return &api.DriverError{Code: 10, Message: "onedrive: client_id and refresh_token are required"}
-	}
 
 	d.stats = &api.MountStats{}
 	d.httpClient = api.WrapHTTPClient(&http.Client{Timeout: 60 * time.Second}, d.stats)
@@ -475,6 +483,15 @@ func (w *uploadWriter) Close() error {
 		return err
 	}
 	return w.driver.uploadSession(context.Background(), w.path, w.temp, w.tempSz)
+}
+
+// Abort implements api.Aborter: the staged upload is dropped before any of it
+// is sent.
+func (w *uploadWriter) Abort() error {
+	w.closed = true
+	w.buf = bytes.Buffer{}
+	w.cleanupTemp()
+	return nil
 }
 
 func (w *uploadWriter) cleanupTemp() {

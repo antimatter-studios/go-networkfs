@@ -91,7 +91,21 @@ func applyAPIBase(cfg *dbx.Config, base string) {
 	}
 }
 
+// CheckConfig implements api.ConfigChecker.
+func (d *DropboxDriver) CheckConfig(config map[string]string) error {
+	if config["app_key"] != "" && config["refresh_token"] != "" || config["access_token"] != "" {
+		return nil
+	}
+	return &api.DriverError{
+		Code:    10,
+		Message: "config missing credentials: provide {app_key, refresh_token} (preferred) or legacy {access_token}",
+	}
+}
+
 func (d *DropboxDriver) Mount(mountID int, config map[string]string) error {
+	if err := d.CheckConfig(config); err != nil {
+		return err
+	}
 	appKey := config["app_key"]
 	refreshToken := config["refresh_token"]
 	legacyToken := config["access_token"]
@@ -129,25 +143,18 @@ func (d *DropboxDriver) Mount(mountID int, config map[string]string) error {
 		return nil
 	}
 
-	if legacyToken != "" {
-		// Provide our own HTTP client so the SDK's transport flows
-		// through the byte counter. The SDK still owns auth (it adds
-		// the Bearer header from cfg.Token).
-		cfg := dbx.Config{
-			Token:    legacyToken,
-			Client:   dropboxHTTPClient(nil, d.stats),
-			LogLevel: dbx.LogInfo,
-		}
-		applyAPIBase(&cfg, config["api_base_url"])
-		d.client = files.New(cfg)
-		d.connected = true
-		return nil
+	// Provide our own HTTP client so the SDK's transport flows
+	// through the byte counter. The SDK still owns auth (it adds
+	// the Bearer header from cfg.Token).
+	cfg := dbx.Config{
+		Token:    legacyToken,
+		Client:   dropboxHTTPClient(nil, d.stats),
+		LogLevel: dbx.LogInfo,
 	}
-
-	return &api.DriverError{
-		Code:    10,
-		Message: "config missing credentials: provide {app_key, refresh_token} (preferred) or legacy {access_token}",
-	}
+	applyAPIBase(&cfg, config["api_base_url"])
+	d.client = files.New(cfg)
+	d.connected = true
+	return nil
 }
 
 // Unmount is a no-op for Dropbox (HTTP-based, no persistent connection)
@@ -328,6 +335,16 @@ func (w *dropboxWriter) Write(p []byte) (int, error) {
 		return 0, fmt.Errorf("writer closed")
 	}
 	return w.buf.Write(p)
+}
+
+// Abort implements api.Aborter: the staged upload is dropped before any of
+// it is sent.
+func (w *dropboxWriter) Abort() error {
+	if w.closed {
+		return nil
+	}
+	w.closed = true
+	return w.buf.Discard()
 }
 
 func (w *dropboxWriter) Close() error {

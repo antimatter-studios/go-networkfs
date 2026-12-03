@@ -9,6 +9,7 @@ package api
 
 import (
 	"io"
+	"reflect"
 	"sync"
 )
 
@@ -127,13 +128,54 @@ type mountEntry struct {
 	mountID int
 	driver  Driver
 	inUse   sync.RWMutex
+	// transfers are the streaming transfers open on this mount. They hold no
+	// lease: ending the mount abandons them.
+	transfers transferSet
 }
 
-// retire waits for every lease on the entry to be released, then unmounts
-// its driver. The entry is already out of the table, so no lease can follow.
+// ConfigChecker is implemented by a driver that can refuse a config without
+// the server. CheckConfig returns what Mount would refuse config with, and
+// touches neither the driver nor the network.
+type ConfigChecker interface {
+	CheckConfig(config map[string]string) error
+}
+
+// CheckConfig asks driver whether it would refuse config. A host whose mount
+// replaces another asks before it ends that one.
+func CheckConfig(driver Driver, config map[string]string) error {
+	if c, ok := driver.(ConfigChecker); ok {
+		return c.CheckConfig(config)
+	}
+	return nil
+}
+
+// WaitCanceller is implemented by a driver whose operations wait for one
+// another, as they do for a limited number of connections. CancelWaits makes
+// every operation that is waiting, or that would, fail at once, for good: only
+// operations of a later mount of the driver may wait again. It returns without
+// blocking, is safe beside any other call, and leaves operations that are past
+// their wait alone.
+//
+// A mount's end calls it before waiting for anything: what an operation is
+// waiting for may be held by a transfer that only the mount's end releases.
+type WaitCanceller interface {
+	CancelWaits()
+}
+
+func (e *mountEntry) cancelWaits() {
+	if c, ok := e.driver.(WaitCanceller); ok {
+		c.CancelWaits()
+	}
+}
+
+// retire cancels the driver's waits, waits for every lease on the entry to be
+// released, abandons its transfers, then unmounts its driver. The entry is
+// already out of the table, so no lease can follow.
 func (e *mountEntry) retire() error {
+	e.cancelWaits()
 	e.inUse.Lock()
 	defer e.inUse.Unlock()
+	e.transfers.end()
 	return e.driver.Unmount(e.mountID)
 }
 
@@ -164,8 +206,53 @@ func (m *MountManager) Mount(mountID, driverType int, config map[string]string) 
 	return nil
 }
 
-// Unmount removes mountID, waits for its in-flight operations to finish, and
-// unmounts its driver. Other mounts are not affected.
+// Attach records a driver its caller has already mounted under mountID, for
+// a host that holds the driver itself. Transfers open on an entry it replaces
+// are abandoned; no driver is unmounted. The replaced entry's waits are
+// cancelled, unless it holds this same driver.
+func (m *MountManager) Attach(mountID int, driver Driver) {
+	m.mu.Lock()
+	old := m.mounts[mountID]
+	m.mounts[mountID] = &mountEntry{mountID: mountID, driver: driver}
+	m.mu.Unlock()
+	if old != nil {
+		if !sameDriver(old.driver, driver) {
+			old.cancelWaits()
+		}
+		old.abandon()
+	}
+}
+
+// sameDriver compares a and b, which may be of a type that cannot be.
+func sameDriver(a, b Driver) bool {
+	return reflect.ValueOf(a).Comparable() && reflect.ValueOf(b).Comparable() && a == b
+}
+
+// DetachAll removes every mount, waits for the operations in flight and
+// abandons the open transfers, without unmounting any driver: that stays with
+// the caller who attached it.
+func (m *MountManager) DetachAll() {
+	m.mu.Lock()
+	old := m.mounts
+	m.mounts = make(map[int]*mountEntry)
+	m.mu.Unlock()
+	for _, entry := range old {
+		entry.cancelWaits()
+	}
+	for _, entry := range old {
+		entry.abandon()
+	}
+}
+
+func (e *mountEntry) abandon() {
+	e.inUse.Lock()
+	defer e.inUse.Unlock()
+	e.transfers.end()
+}
+
+// Unmount removes mountID, waits for its in-flight operations to finish,
+// abandons its open transfers, and unmounts its driver. Other mounts are not
+// affected.
 func (m *MountManager) Unmount(mountID int) error {
 	m.mu.Lock()
 	entry, ok := m.mounts[mountID]
@@ -182,6 +269,15 @@ func (m *MountManager) Unmount(mountID int) error {
 // driver is not unmounted. ok is false when nothing is mounted under mountID,
 // and release is then a no-op.
 func (m *MountManager) Acquire(mountID int) (driver Driver, release func(), ok bool) {
+	entry, release, ok := m.lease(mountID)
+	if !ok {
+		return nil, release, false
+	}
+	return entry.driver, release, true
+}
+
+// lease is Acquire, handing back the mount's entry.
+func (m *MountManager) lease(mountID int) (*mountEntry, func(), bool) {
 	m.mu.RLock()
 	entry := m.mounts[mountID]
 	m.mu.RUnlock()
@@ -198,7 +294,7 @@ func (m *MountManager) Acquire(mountID int) (driver Driver, release func(), ok b
 		entry.inUse.RUnlock()
 		return nil, func() {}, false
 	}
-	return entry.driver, entry.inUse.RUnlock, true
+	return entry, entry.inUse.RUnlock, true
 }
 
 // Get returns the driver mounted under mountID without leasing it. Nothing

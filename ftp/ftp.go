@@ -9,6 +9,7 @@ package ftp
 
 import (
 	"crypto/tls"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -16,6 +17,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/antimatter-studios/go-networkfs/pkg/api"
@@ -41,7 +43,10 @@ type FTPDriver struct {
 	pass      string
 	rootPath  string
 	ftps      bool
-	client    *goftp.Client
+	client    *pool
+	// waits is the mount's, kept here so that its end can cancel them while a
+	// reconnect replaces client.
+	waits atomic.Pointer[waits]
 	// Per-mount transport counters fed by api.CountingConn. The
 	// host-side IOStatsCollector polls a Snapshot() each tick. For
 	// FTPS we count *ciphertext* on the wire (the conn is wrapped
@@ -59,6 +64,27 @@ func (d *FTPDriver) Name() string {
 // transport counters back through the C ABI.
 func (d *FTPDriver) Stats() *api.MountStats { return d.stats }
 
+// portFrom reads the config's port, or the protocol's own.
+func portFrom(config map[string]string) (int, error) {
+	if config["port"] == "" {
+		return 21, nil
+	}
+	port, err := strconv.Atoi(config["port"])
+	if err != nil {
+		return 0, fmt.Errorf("invalid port %q: must be an integer", config["port"])
+	}
+	return port, nil
+}
+
+// CheckConfig implements api.ConfigChecker.
+func (d *FTPDriver) CheckConfig(config map[string]string) error {
+	if config["host"] == "" {
+		return fmt.Errorf("missing required field 'host' in mount config")
+	}
+	_, err := portFrom(config)
+	return err
+}
+
 // Mount establishes FTP connection.
 //
 // Config expects: host, port, user, pass, root, ftps.
@@ -70,11 +96,10 @@ func (d *FTPDriver) Stats() *api.MountStats { return d.stats }
 // root would only surface on the first listDir() call, which the
 // FileProvider shell catches and turns back into a generic error.
 func (d *FTPDriver) Mount(mountID int, config map[string]string) error {
-	host := config["host"]
-	if host == "" {
-		return fmt.Errorf("missing required field 'host' in mount config")
+	if err := d.CheckConfig(config); err != nil {
+		return err
 	}
-
+	host := config["host"]
 	user := config["user"]
 	pass := config["pass"]
 	rootPath := config["root"]
@@ -82,13 +107,9 @@ func (d *FTPDriver) Mount(mountID int, config map[string]string) error {
 		rootPath = "/"
 	}
 
-	portStr := config["port"]
-	if portStr == "" {
-		portStr = "21"
-	}
-	port, err := strconv.Atoi(portStr)
+	port, err := portFrom(config)
 	if err != nil {
-		return fmt.Errorf("invalid port %q: must be an integer", portStr)
+		return err
 	}
 
 	ftps := config["ftps"] == "true" || config["ftps"] == "1"
@@ -101,8 +122,12 @@ func (d *FTPDriver) Mount(mountID int, config map[string]string) error {
 	d.ftps = ftps
 	d.stats = &api.MountStats{}
 
-	if err := d.connect(); err != nil {
+	ending := newWaits()
+	if err := d.connect(ending); err != nil {
 		return classifyFTPConnectError(err, host, port, user)
+	}
+	if old := d.waits.Swap(ending); old != nil {
+		old.cancel()
 	}
 
 	if _, err := d.client.ReadDir(rootPath); err != nil {
@@ -197,7 +222,9 @@ func classifyFTPPathError(err error, path string) error {
 	return fmt.Errorf("failed to access remote path %q: %v", path, err)
 }
 
-func (d *FTPDriver) connect() error {
+// connect opens a connection pool whose waits end with ending: new ones for a
+// new mount, the mount's own for a reconnect.
+func (d *FTPDriver) connect(ending *waits) error {
 	addr := fmt.Sprintf("%s:%d", d.host, d.port)
 
 	// We always inject our own dial function so the returned net.Conn is
@@ -228,7 +255,8 @@ func (d *FTPDriver) connect() error {
 		// or a wrong password fails at mount rather than at the first
 		// directory listing. This used to be a Getwd() probe here; the
 		// library does it now, and does it without the extra command.
-		EagerConnect: true,
+		EagerConnect:       true,
+		ConnectionsPerHost: maxConnections,
 		DialFunc: func(network, address string) (net.Conn, error) {
 			raw, err := dialer.Dial(network, address)
 			if err != nil {
@@ -254,8 +282,15 @@ func (d *FTPDriver) connect() error {
 		return err
 	}
 
-	d.client = c
+	d.client = newPool(c, ending)
 	return nil
+}
+
+// CancelWaits implements api.WaitCanceller for the wait for a connection.
+func (d *FTPDriver) CancelWaits() {
+	if w := d.waits.Load(); w != nil {
+		w.cancel()
+	}
 }
 
 // Unmount closes FTP connection
@@ -287,7 +322,7 @@ func (d *FTPDriver) withReconnect(op func() error) error {
 	if d.isConnError(err) && d.client != nil {
 		d.client.Close()
 		d.client = nil
-		if retryErr := d.connect(); retryErr != nil {
+		if retryErr := d.connect(d.waits.Load()); retryErr != nil {
 			return retryErr
 		}
 		return op()
@@ -392,8 +427,9 @@ func (d *FTPDriver) OpenFile(mountID int, path string) (io.ReadCloser, error) {
 	// have read part of it — a retry would hand them the beginning of
 	// the file twice.
 	pr, pw := io.Pipe()
+	client := d.client
 	go func() {
-		pw.CloseWithError(d.client.Retrieve(absPath, pw))
+		pw.CloseWithError(client.Retrieve(absPath, pw))
 	}()
 
 	// Block until the first byte arrives or the transfer fails, so that
@@ -440,14 +476,37 @@ func (r *primedReader) Close() error {
 // runs concurrently and the writer feeds it, so a large file costs a
 // pipe buffer.
 type ftpWriter struct {
-	pw   *io.PipeWriter
-	done chan error
-	once sync.Once
-	err  error
+	pw      *io.PipeWriter
+	aborted chan struct{} // closed by Abort
+	done    chan error
+	once    sync.Once
+	err     error
 }
 
 func (w *ftpWriter) Write(p []byte) (int, error) {
 	return w.pw.Write(p)
+}
+
+// errUploadAborted ends the data the server is receiving with a failure, so
+// it is not taken for the whole file.
+var errUploadAborted = errors.New("ftp: upload aborted")
+
+// errMountEnding ends a wait for a connection when the mount ends.
+var errMountEnding = errors.New("ftp: the mount is ending")
+
+// Abort implements api.Aborter. The server has been receiving the file since
+// CreateFile, so what it keeps of it is its own affair. An upload still
+// waiting for a connection is called off instead of waited for.
+func (w *ftpWriter) Abort() error {
+	w.once.Do(func() {
+		close(w.aborted)
+		w.pw.CloseWithError(errUploadAborted)
+		w.err = <-w.done
+		if w.err == nil {
+			w.err = errUploadAborted
+		}
+	})
+	return api.ErrPartialWrite
 }
 
 // Close ends the upload and waits for it to finish.
@@ -471,19 +530,20 @@ func (d *FTPDriver) CreateFile(mountID int, path string) (io.WriteCloser, error)
 
 	absPath := d.rootPath + path
 	pr, pw := io.Pipe()
-	done := make(chan error, 1)
+	w := &ftpWriter{pw: pw, aborted: make(chan struct{}), done: make(chan error, 1)}
+	client := d.client
 
 	// Not through withReconnect, for the same reason as OpenFile: the
 	// pipe can only be read once, so a retry would upload whatever was
 	// left of it rather than the file.
 	go func() {
-		err := d.client.Store(absPath, pr)
+		err := client.Store(absPath, pr, w.aborted)
 		// Unblock any Write still waiting on a pipe nothing is reading.
 		pr.CloseWithError(err)
-		done <- err
+		w.done <- err
 	}()
 
-	return &ftpWriter{pw: pw, done: done}, nil
+	return w, nil
 }
 
 // Mkdir creates a directory
@@ -494,8 +554,7 @@ func (d *FTPDriver) Mkdir(mountID int, path string) error {
 
 	absPath := d.rootPath + path
 	return d.withReconnect(func() error {
-		_, err := d.client.Mkdir(absPath)
-		return err
+		return d.client.Mkdir(absPath)
 	})
 }
 

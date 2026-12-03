@@ -121,14 +121,25 @@ func dropbox_mount(mountID C.int, configJSON *C.char) C.int {
 	if err := jsonFromC(configJSON, &config); err != nil {
 		return -1 // Invalid JSON
 	}
+	connecting.Lock()
+	defer connecting.Unlock()
+	if err := api.CheckConfig(driver, config); err != nil {
+		return 1 // Refused, and the live mount goes on
+	}
+	// A mount replaces the driver's connection, so open transfers end first.
+	mounts.DetachAll()
 	if err := driver.Mount(int(mountID), config); err != nil {
 		return 1 // Mount failed
 	}
+	mounts.Attach(int(mountID), driver)
 	return 0
 }
 
 //export dropbox_unmount
 func dropbox_unmount(mountID C.int) C.int {
+	connecting.Lock()
+	defer connecting.Unlock()
+	mounts.DetachAll()
 	if err := driver.Unmount(int(mountID)); err != nil {
 		return 1
 	}

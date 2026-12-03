@@ -85,7 +85,10 @@ cabi_faults() {   # $1 = driver
     # shellcheck disable=SC2086
     $CC -DDRIVER="$1" -DDRIVER_HEADER="\"lib$1.h\"" -o "$CABI_DIR/drivers/faults_$1" \
         test/cabi/faults.c -I"$CABI_DIR/drivers" "$CABI_DIR/drivers/lib$1.a" $CABI_LDLIBS
-    "$CABI_DIR/drivers/faults_$1"
+    # Not measured. The archive is instrumented, and says so when it has nowhere
+    # to write.
+    mkdir -p "$CABI_DIR/drivers/cov-faults-$1"
+    GOCOVERDIR="$CABI_DIR/drivers/cov-faults-$1" "$CABI_DIR/drivers/faults_$1"
 }
 
 cabi_drivers() {
