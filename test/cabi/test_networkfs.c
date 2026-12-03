@@ -44,8 +44,8 @@ static int checks = 0;
 // EQUALITY, NOT "AT LEAST". A check added without moving the number is an
 // unreviewed change to what this file claims to prove, and it is exactly as
 // interesting as one removed. Raise it in the same commit that adds the check.
-#define EXPECTED_CHECKS_OFFLINE 58
-#define EXPECTED_CHECKS_MOUNTED 116
+#define EXPECTED_CHECKS_OFFLINE 59
+#define EXPECTED_CHECKS_MOUNTED 125
 
 static void check(int cond, const char *what) {
     checks++;
@@ -581,7 +581,7 @@ static void check_streams(int id, const char *path, int abort_status) {
            path, before, after);
     check(small && large && bounded, "a 256 MiB transfer holds bounded memory");
 
-    int64_t live = stream_check_mounted(&streams_abi, id, path, abort_status, check);
+    stream_open live = stream_check_mounted(&streams_abi, id, path, abort_status, check);
     networkfs_remove(id, (char *)path);
     check(networkfs_unmount(id) == 0, "unmount with a transfer open succeeds");
     stream_check_ended(&streams_abi, live, check);

@@ -93,6 +93,8 @@ Passed to `Mount` as `map[string]string` (Go) or a JSON object (C ABI).
   `SkipDir` sentinel like `filepath.WalkDir`; list-failures are
   delivered to the callback so the walk can resume on peer subtrees.
 - `Glob` — pattern matching over `Walk`.
+- `Entries`, `WalkStream`, `WalkSeq`, `GlobSeq` — the streaming forms,
+  over [paged listings](#paged-directory-listings).
 
 ## What works
 
@@ -128,7 +130,11 @@ Passed to `Mount` as `map[string]string` (Go) or a JSON object (C ABI).
   CHANGELOG; no ETA.
 - **`context.Context` in the driver interface** — `api.Driver` methods
   don't take a `ctx`, so there's no way to cancel a hanging RETR or
-  bound a `ListDir` from the caller side. ROADMAP §4.
+  bound a `ListDir` from the caller side. The
+  [streaming listing](#paged-directory-listings) takes one, checked between
+  requests. ROADMAP §4.
+- **Paged listings for FTP, SFTP and WebDAV** — their listing calls return a
+  directory whole, so a streaming listing of one holds all of it.
 - **Random-access reads on the C ABI** — the
   [streaming transfers](#streaming-file-transfers) read a file from its
   start to its end; there is no seek. ROADMAP §3 has the design.
@@ -406,6 +412,54 @@ call sets it to a message to free with `networkfs_free`.
 
 In Go the same transfers are `MountManager.OpenReader` and `OpenWriter`.
 
+### Paged directory listings
+
+`listdir` and `ListDir` return a directory whole. A remote store can hold any
+number of entries, so a listing can be taken in pieces instead.
+
+In C, every archive exports, under its own prefix:
+
+```c
+int networkfs_open_list (int mount_id, const char* path, int64_t* handle, char** err);
+int networkfs_list_next (int64_t handle, int limit, char** out_json, char** err);
+int networkfs_close_list(int64_t handle, char** err);
+```
+
+`list_next` returns `0` with a non-empty JSON array of at most `limit`
+entries (never more than 1000; a `limit` below 1 means 1000), `2` once every
+entry has been returned, or `1`. **Only `2` means the directory was listed
+whole.** A path that cannot be listed is reported by the first `list_next`.
+Free `*out_json` with `networkfs_free`, and release the handle with
+`close_list`, which requests no further page. Unmounting, or mounting the ID
+again, ends the listings open on it, as it does
+[transfers](#streaming-file-transfers).
+
+In Go, `api.ListDirFunc` calls a function for each entry,
+`MountManager.OpenListing` pulls them in batches, and `pkg/fsutil` iterates:
+
+```go
+for entry, err := range fsutil.Entries(ctx, driver, mountID, "/logs") { ... }
+for info, err := range fsutil.WalkSeq(ctx, driver, mountID, "/") { ... }
+for path, err := range fsutil.GlobSeq(ctx, driver, mountID, "/", "**/*.log") { ... }
+```
+
+- **Order** is the backend's. S3 merges objects and common prefixes into key
+  order.
+- **Duplicates:** S3 reports a name that is both a file and a directory once,
+  as the file. Google Drive allows several files of one name, and each is
+  reported.
+- **Cancellation:** a non-nil return from the callback, breaking out of an
+  iterator, or `close_list` requests no further page. `ctx` is checked before
+  each request; a request already sent runs to its end.
+- **Errors** come after the entries that preceded them. A walk reports a
+  directory it could not list, whole or in part, and carries on with its
+  siblings if the callback allows it. `GlobSeq` yields such a failure, where
+  `Glob` passes over it.
+- **Memory:** S3, Google Drive, OneDrive, Dropbox and SMB hold one page of a
+  directory at a time (`api.DirStreamer`), so a walk holds a page for each
+  level it is in. FTP, SFTP and WebDAV list a directory whole before the
+  first entry.
+
 ### Revisions and conditional mutations
 
 A client that edits a remote file other clients can also edit needs the
@@ -555,7 +609,8 @@ int  ftp_listdir(int mount_id, const char* path, char** out_json);
 int  ftp_openfile(int mount_id, const char* path, ByteSlice* out);
 int  ftp_writefile(int mount_id, const char* path, ByteSlice data);
 /* ftp_open_read, _read, _open_write, _write, _commit, _abort, _close:
-   see "Streaming file transfers" */
+   see "Streaming file transfers"; ftp_open_list, _list_next, _close_list:
+   see "Paged directory listings" */
 int  ftp_mkdir(int mount_id, const char* path);
 int  ftp_remove(int mount_id, const char* path);
 int  ftp_rename(int mount_id, const char* old_path, const char* new_path);
@@ -579,7 +634,8 @@ int  networkfs_listdir(int mount_id, const char* path, char** out_json);
 int  networkfs_openfile(int mount_id, const char* path, ByteSlice* out);
 int  networkfs_writefile(int mount_id, const char* path, ByteSlice data);
 /* networkfs_open_read, _read, _open_write, _write, _commit, _abort, _close:
-   see "Streaming file transfers" */
+   see "Streaming file transfers"; networkfs_open_list, _list_next,
+   _close_list: see "Paged directory listings" */
 int  networkfs_mkdir(int mount_id, const char* path);
 int  networkfs_remove(int mount_id, const char* path);
 int  networkfs_rename(int mount_id, const char* old_path, const char* new_path);
@@ -654,7 +710,7 @@ credentials. What it does not cover is noted in
 pkg/api/              - Shared Driver interface + MountManager + errors
 pkg/api/cgo/          - Pure-Go cgo helpers (JSON marshal/unmarshal)
 pkg/api/transport.go  - CountingTransport + MountStats + StatsProvider
-pkg/fsutil/           - Walk, Glob — free functions on top of api.Driver
+pkg/fsutil/           - Walk, Glob and their streaming forms, over api.Driver
 cmd/networkfs/        - Combined dispatcher       -> libnetworkfs.a
 cmd/tui/              - Bubble Tea file browser   -> build/networkfs
 ftp/      ftp/cmd/ftp/           - FTP driver     -> libftp.a

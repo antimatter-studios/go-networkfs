@@ -1,4 +1,4 @@
-// gdrive/cmd/gdrive/stream.go - Streaming transfer exports.
+// gdrive/cmd/gdrive/stream.go - Streaming transfer and listing exports.
 //
 // The same exports are in every archive, copied per binary for the reason
 // main.go gives: cgo types cannot be shared between packages.
@@ -164,5 +164,50 @@ func gdrive_abort(handle C.int64_t, outErr **C.char) C.int {
 //export gdrive_close
 func gdrive_close(handle C.int64_t, outErr **C.char) C.int {
 	status, err := streams.Close(int64(handle))
+	return transferResult(outErr, status, err)
+}
+
+// Opens a paged listing of the directory at path. On 0, *outHandle identifies
+// it, and gdrive_close_list ends it. A path that cannot be listed is reported
+// by the first gdrive_list_next.
+//
+//export gdrive_open_list
+func gdrive_open_list(mountID C.int, path *C.char, outHandle *C.int64_t, outErr **C.char) C.int {
+	return openResult(outHandle, outErr, func() (int64, error) {
+		return streams.OpenList(int(mountID), stringFromC(path))
+	})
+}
+
+// Returns the next entries of a listing, at most limit of them and never more
+// than 1000; a limit below 1 means 1000. Returns:
+//
+//	0  *outJSON is a non-empty JSON array of FileInfo, which the caller frees
+//	   with gdrive_free
+//	1  failure: the entries already returned are real, and the directory has
+//	   not been listed whole
+//	2  the end: every entry has been returned
+//
+// *outJSON is NULL unless this returns 0. The handle stays open until
+// gdrive_close_list, whatever this returns.
+//
+//export gdrive_list_next
+func gdrive_list_next(handle C.int64_t, limit C.int, outJSON **C.char, outErr **C.char) C.int {
+	if outJSON == nil {
+		return transferResult(outErr, api.TransferFailed, errors.New("no result pointer"))
+	}
+	*outJSON = nil
+	entries, status, err := streams.ListNext(int64(handle), int(limit))
+	if status == api.TransferOK {
+		*outJSON = jsonToC(entries)
+	}
+	return transferResult(outErr, status, err)
+}
+
+// Ends a listing, requesting no further page, and releases its handle.
+// Returns 0, or 1 when there is no such listing.
+//
+//export gdrive_close_list
+func gdrive_close_list(handle C.int64_t, outErr **C.char) C.int {
+	status, err := streams.CloseList(int64(handle))
 	return transferResult(outErr, status, err)
 }

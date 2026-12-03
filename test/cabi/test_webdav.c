@@ -37,8 +37,8 @@ static int checks = 0;
 // EQUALITY, NOT "AT LEAST". A check added without moving the number is an
 // unreviewed change to what this file claims to prove, and it is exactly as
 // interesting as one removed. Raise it in the same commit that adds the check.
-#define EXPECTED_CHECKS_OFFLINE 61
-#define EXPECTED_CHECKS_MOUNTED 115
+#define EXPECTED_CHECKS_OFFLINE 62
+#define EXPECTED_CHECKS_MOUNTED 120
 
 static void check(int cond, const char *what) {
     checks++;
@@ -379,7 +379,7 @@ static void test_mounted_round_trip(void) {
     check(webdav_mkdir(id, "/cabi-webdav-dir") == 0, "mkdir of an existing directory succeeds");
     check(webdav_remove(id, "/cabi-webdav-dir") == 0, "remove of the directory succeeds");
 
-    int64_t live = stream_check_mounted(&streams_abi, id, "/cabi-webdav-streamed.bin", 0, check);
+    stream_open live = stream_check_mounted(&streams_abi, id, "/cabi-webdav-streamed.bin", 0, check);
 
     check(webdav_unmount(id) == 0, "unmount succeeds");
     stream_check_ended(&streams_abi, live, check);

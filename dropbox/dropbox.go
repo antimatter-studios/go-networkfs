@@ -272,40 +272,59 @@ func (d *DropboxDriver) Stat(mountID int, path string) (api.FileInfo, error) {
 
 // ListDir returns directory entries
 func (d *DropboxDriver) ListDir(mountID int, path string) ([]api.FileInfo, error) {
+	return api.CollectDir(func(yield func(api.FileInfo) error) error {
+		return d.ListDirFunc(context.Background(), mountID, path, yield)
+	})
+}
+
+// ListDirFunc implements api.DirStreamer, following list_folder's cursor
+// until Dropbox reports no more.
+func (d *DropboxDriver) ListDirFunc(ctx context.Context, mountID int, path string, yield func(api.FileInfo) error) error {
 	if !d.connected || d.client == nil {
-		return nil, api.ErrNotConnected
+		return api.ErrNotConnected
+	}
+	if err := ctx.Err(); err != nil {
+		return err
 	}
 
-	p := dbxPath(path)
-	arg := files.NewListFolderArg(p)
-	res, err := d.client.ListFolder(arg)
+	res, err := d.client.ListFolder(files.NewListFolderArg(dbxPath(path)))
 	if err != nil {
-		return nil, wrapDbxError(err)
+		return wrapDbxError(err)
 	}
-
-	var out []api.FileInfo
-	for _, entry := range res.Entries {
-		switch f := entry.(type) {
-		case *files.FileMetadata:
-			childPath := strings.TrimRight(path, "/") + "/" + f.Name
-			out = append(out, api.FileInfo{
-				Name:    f.Name,
-				Path:    childPath,
-				IsDir:   false,
-				Size:    int64(f.Size),
-				ModTime: f.ServerModified.Unix(),
-			})
-		case *files.FolderMetadata:
-			childPath := strings.TrimRight(path, "/") + "/" + f.Name
-			out = append(out, api.FileInfo{
-				Name:  f.Name,
-				Path:  childPath,
-				IsDir: true,
-				Size:  0,
-			})
+	for {
+		for _, entry := range res.Entries {
+			var info api.FileInfo
+			switch f := entry.(type) {
+			case *files.FileMetadata:
+				info = api.FileInfo{
+					Name:    f.Name,
+					Size:    int64(f.Size),
+					ModTime: f.ServerModified.Unix(),
+				}
+			case *files.FolderMetadata:
+				info = api.FileInfo{Name: f.Name, IsDir: true}
+			default:
+				continue
+			}
+			info.Path = strings.TrimRight(path, "/") + "/" + info.Name
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			if err := yield(info); err != nil {
+				return err
+			}
+		}
+		if !res.HasMore {
+			return nil
+		}
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		res, err = d.client.ListFolderContinue(files.NewListFolderContinueArg(res.Cursor))
+		if err != nil {
+			return wrapDbxError(err)
 		}
 	}
-	return out, nil
 }
 
 // OpenFile returns a reader for file contents

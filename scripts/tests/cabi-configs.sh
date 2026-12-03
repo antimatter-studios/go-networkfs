@@ -21,8 +21,8 @@
 # THIS GUARD NEEDS NO COMPILER AND NO SERVER. `cabi.sh configs` is the config
 # check with the building taken out precisely so it can be driven from here;
 # the floors are read out of the harness sources. What the numbers themselves
-# are worth was measured by running the harnesses both ways — 19 without a
-# config, 40 with, for a plain driver — and recorded beside them in the C.
+# are worth was measured by running the harnesses both ways — 20 without a
+# config, 45 with, for a plain driver — and recorded beside them in the C.
 #
 # Quiet on success: this tier's output is budgeted, so a check that passes
 # prints nothing and only the last line says the file finished.
@@ -128,10 +128,10 @@ else fail "the seven plain driver harnesses share one mounted floor" "$mounted";
 
 # The measured numbers, so a silent edit of either is a failure here and not
 # only in a job that needs six containers to run.
-if [ "$(printf '%s\n' $offline | sort -u)" = "19" ]; then ok
-else fail "the driver harnesses' offline floor is the measured 19" "$offline"; fi
-if [ "$(printf '%s\n' $mounted | sort -u)" = "40" ]; then ok
-else fail "the driver harnesses' mounted floor is the measured 40" "$mounted"; fi
+if [ "$(printf '%s\n' $offline | sort -u)" = "20" ]; then ok
+else fail "the driver harnesses' offline floor is the measured 20" "$offline"; fi
+if [ "$(printf '%s\n' $mounted | sort -u)" = "45" ]; then ok
+else fail "the driver harnesses' mounted floor is the measured 45" "$mounted"; fi
 
 # Each harness with tests of its own pins its own pair, measured the same way:
 # without and with its server. The unified harness links all eight drivers.
@@ -142,8 +142,8 @@ check_floors() { # HARNESS OFFLINE MOUNTED
     if [ "$(awk '/#define EXPECTED_CHECKS_MOUNTED/ {print $3}' "$h")" = "$3" ]; then ok
     else fail "$1's mounted floor is the measured $3" "$(grep EXPECTED_CHECKS_MOUNTED "$h")"; fi
 }
-check_floors test_webdav.c 61 115
-check_floors test_networkfs.c 58 116
+check_floors test_webdav.c 62 120
+check_floors test_networkfs.c 59 125
 
 # --- CI reaches the harnesses at all. --------------------------------------
 #

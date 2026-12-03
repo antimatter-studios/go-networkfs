@@ -57,19 +57,23 @@ func AbortWrite(writer io.WriteCloser) error {
 	return errors.Join(ErrPartialWrite, writer.Close())
 }
 
-// transferSet is the transfers open on one mount. Operations on them hold
-// gate for reading; ending the mount holds it for writing, so a transfer is
-// never torn down under a read or a write.
+// openOnMount is something a caller holds open on a mount: a transfer or a
+// listing. abandon releases it because its mount is ending.
+type openOnMount interface{ abandon() }
+
+// transferSet is what is open on one mount. Operations on its members hold
+// gate for reading; ending the mount holds it for writing, so nothing is torn
+// down under an operation.
 type transferSet struct {
 	gate sync.RWMutex
 
 	mu    sync.Mutex
 	ended bool
-	open  map[*Transfer]struct{}
+	open  map[openOnMount]struct{}
 }
 
 // add records t, unless the mount has already ended.
-func (s *transferSet) add(t *Transfer) bool {
+func (s *transferSet) add(t openOnMount) bool {
 	s.gate.RLock()
 	defer s.gate.RUnlock()
 	s.mu.Lock()
@@ -78,20 +82,21 @@ func (s *transferSet) add(t *Transfer) bool {
 		return false
 	}
 	if s.open == nil {
-		s.open = make(map[*Transfer]struct{})
+		s.open = make(map[openOnMount]struct{})
 	}
 	s.open[t] = struct{}{}
 	return true
 }
 
-func (s *transferSet) remove(t *Transfer) {
+func (s *transferSet) remove(t openOnMount) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	delete(s.open, t)
 }
 
-// end waits for the operations in progress, then abandons every open
-// transfer: downloads are closed and uploads aborted, never committed.
+// end waits for the operations in progress, then abandons everything open:
+// downloads are closed, listings stopped, and uploads aborted, never
+// committed.
 func (s *transferSet) end() {
 	s.gate.Lock()
 	defer s.gate.Unlock()
@@ -100,11 +105,15 @@ func (s *transferSet) end() {
 	s.open, s.ended = nil, true
 	s.mu.Unlock()
 	for t := range open {
-		t.mu.Lock()
-		t.revoked = true
-		t.abandoned = t.release()
-		t.mu.Unlock()
+		t.abandon()
 	}
+}
+
+func (t *Transfer) abandon() {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.revoked = true
+	t.abandoned = t.release()
 }
 
 // Transfer is one file open for reading or for writing. Open one with
@@ -371,14 +380,19 @@ const (
 type Handles struct {
 	manager *MountManager
 
-	mu   sync.Mutex
-	last int64
-	open map[int64]*Transfer
+	mu       sync.Mutex
+	last     int64
+	open     map[int64]*Transfer
+	listings map[int64]*Listing
 }
 
 // NewHandles numbers transfers on the mounts of manager.
 func NewHandles(manager *MountManager) *Handles {
-	return &Handles{manager: manager, open: make(map[int64]*Transfer)}
+	return &Handles{
+		manager:  manager,
+		open:     make(map[int64]*Transfer),
+		listings: make(map[int64]*Listing),
+	}
 }
 
 func (h *Handles) put(t *Transfer, err error) (int64, error) {

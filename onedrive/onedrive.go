@@ -163,17 +163,26 @@ func (d *OneDriveDriver) Stat(mountID int, path string) (api.FileInfo, error) {
 }
 
 func (d *OneDriveDriver) ListDir(mountID int, path string) ([]api.FileInfo, error) {
+	return api.CollectDir(func(yield func(api.FileInfo) error) error {
+		return d.ListDirFunc(context.Background(), mountID, path, yield)
+	})
+}
+
+// ListDirFunc implements api.DirStreamer.
+func (d *OneDriveDriver) ListDirFunc(ctx context.Context, mountID int, path string, yield func(api.FileInfo) error) error {
 	if !d.connected {
-		return nil, api.ErrNotConnected
+		return api.ErrNotConnected
 	}
 	p := fsutil.NormPath(path)
 	next := d.itemURL(p, "/children") + "?$top=1000"
 
-	var out []api.FileInfo
 	for next != "" {
-		resp, err := d.do(context.Background(), "GET", next, nil, nil)
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		resp, err := d.do(ctx, "GET", next, nil, nil)
 		if err != nil {
-			return nil, err
+			return err
 		}
 		var page struct {
 			Value    []driveItem `json:"value"`
@@ -182,16 +191,24 @@ func (d *OneDriveDriver) ListDir(mountID int, path string) ([]api.FileInfo, erro
 		err = json.NewDecoder(bodylimit.MetadataReader(resp.Body)).Decode(&page)
 		resp.Body.Close()
 		if err != nil {
-			return nil, err
+			return err
 		}
 		for i := range page.Value {
 			child := &page.Value[i]
 			childPath := joinPath(p, child.Name)
-			out = append(out, child.toFileInfo(childPath))
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			if err := yield(child.toFileInfo(childPath)); err != nil {
+				return err
+			}
+		}
+		if page.NextLink == next {
+			return fmt.Errorf("onedrive: listing %s repeats its next link", p)
 		}
 		next = page.NextLink
 	}
-	return out, nil
+	return nil
 }
 
 // OpenFile streams the file contents. The Graph /content endpoint responds
