@@ -133,6 +133,22 @@ type mountEntry struct {
 	transfers transferSet
 }
 
+// ConfigChecker is implemented by a driver that can refuse a config without
+// the server. CheckConfig returns what Mount would refuse config with, and
+// touches neither the driver nor the network.
+type ConfigChecker interface {
+	CheckConfig(config map[string]string) error
+}
+
+// CheckConfig asks driver whether it would refuse config. A host whose mount
+// replaces another asks before it ends that one.
+func CheckConfig(driver Driver, config map[string]string) error {
+	if c, ok := driver.(ConfigChecker); ok {
+		return c.CheckConfig(config)
+	}
+	return nil
+}
+
 // WaitCanceller is implemented by a driver whose operations wait for one
 // another, as they do for a limited number of connections. CancelWaits makes
 // every operation that is waiting, or that would, fail at once, for good: only

@@ -20,3 +20,11 @@ func TestConcurrentMounts(t *testing.T) {
 		return old
 	}, config, smb_mount, smb_unmount)
 }
+
+func TestARefusedMountLeavesTheLiveOne(t *testing.T) {
+	empty := stringToC(`{}`)
+	defer smb_free(empty)
+	bad := stringToC(`{"host":"h","share":"s","port":"x"}`)
+	defer smb_free(bad)
+	streamtest.RefusedMount(t, mounts, streams, smb_mount, empty, bad)
+}

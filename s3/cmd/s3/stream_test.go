@@ -20,3 +20,11 @@ func TestConcurrentMounts(t *testing.T) {
 		return old
 	}, config, s3_mount, s3_unmount)
 }
+
+func TestARefusedMountLeavesTheLiveOne(t *testing.T) {
+	empty := stringToC(`{}`)
+	defer s3_free(empty)
+	bad := stringToC(`{"endpoint":"not an endpoint","bucket":"b","access_key_id":"a","secret_access_key":"s"}`)
+	defer s3_free(bad)
+	streamtest.RefusedMount(t, mounts, streams, s3_mount, empty, bad)
+}

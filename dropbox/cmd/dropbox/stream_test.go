@@ -20,3 +20,9 @@ func TestConcurrentMounts(t *testing.T) {
 		return old
 	}, config, dropbox_mount, dropbox_unmount)
 }
+
+func TestARefusedMountLeavesTheLiveOne(t *testing.T) {
+	empty := stringToC(`{}`)
+	defer dropbox_free(empty)
+	streamtest.RefusedMount(t, mounts, streams, dropbox_mount, empty)
+}

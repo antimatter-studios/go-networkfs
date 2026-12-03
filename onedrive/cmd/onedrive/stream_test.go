@@ -20,3 +20,9 @@ func TestConcurrentMounts(t *testing.T) {
 		return old
 	}, config, onedrive_mount, onedrive_unmount)
 }
+
+func TestARefusedMountLeavesTheLiveOne(t *testing.T) {
+	empty := stringToC(`{}`)
+	defer onedrive_free(empty)
+	streamtest.RefusedMount(t, mounts, streams, onedrive_mount, empty)
+}

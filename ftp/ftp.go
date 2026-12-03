@@ -64,6 +64,27 @@ func (d *FTPDriver) Name() string {
 // transport counters back through the C ABI.
 func (d *FTPDriver) Stats() *api.MountStats { return d.stats }
 
+// portFrom reads the config's port, or the protocol's own.
+func portFrom(config map[string]string) (int, error) {
+	if config["port"] == "" {
+		return 21, nil
+	}
+	port, err := strconv.Atoi(config["port"])
+	if err != nil {
+		return 0, fmt.Errorf("invalid port %q: must be an integer", config["port"])
+	}
+	return port, nil
+}
+
+// CheckConfig implements api.ConfigChecker.
+func (d *FTPDriver) CheckConfig(config map[string]string) error {
+	if config["host"] == "" {
+		return fmt.Errorf("missing required field 'host' in mount config")
+	}
+	_, err := portFrom(config)
+	return err
+}
+
 // Mount establishes FTP connection.
 //
 // Config expects: host, port, user, pass, root, ftps.
@@ -75,11 +96,10 @@ func (d *FTPDriver) Stats() *api.MountStats { return d.stats }
 // root would only surface on the first listDir() call, which the
 // FileProvider shell catches and turns back into a generic error.
 func (d *FTPDriver) Mount(mountID int, config map[string]string) error {
-	host := config["host"]
-	if host == "" {
-		return fmt.Errorf("missing required field 'host' in mount config")
+	if err := d.CheckConfig(config); err != nil {
+		return err
 	}
-
+	host := config["host"]
 	user := config["user"]
 	pass := config["pass"]
 	rootPath := config["root"]
@@ -87,13 +107,9 @@ func (d *FTPDriver) Mount(mountID int, config map[string]string) error {
 		rootPath = "/"
 	}
 
-	portStr := config["port"]
-	if portStr == "" {
-		portStr = "21"
-	}
-	port, err := strconv.Atoi(portStr)
+	port, err := portFrom(config)
 	if err != nil {
-		return fmt.Errorf("invalid port %q: must be an integer", portStr)
+		return err
 	}
 
 	ftps := config["ftps"] == "true" || config["ftps"] == "1"

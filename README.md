@@ -401,7 +401,8 @@ call sets it to a message to free with `networkfs_free`.
   later calls say the mount was unmounted. Still release the handle, with
   `close` or `abort`. In a per-driver archive other than WebDAV's, which
   holds one connection, any mount or unmount ends every open transfer, and a
-  transfer opens only on the mounted ID.
+  transfer opens only on the mounted ID. A mount refused for its config alone
+  ends nothing.
 
 In Go the same transfers are `MountManager.OpenReader` and `OpenWriter`.
 

@@ -20,3 +20,11 @@ func TestConcurrentMounts(t *testing.T) {
 		return old
 	}, config, ftp_mount, ftp_unmount)
 }
+
+func TestARefusedMountLeavesTheLiveOne(t *testing.T) {
+	empty := stringToC(`{}`)
+	defer ftp_free(empty)
+	bad := stringToC(`{"host":"h","port":"x"}`)
+	defer ftp_free(bad)
+	streamtest.RefusedMount(t, mounts, streams, ftp_mount, empty, bad)
+}
