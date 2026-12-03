@@ -476,8 +476,9 @@ jobs:
       # Only a run that restored nothing, or only a cache of an older hash,
       # saves: the upload of a warm run's
       # 230MB took 2m32s of what was then a five-minute budget and added nothing.
+      # A queue run never saves: no other run can read what it saved.
       - uses: actions/cache/save@v4
-        if: always() && (steps.gocache.outputs.cache-matched-key == '' || !contains(steps.gocache.outputs.cache-matched-key, hashFiles('go.mod', 'go.sum', '.github/docker/testrunner/Dockerfile')))
+        if: always() && github.event_name != 'merge_group' && (steps.gocache.outputs.cache-matched-key == '' || !contains(steps.gocache.outputs.cache-matched-key, hashFiles('go.mod', 'go.sum', '.github/docker/testrunner/Dockerfile')))
         with:
           path: .ci-cache/go-networkfs
           key: ${{ runner.os }}-${{ runner.arch }}-networkfs-integration-${{ hashFiles('go.mod', 'go.sum', '.github/docker/testrunner/Dockerfile') }}-${{ github.run_id }}
