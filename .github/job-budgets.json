@@ -1,57 +1,8 @@
 {
   "measured_at": "2026-11-16T16:57:11.858826+00:00",
-  "method": "Ten most recent successful runs per workflow across branches, plus the antimatter-vps and homelab runs of a job the runner gate may place there. Successful jobs only; elapsed time from first executed step start to last executed step completion, excluding runner queue time. Matrix variants and runners averaged independently; a job's budget is the largest, because the pick is made per run and the budget must cover whichever runner it gets. max(5, ceil(mean_seconds * 1.5 / 60)). Failed, cancelled and skipped jobs never increase budgets, with one reviewed exception recorded here: a job killed at its budget while every one of its steps had already concluded success (run 44308179842, test and lint on antimatter-vps-linux-x64) is not a hang -- its elapsed time is a floor for that runner, and the budget is the formula applied to it. Reusable timeout verified in the called workflow at its exact SHA; a reusable workflow in this repository is verified in place, at the commit the caller lands on. A gate job (`<job>-gate`, on antimatter-vps-gate) runs one `runner-gate pick` and nothing else; the runner gate's design fixes its limit at one minute, so it is recorded as \"gate\": true with no samples, and the guard holds it to timeout-minutes: 1 on that runner alone. test and build-archives became one job per platform (test-linux, test-macos, archives-linux, archives-macos), each keeping its platform's samples from the matrix job. The Linux checks became one job, `checks`, before it had run: its sample is derived from measured jobs, not from a run of it -- the four old jobs of one run added, taken from the slowest such run of the 54 successful ones among the last 70 (run 44524179470: lint 55 s, govulncheck 30 s, test 434 s, c-archive 328 s) -- and is to be replaced by the job's own runs.",
+  "method": "Ten most recent successful runs per workflow across branches, plus the antimatter-vps and homelab runs of a job the runner gate may place there. Successful jobs only; elapsed time from first executed step start to last executed step completion, excluding runner queue time. Matrix variants and runners averaged independently; a job's budget is the largest, because the pick is made per run and the budget must cover whichever runner it gets. max(5, ceil(mean_seconds * 1.5 / 60)). Failed, cancelled and skipped jobs never increase budgets, with one reviewed exception recorded here: a job killed at its budget while every one of its steps had already concluded success (run 44308179842, test and lint on antimatter-vps-linux-x64) is not a hang -- its elapsed time is a floor for that runner, and the budget is the formula applied to it. Reusable timeout verified in the called workflow at its exact SHA; a reusable workflow in this repository is verified in place, at the commit the caller lands on. A gate job (`<job>-gate`, on antimatter-vps-gate) runs one `runner-gate pick` and nothing else; the runner gate's design fixes its limit at one minute, so it is recorded as \"gate\": true with no samples, and the guard holds it to timeout-minutes: 1 on that runner alone. test and build-archives became one job per platform (test-linux, test-macos, archives-linux, archives-macos), each keeping its platform's samples from the matrix job. The Linux checks became one job, `checks`, before it had run: its sample is derived from measured jobs, not from a run of it -- the four old jobs of one run added, taken from the slowest such run of the 54 successful ones among the last 70 (run 44524179470: lint 55 s, govulncheck 30 s, test 434 s, c-archive 328 s) -- and is to be replaced by the job's own runs. archives-macos is steps of test-macos: its samples (mean 41 seconds) are gone from here, and the two together stay under the five-minute floor.",
   "workflows": {
     "ci.yml": {
-      "archives-macos": {
-        "samples": {
-          "c-archive builds (macos-latest)": [
-            {
-              "run_id": 43876553785,
-              "seconds": 45
-            },
-            {
-              "run_id": 43876635012,
-              "seconds": 46
-            },
-            {
-              "run_id": 43876356114,
-              "seconds": 59
-            },
-            {
-              "run_id": 43876356505,
-              "seconds": 30
-            },
-            {
-              "run_id": 43876356047,
-              "seconds": 16
-            },
-            {
-              "run_id": 43876616534,
-              "seconds": 50
-            },
-            {
-              "run_id": 43876635080,
-              "seconds": 24
-            },
-            {
-              "run_id": 43876563881,
-              "seconds": 43
-            },
-            {
-              "run_id": 43876671533,
-              "seconds": 38
-            },
-            {
-              "run_id": 43876357988,
-              "seconds": 62
-            }
-          ]
-        }
-      },
-      "archives-macos-gate": {
-        "gate": true
-      },
       "changes": {
         "samples": {
           "changes (does this need the full pipeline?)": [
@@ -154,7 +105,7 @@
         "temporary": {
           "minutes": 15,
           "reason": "To measure one whole run on a busy homelab: runs 46964417627 and 46977819182 were healthy and were cut at 7 minutes, after 300 and 320 s of server start.",
-          "remove": "When the integration job of pull request 158 has concluded success on a homelab-linux-x64 runner: the follow-up commit removes this entry and temporaryJob's exception in scripts/ci-job-budgets/main.go, and records that run's ID and seconds in the samples here and in approvedSamples."
+          "remove": "When the integration job of a run of main, or of a pull request based on it, has concluded success on a homelab-linux-x64 runner after pull request 158 merged: the follow-up commit removes this entry and temporaryJob's exception in scripts/ci-job-budgets/main.go, and records that run's ID and seconds in the samples here and in approvedSamples."
         },
         "samples": {
           "integration (containerised)": [

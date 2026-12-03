@@ -160,6 +160,9 @@ jobs:
     steps: [{ id: pick, run: runner-gate pick macos-arm64 }]
 
   test-macos:
+    # ONE MAC JOB. GitHub has too few Macs, and a job that gets none is cancelled,
+    # so the c-archive builds are steps of this one. A check runs whatever
+    # happened to the one before it; scripts/tests/one-mac-job.sh holds the list.
     name: test (macos-latest)
     needs: [changes, test-macos-gate]
     if: needs.changes.outputs.code == 'true' && github.event_name != 'merge_group'
@@ -187,27 +190,48 @@ jobs:
       - name: install chore
         run: scripts/ci-install-chore.sh
 
+      - name: ready to check
+        id: ready
+        run: go version
+
       - name: chore deps:verify
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
         run: chore deps:verify
 
       - name: chore vet
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
         run: chore vet
 
       # The pinned rust-fs-core beside this checkout: `chore test:native` and
       # `chore test:scripts` both run rust-fs-core's tier.sh in place from it.
       - name: chore siblings
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
         run: chore siblings
 
       # BOTH platforms, because the guards are shell, where the platforms
       # differ: macOS runners ship bash 3.2. A guard that only ever ran on ubuntu would be a guard that
       # had never met half the machines this repository is developed on.
       - name: chore test:scripts
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
         run: chore test:scripts
 
       # Quiet: one verdict line naming tmp/logs/native.log, which is uploaded
       # below. A failure names that log, which is in the artifact.
       - name: chore test:native
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
         run: chore test:native
+
+      # `archives:host`, not `archives`: the shipping task cross-builds for
+      # darwin because its consumer is a macOS app, and what this step is for is
+      # that the c-archive path still links on the machine it is running on.
+      # One task, nine archives.
+      - name: chore archives:host
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
+        run: chore archives:host
+
+      - name: chore tui
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
+        run: chore tui
 
       # BOTH platforms, because the log is where the detail went. A tier that
       # breaches its output budget says how big it was and nothing about what
@@ -459,58 +483,11 @@ jobs:
             coverage.out
             tmp/logs/
 
-  archives-macos-gate:
-    needs: changes
-    if: needs.changes.outputs.code == 'true' && github.event_name != 'merge_group'
-    runs-on: antimatter-vps-gate
-    timeout-minutes: 1
-    outputs: { runner: "${{ steps.pick.outputs.runner }}" }
-    steps: [{ id: pick, run: runner-gate pick macos-arm64 }]
-
-  archives-macos:
-    name: c-archive builds (macos-latest)
-    needs: [changes, archives-macos-gate]
-    if: needs.changes.outputs.code == 'true' && github.event_name != 'merge_group'
-    runs-on: ${{ needs.archives-macos-gate.outputs.runner }}
-    timeout-minutes: 5
-    steps:
-      - uses: actions/checkout@v4
-
-      # The antimatter-vps image is not GitHub's: cgo needs a C compiler.
-      - name: C toolchain for the gated runner
-        if: runner.os == 'Linux'
-        run: command -v gcc >/dev/null || { sudo apt-get update && sudo apt-get install -y build-essential; }
-
-      # The antimatter-vps image has no Go in its tool cache: extracting it there
-      # first spares setup-go a minute-long copy into the cache (issue #121).
-      - name: Go in the tool cache for the gated runner
-        if: runner.os == 'Linux'
-        run: scripts/ci-go-toolcache.sh
-
-      - uses: actions/setup-go@v5
-        with:
-          go-version-file: go.mod
-          cache: true
-
-      - name: install chore
-        run: scripts/ci-install-chore.sh
-
-      # `archives:host`, not `archives`: the shipping task cross-builds for
-      # darwin because its consumer is a macOS app, and what this job is for is
-      # that the c-archive path still links on the machine it is running on.
-      # One task, nine archives — the nine `go build` steps this replaced could
-      # drift from the driver list and did not check it.
-      - name: chore archives:host
-        run: chore archives:host
-
-      - name: chore tui
-        run: chore tui
-
   # ci-ok runs `if: always()`, so its gate does too, and ci-ok falls back to
   # ubuntu-24.04 when the gate gave no answer: an empty runs-on never starts,
   # and the one required check would never report.
   ci-ok-gate:
-    needs: [changes-gate, changes, checks-gate, checks, test-macos-gate, test-macos, integration-gate, integration, archives-macos-gate, archives-macos]
+    needs: [changes-gate, changes, checks-gate, checks, test-macos-gate, test-macos, integration-gate, integration]
     if: always()
     runs-on: antimatter-vps-gate
     timeout-minutes: 1
@@ -526,7 +503,7 @@ jobs:
     # other jobs, judged from `needs` as a whole, so a job added to `needs:`
     # is judged without editing this step.
     if: always()
-    needs: [changes-gate, changes, checks-gate, checks, test-macos-gate, test-macos, integration-gate, integration, archives-macos-gate, archives-macos, ci-ok-gate]
+    needs: [changes-gate, changes, checks-gate, checks, test-macos-gate, test-macos, integration-gate, integration, ci-ok-gate]
     runs-on: ${{ needs.ci-ok-gate.outputs.runner || 'ubuntu-24.04' }}
     timeout-minutes: 5
     # actions: read lists this run's jobs, so a failed gate can say which of
@@ -550,7 +527,7 @@ jobs:
           echo "$NEEDS" | jq -r 'to_entries[] | "\(.key): \(.value.result)"'
           echo "code changed: $CODE"
           bad="$(echo "$NEEDS" | jq -r --arg code "$CODE" --arg event "$EVENT" '
-            ["test-macos-gate", "test-macos", "archives-macos-gate", "archives-macos"] as $macos
+            ["test-macos-gate", "test-macos"] as $macos
             | [to_entries[]
                | select(.value.result != "success")
                | select($code != "false" or .value.result != "skipped")

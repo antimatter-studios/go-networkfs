@@ -59,7 +59,7 @@ for job in checks checks-gate; do
         fail "$job must run on every event; its steps carry the changes job's answer" "if: $got"
     fi
 done
-for job in test-macos test-macos-gate archives-macos archives-macos-gate; do
+for job in test-macos test-macos-gate; do
     if ! has_job "$job"; then
         fail "$WF has no job $job"
         continue
@@ -158,7 +158,7 @@ if ! run_gate "$passing" 1; then
 fi
 
 # 2c. A merge group skips the macOS jobs, and only those, only there.
-merge_ok='{"test-linux":{"result":"success"},"test-macos-gate":{"result":"skipped"},"test-macos":{"result":"skipped"},"archives-macos-gate":{"result":"skipped"},"archives-macos":{"result":"skipped"}}'
+merge_ok='{"test-linux":{"result":"success"},"test-macos-gate":{"result":"skipped"},"test-macos":{"result":"skipped"}}'
 if ! run_gate "$merge_ok" 1 merge_group; then
     fail "ci-ok failed a merge group that skipped only the macOS jobs" "$(tail -3 "$sandbox/out")"
 fi

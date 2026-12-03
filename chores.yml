@@ -375,7 +375,7 @@ tasks:
     # a merge group (#120); ci-ok still needs them and accepts that skip there
     # and nowhere else.
     env:
-      CI_GATE_NON_GATING: ci-ok-gate test-macos-gate test-macos archives-macos-gate archives-macos
+      CI_GATE_NON_GATING: ci-ok-gate test-macos-gate test-macos
     cmds:
       - bash ../rust-fs-core/scripts/family-check.sh
       - bash ../rust-fs-core/scripts/ci-gate.sh
