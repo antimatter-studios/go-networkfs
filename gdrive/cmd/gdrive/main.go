@@ -118,6 +118,8 @@ func gdrive_mount(mountID C.int, configJSON *C.char) C.int {
 	if err := jsonFromC(configJSON, &config); err != nil {
 		return -1
 	}
+	connecting.Lock()
+	defer connecting.Unlock()
 	// A mount replaces the driver's connection, so open transfers end first.
 	mounts.DetachAll()
 	if err := driver.Mount(int(mountID), config); err != nil {
@@ -129,6 +131,8 @@ func gdrive_mount(mountID C.int, configJSON *C.char) C.int {
 
 //export gdrive_unmount
 func gdrive_unmount(mountID C.int) C.int {
+	connecting.Lock()
+	defer connecting.Unlock()
 	mounts.DetachAll()
 	if err := driver.Unmount(int(mountID)); err != nil {
 		return 1

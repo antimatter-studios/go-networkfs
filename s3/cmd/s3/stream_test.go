@@ -4,8 +4,19 @@ import (
 	"testing"
 
 	"github.com/antimatter-studios/go-networkfs/internal/streamtest"
+	"github.com/antimatter-studios/go-networkfs/pkg/api"
 )
 
 func TestARefusedBufferFailsItsTransfer(t *testing.T) {
 	streamtest.BadBuffer(t, mounts, streams, s3_write, s3_commit, s3_read)
+}
+
+func TestConcurrentMounts(t *testing.T) {
+	config := stringToC("{}")
+	defer s3_free(config)
+	streamtest.ConcurrentMounts(t, mounts, func(d api.Driver) api.Driver {
+		old := driver
+		driver = d
+		return old
+	}, config, s3_mount, s3_unmount)
 }

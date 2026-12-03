@@ -15,6 +15,7 @@ import "C"
 import (
 	"errors"
 	"math"
+	"sync"
 	"unsafe"
 
 	"github.com/antimatter-studios/go-networkfs/pkg/api"
@@ -26,6 +27,11 @@ var (
 	mounts  = api.NewMountManager()
 	streams = api.NewHandles(mounts)
 )
+
+// connecting is held across a whole ftp_mount or ftp_unmount. The driver has
+// one connection, so a mount overtaken by another would otherwise attach its
+// ID to the other's connection.
+var connecting sync.Mutex
 
 // transferBuffer views a caller's buffer, after checking that its length can
 // be represented and that a nonzero length comes with a pointer.
