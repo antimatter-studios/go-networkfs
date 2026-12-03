@@ -648,11 +648,9 @@ the same evidence:
 
 | Job | Runs |
 |---|---|
-| `test (ubuntu-latest)`, `test (macos-latest)` | `chore deps:verify`, `chore vet`, `chore test:native`; on macOS also `chore archives:host`, `chore tui` |
+| `checks (lint, govulncheck, c-archive, test)` | `chore lint` (gofmt -s + the pinned golangci-lint), `chore vulncheck`, `chore deps:verify`, `chore vet`, `chore test:scripts`, `chore test:native`, `chore archives:host`, `chore tui` |
+| `test (macos-latest)` | `chore deps:verify`, `chore vet`, `chore test:scripts`, `chore test:native`, `chore archives:host`, `chore tui` |
 | `integration (containerised)` | `chore test` — eleven servers, every tagged integration test, the C ABI harnesses, and the coverage profile that includes them |
-| `lint` | `chore tools`, `chore lint` (gofmt -s + the pinned golangci-lint) |
-| `govulncheck` | `chore tools`, `chore vulncheck` |
-| `c-archive builds (ubuntu-latest)` | `chore archives:host`, `chore tui` |
 
 The one required check is `ci-ok`, which needs every job above; a job added
 here goes into its `needs:` too, and `chore lint` fails until it does.

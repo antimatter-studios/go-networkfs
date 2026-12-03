@@ -23,7 +23,7 @@ grep -qxF '    runs-on: ${{ needs.test-macos-gate.outputs.runner }}' <<<"$job" |
 readers="$(awk '/^  [a-z]/ { name = $1 } /test-macos-gate/ && name != "test-macos-gate:" { print name }' <<<"$code" | sort -u | tr '\n' ' ')"
 [ "$readers" = "ci-ok-gate: ci-ok: test-macos: " ] || [ "$readers" = "ci-ok: ci-ok-gate: test-macos: " ] || fail "other jobs read the Mac gate: $readers"
 # The checks hang on the ready step: it has no condition, and runs when all is set up.
-ready="$(awk '$0 == "      - name: ready to check" { on = 1 } on && /^$/ { exit } on' <<<"$job")"
+ready="$(awk '$0 == "      - name: ready to check" { on = 1 } on && /^ *$/ { next } on && started && /^      [-#]/ { exit } on { print; started = 1 }' <<<"$job")"
 [ "$ready" = "$(printf '      - name: ready to check\n        id: ready\n        run: go version')" ] || fail "the ready step is not the plain one"
 order="$(grep -nE '^      - uses: actions/setup-go@|^        run: scripts/ci-install-chore.sh$|^        id: ready$|^        run: chore ' <<<"$job" |
     sed -E 's/^[0-9]+://; s/^ *(- )?//; s/^uses: actions\/setup-go@.*/go/; s/^run: scripts.*/chore/; s/^id: //; s/^run: chore .*/check/' | uniq | tr '\n' ' ')"
@@ -57,6 +57,8 @@ a check stops after a failure|s/!cancelled() && steps.ready/success() \&\& steps
 a failure is forgiven|s/^        id: ready$/&\n        continue-on-error: true/
 the ready step never runs|s/^        id: ready$/&\n        if: ${{ false }}/
 the ready step is told not to run|s/^        id: ready$/&\n        if: github.event_name == 'never'/
+the ready step never runs, after a blank line|s/^        id: ready$/&\n\n        if: ${{ false }}/
+the ready step never runs, at its end|s/^        run: go version$/&\n\n        if: ${{ false }}/
 the ready step does nothing|s/^        run: go version$/        run: "true"/
 ready comes before the setup|s/^      - name: install chore$/      - name: ready to check\n        id: ready\n        run: go version\n\n&/;/^      - name: ready to check$/,/^        run: go version$/d
 ready comes before Go|s/^      - uses: actions.setup-go@v5$/      - name: ready to check\n        id: ready\n        run: go version\n\n&/;/^      - name: ready to check$/,/^        run: go version$/d
