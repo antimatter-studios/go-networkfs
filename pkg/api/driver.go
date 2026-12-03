@@ -132,10 +132,29 @@ type mountEntry struct {
 	transfers transferSet
 }
 
-// retire waits for every lease on the entry to be released, abandons its
-// transfers, then unmounts its driver. The entry is already out of the table,
-// so no lease can follow.
+// WaitCanceller is implemented by a driver whose operations wait for one
+// another, as they do for a limited number of connections. CancelWaits makes
+// every operation that is waiting, or that would, fail at once, until the
+// driver is mounted again. It returns without blocking, is safe beside any
+// other call, and leaves operations that are past their wait alone.
+//
+// A mount's end calls it before waiting for anything: what an operation is
+// waiting for may be held by a transfer that only the mount's end releases.
+type WaitCanceller interface {
+	CancelWaits()
+}
+
+func (e *mountEntry) cancelWaits() {
+	if c, ok := e.driver.(WaitCanceller); ok {
+		c.CancelWaits()
+	}
+}
+
+// retire cancels the driver's waits, waits for every lease on the entry to be
+// released, abandons its transfers, then unmounts its driver. The entry is
+// already out of the table, so no lease can follow.
 func (e *mountEntry) retire() error {
+	e.cancelWaits()
 	e.inUse.Lock()
 	defer e.inUse.Unlock()
 	e.transfers.end()
@@ -171,7 +190,8 @@ func (m *MountManager) Mount(mountID, driverType int, config map[string]string) 
 
 // Attach records a driver its caller has already mounted under mountID, for
 // a host that holds the driver itself. Transfers open on an entry it replaces
-// are abandoned; no driver is unmounted.
+// are abandoned; no driver is unmounted. A driver that is attached already
+// must be detached before it is mounted again.
 func (m *MountManager) Attach(mountID int, driver Driver) {
 	m.mu.Lock()
 	old := m.mounts[mountID]
@@ -196,6 +216,7 @@ func (m *MountManager) DetachAll() {
 }
 
 func (e *mountEntry) abandon() {
+	e.cancelWaits()
 	e.inUse.Lock()
 	defer e.inUse.Unlock()
 	e.transfers.end()

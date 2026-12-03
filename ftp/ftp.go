@@ -43,6 +43,7 @@ type FTPDriver struct {
 	rootPath  string
 	ftps      bool
 	client    *pool
+	waits     waits
 	// Per-mount transport counters fed by api.CountingConn. The
 	// host-side IOStatsCollector polls a Snapshot() each tick. For
 	// FTPS we count *ciphertext* on the wire (the conn is wrapped
@@ -71,6 +72,7 @@ func (d *FTPDriver) Stats() *api.MountStats { return d.stats }
 // root would only surface on the first listDir() call, which the
 // FileProvider shell catches and turns back into a generic error.
 func (d *FTPDriver) Mount(mountID int, config map[string]string) error {
+	d.waits.reset()
 	host := config["host"]
 	if host == "" {
 		return fmt.Errorf("missing required field 'host' in mount config")
@@ -256,9 +258,12 @@ func (d *FTPDriver) connect() error {
 		return err
 	}
 
-	d.client = newPool(c)
+	d.client = newPool(c, &d.waits)
 	return nil
 }
+
+// CancelWaits implements api.WaitCanceller for the wait for a connection.
+func (d *FTPDriver) CancelWaits() { d.waits.cancel() }
 
 // Unmount closes FTP connection
 func (d *FTPDriver) Unmount(mountID int) error {
@@ -457,6 +462,9 @@ func (w *ftpWriter) Write(p []byte) (int, error) {
 // errUploadAborted ends the data the server is receiving with a failure, so
 // it is not taken for the whole file.
 var errUploadAborted = errors.New("ftp: upload aborted")
+
+// errMountEnding ends a wait for a connection when the mount ends.
+var errMountEnding = errors.New("ftp: the mount is ending")
 
 // Abort implements api.Aborter. The server has been receiving the file since
 // CreateFile, so what it keeps of it is its own affair. An upload still

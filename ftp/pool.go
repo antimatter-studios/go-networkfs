@@ -5,6 +5,7 @@ package ftp
 import (
 	"io"
 	"os"
+	"sync"
 
 	"github.com/antimatter-studios/goftp"
 )
@@ -20,25 +21,73 @@ const maxConnections = 5
 type pool struct {
 	client *goftp.Client
 	slots  chan struct{}
+	waits  *waits
 }
 
-func newPool(client *goftp.Client) *pool {
-	return &pool{client: client, slots: make(chan struct{}, maxConnections)}
+func newPool(client *goftp.Client, waits *waits) *pool {
+	return &pool{client: client, slots: make(chan struct{}, maxConnections), waits: waits}
+}
+
+// waits calls off every wait for a connection when a mount ends. It belongs
+// to the driver, because a reconnect replaces the pool.
+type waits struct {
+	mu    sync.Mutex
+	over  bool
+	ended chan struct{}
+}
+
+// done is closed by cancel.
+func (w *waits) done() <-chan struct{} {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.channel()
+}
+
+func (w *waits) channel() chan struct{} {
+	if w.ended == nil {
+		w.ended = make(chan struct{})
+	}
+	return w.ended
+}
+
+func (w *waits) cancel() {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if !w.over {
+		w.over = true
+		close(w.channel())
+	}
+}
+
+// reset lets a new mount wait again.
+func (w *waits) reset() {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.over {
+		w.over, w.ended = false, nil
+	}
 }
 
 // do runs op with a connection to spare for it.
 func (p *pool) do(op func() error) error { return p.doUnless(nil, op) }
 
 // doUnless is do, returning errUploadAborted without running op once
-// cancelled is closed. An op that has started is not interrupted.
+// cancelled is closed, and errMountEnding once the mount is ending. An op that
+// has started is not interrupted.
 func (p *pool) doUnless(cancelled <-chan struct{}, op func() error) error {
+	ending := p.waits.done()
 	select {
 	case p.slots <- struct{}{}:
+		defer func() { <-p.slots }()
 	case <-cancelled:
-		return errUploadAborted
+	case <-ending:
 	}
-	defer func() { <-p.slots }()
-	// Both may have been ready, and select picks either.
+	// Several may have been ready, and select picks any.
+	select {
+	case <-ending:
+		return errMountEnding
+	default:
+	}
 	select {
 	case <-cancelled:
 		return errUploadAborted

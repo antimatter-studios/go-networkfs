@@ -618,9 +618,135 @@ func TestIntegrationAbandonUploadWithoutAConnection(t *testing.T) {
 	}
 	open("/waiting")
 	within(t, "ending the mount", mounts.DetachAll)
-	within(t, "an operation once the uploads have ended", func() {
-		if _, err := d.ListDir(7, "/"); err != nil {
-			t.Errorf("ListDir: %v", err)
+}
+
+// fullMount is a mount whose five connections are held by idle uploads.
+func fullMount(t *testing.T) (*testFTP, *FTPDriver, *api.MountManager, *api.Handles) {
+	t.Helper()
+	ft := startFTPServer(t)
+	d := mount(t, ft)
+	mounts := api.NewMountManager()
+	mounts.Attach(7, d)
+	streams := api.NewHandles(mounts)
+	for i := range 5 {
+		handle, err := streams.OpenWrite(7, "/held"+strconv.Itoa(i))
+		if err != nil {
+			t.Fatal(err)
 		}
-	})
+		within(t, "a write with a free connection", func() {
+			if status, err := streams.Write(handle, []byte("held")); status != api.TransferOK {
+				t.Errorf("write = %d, %v", status, err)
+			}
+		})
+	}
+	return ft, d, mounts, streams
+}
+
+// Ending a mount frees its connections, and none of them goes to an upload
+// that was waiting: the file it would have replaced is untouched.
+func TestIntegrationEndingAMountStartsNoUpload(t *testing.T) {
+	ft, _, mounts, streams := fullMount(t)
+	for i := range 8 {
+		name := "queued" + strconv.Itoa(i)
+		if err := os.WriteFile(filepath.Join(ft.rootDir, name), []byte("precious"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := streams.OpenWrite(7, "/"+name); err != nil {
+			t.Fatal(err)
+		}
+	}
+	within(t, "ending the mount", mounts.DetachAll)
+	for i := range 8 {
+		name := "queued" + strconv.Itoa(i)
+		if got, err := os.ReadFile(filepath.Join(ft.rootDir, name)); err != nil || string(got) != "precious" {
+			t.Errorf("%s = %q, %v: a waiting upload was started", name, got, err)
+		}
+	}
+}
+
+// An operation waiting for a connection does not keep its mount from ending.
+func TestIntegrationUnmountEndsWaits(t *testing.T) {
+	cases := map[string]func(*testing.T, *FTPDriver, *api.MountManager, *api.Handles) func() error{
+		"write": func(t *testing.T, _ *FTPDriver, _ *api.MountManager, streams *api.Handles) func() error {
+			handle, err := streams.OpenWrite(7, "/sixth")
+			if err != nil {
+				t.Fatal(err)
+			}
+			return func() error { _, err := streams.Write(handle, []byte("x")); return err }
+		},
+		"commit": func(t *testing.T, _ *FTPDriver, _ *api.MountManager, streams *api.Handles) func() error {
+			handle, err := streams.OpenWrite(7, "/sixth")
+			if err != nil {
+				t.Fatal(err)
+			}
+			return func() error { _, err := streams.Commit(handle); return err }
+		},
+		"open": func(_ *testing.T, _ *FTPDriver, _ *api.MountManager, streams *api.Handles) func() error {
+			return func() error { _, err := streams.OpenRead(7, "/held0"); return err }
+		},
+		"stat": func(_ *testing.T, d *FTPDriver, mounts *api.MountManager, _ *api.Handles) func() error {
+			return func() error {
+				_, release, _ := mounts.Acquire(7)
+				defer release()
+				_, err := d.Stat(7, "/held0")
+				return err
+			}
+		},
+		"listdir": func(_ *testing.T, d *FTPDriver, mounts *api.MountManager, _ *api.Handles) func() error {
+			return func() error {
+				_, release, _ := mounts.Acquire(7)
+				defer release()
+				_, err := d.ListDir(7, "/")
+				return err
+			}
+		},
+	}
+	ends := map[string]func(*api.MountManager){
+		"unmount": func(m *api.MountManager) { _ = m.Unmount(7) },
+		"detach":  (*api.MountManager).DetachAll,
+	}
+	for name, prepare := range cases {
+		for ending, end := range ends {
+			t.Run(name+" "+ending, func(t *testing.T) {
+				_, d, mounts, streams := fullMount(t)
+				op := prepare(t, d, mounts, streams)
+				result := make(chan error, 1)
+				go func() { result <- op() }()
+				select {
+				case err := <-result:
+					t.Fatalf("it did not wait for a connection: %v", err)
+				case <-time.After(100 * time.Millisecond):
+				}
+				within(t, "ending the mount", func() { end(mounts) })
+				within(t, "the waiting operation", func() {
+					if err := <-result; !errors.Is(err, errMountEnding) {
+						t.Errorf("it ended with %v, want %v", err, errMountEnding)
+					}
+				})
+			})
+		}
+	}
+}
+
+// A mount that is refused before it connects leaves the old connection usable,
+// and one that succeeds takes connections as usual.
+func TestIntegrationMountAfterEndedWaits(t *testing.T) {
+	ft, d, mounts, _ := fullMount(t)
+	within(t, "ending the mount", mounts.DetachAll)
+	host, port, err := net.SplitHostPort(ft.addr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := d.Mount(7, map[string]string{}); err == nil {
+		t.Fatal("a mount without a host succeeded")
+	}
+	if _, err := d.ListDir(7, "/"); err != nil {
+		t.Errorf("ListDir after a refused mount: %v", err)
+	}
+	if err := d.Mount(7, map[string]string{"host": host, "port": port, "user": "admin", "pass": "admin"}); err != nil {
+		t.Fatalf("mounting again: %v", err)
+	}
+	if _, err := d.ListDir(7, "/"); err != nil {
+		t.Errorf("ListDir: %v", err)
+	}
 }

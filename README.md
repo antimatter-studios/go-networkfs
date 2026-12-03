@@ -392,6 +392,10 @@ call sets it to a message to free with `networkfs_free`.
 - A handle runs one call at a time. `abort` and `close` wait for a call
   already running on it, so they cannot cut short a read or write that is
   stuck on the network.
+- An FTP mount uses at most five connections in total, even when the server's
+  name has several addresses. Every open transfer that has started holds one,
+  and other calls on the mount wait for one to come free. Unmounting fails
+  those waiting calls, and an upload that was still waiting is never started.
 - Unmounting a mount, or mounting its ID again, waits for the call in
   progress on its transfers and then abandons them: nothing is committed, and
   later calls say the mount was unmounted. Still release the handle, with
