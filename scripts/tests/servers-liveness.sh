@@ -71,13 +71,17 @@ if ! command -v python3 >/dev/null 2>&1; then
 fi
 
 sandbox="$(mktemp -d)"
+export TMPDIR="$sandbox" # what an interrupted script leaves goes with it
 listener_pid=""
+# shellcheck source=scripts/tests/workers.bash disable=SC1091
+. "$ROOT/scripts/tests/workers.bash"
 cleanup() {
+    stop_workers
     [ -n "$listener_pid" ] && kill "$listener_pid" 2>/dev/null
     [ -n "${answering_pid:-}" ] && kill "$answering_pid" 2>/dev/null
     rm -rf "$sandbox"
 }
-trap cleanup EXIT
+clean_up_with cleanup
 
 # --- A port nothing else on this machine is using. -------------------------
 port="$(python3 -c 'import socket
@@ -187,7 +191,6 @@ read -r p_smb p_ssh p_ftp p_http p_http2 p_silent < "$sandbox/ports" || true
 
 up_one() { # SERVER, then VAR=PORT...
     local name="$1"; shift
-    echo true > "$sandbox/state"
     (
         cd "$ROOT" || exit 98
         env PATH="$sandbox/bin:$PATH" FAKE_DOCKER_STATE="$sandbox/state" RUN_TAG=fixture \
@@ -195,16 +198,11 @@ up_one() { # SERVER, then VAR=PORT...
     ) 2>&1
 }
 # The server, the port variable that is probed first, the port that answers.
-while read -r name var good extra; do
-    out="$(up_one "$name" "$var=$p_silent" ${extra:+"$extra"})"; rc=$?
-    case "$rc:$out" in
-        1:*"did not answer"*"failed to start: $name"*) ok ;;
-        *) fail "$name is not ready while its port only accepts" "exit $rc: $(printf '%s' "$out" | tr '\n' '|')" ;;
-    esac
-    out="$(up_one "$name" "$var=$good" ${extra:+"$extra"})"; rc=$?
-    check_status "$name is ready once it answers" 0 "$rc" "$out"
-done <<EOF
-samba SMB_PORT $p_smb
+#
+# EVERY PORT THAT ONLY ACCEPTS IS WAITED OUT AT ONCE: each is two seconds of nothing,
+# and no load can make such a server ready. The ones that must answer in time
+# are asked one at a time, when the others are done.
+servers="samba SMB_PORT $p_smb
 sftp SFTP_PORT $p_ssh
 ftp FTP_PORT $p_ftp
 webdav DAV_PORT $p_http DAV_DIGEST_PORT=$p_http2
@@ -214,10 +212,33 @@ lighttpd-sess DAV_LIGHTTPD_SESS_PORT $p_http
 lighttpd-sha256 DAV_LIGHTTPD_SHA256_PORT $p_http DAV_LIGHTTPD_SHA256_MD5_PORT=$p_http2
 squid PROXY_PORT $p_http
 mockapi MOCK_PORT $p_http
-s3 S3_PORT $p_http
-EOF
+s3 S3_PORT $p_http"
+echo true > "$sandbox/state"
+mkdir "$sandbox/silent"
+silent_up() { # RESULT SERVER VAR=PORT...
+    local result="$sandbox/silent/$1"; shift
+    up_one "$@" > "$result"
+    echo "$?" > "$result.status"
+}
+while read -r name var _ extra; do
+    worker "$name" silent_up "$name" "$name" "$var=$p_silent" ${extra:+"$extra"}
+done <<<"$servers"
+# Another protocol's answer is refused, and that too is waited out.
+worker other silent_up other samba "SMB_PORT=$p_http"
+join_workers all || fails=$((fails + 1))
+while read -r name var good extra; do
+    out="$(up_one "$name" "$var=$good" ${extra:+"$extra"})"; rc=$?
+    check_status "$name is ready once it answers" 0 "$rc" "$out"
+done <<<"$servers"
+while read -r name _; do
+    out="$(cat "$sandbox/silent/$name")"; rc="$(cat "$sandbox/silent/$name.status")"
+    case "$rc:$out" in
+        1:*"did not answer"*"failed to start: $name"*) ok ;;
+        *) fail "$name is not ready while its port only accepts" "exit $rc: $(printf '%s' "$out" | tr '\n' '|')" ;;
+    esac
+done <<<"$servers"
 # A server that answers in another protocol is not the one that was asked for.
-out="$(up_one samba "SMB_PORT=$p_http")"; rc=$?
+out="$(cat "$sandbox/silent/other")"; rc="$(cat "$sandbox/silent/other.status")"
 check_status "another protocol's answer is not Samba's" 1 "$rc" "$out"
 check_contains "and the server is named" "go-networkfs-samba-fixture did not answer" "$out"
 

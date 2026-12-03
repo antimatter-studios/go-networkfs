@@ -18,13 +18,17 @@ HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
 ran=0
 failed=0
+times=""
 for guard in "$HERE"/*.sh; do
     case "$guard" in
         */run-all.sh) continue ;;
     esac
     [ -f "$guard" ] || continue
     ran=$((ran + 1))
+    started=$SECONDS
     bash "$guard" || failed=$((failed + 1))
+    times="$times$((SECONDS - started)) $(basename "$guard" .sh)
+"
 done
 
 if [ "$ran" -eq 0 ]; then
@@ -32,5 +36,7 @@ if [ "$ran" -eq 0 ]; then
     exit 1
 fi
 
+# The job they share has a time limit, and its log is where the time went.
+echo "run-all.sh: slowest, in seconds:$(printf '%s' "$times" | sort -rn | awk 'NR <= 3 {printf " %s %s", $2, $1}')"
 echo "run-all.sh: $ran guards, $failed failed"
 [ "$failed" -eq 0 ]
