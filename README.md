@@ -378,7 +378,9 @@ call sets it to a message to free with `networkfs_free`.
 - `write` accepts all of the buffer or returns `1`. After a `1` the upload
   cannot be published: `commit` abandons it and returns `1`.
 - `commit` publishes an upload and releases the handle, whatever it returns.
-  Only `0` means the file was written.
+  Only `0` means the file was written. FTP, SFTP and SMB write straight into
+  the remote file, starting at `open_write`, so after a `1` from one of them
+  the remote path may hold a truncated file, and what it held before is gone.
 - `abort` publishes nothing and releases the handle: `0` when the remote file
   is untouched, `2` when it may be partly written. S3, Dropbox, Google Drive,
   OneDrive and WebDAV stage an upload until `commit`, so aborting one leaves

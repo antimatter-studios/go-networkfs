@@ -38,6 +38,10 @@ var (
 // Aborter is implemented by a writer that can discard its upload before it
 // reaches the server. A nil return means the remote path is as it was before
 // CreateFile.
+//
+// FTP, SFTP and SMB write into the remote file itself, with no staging: an
+// aborted upload, and equally one whose commit fails, can leave a truncated
+// file where the old one was.
 type Aborter interface {
 	Abort() error
 }
@@ -255,7 +259,8 @@ func (t *Transfer) refuse(uploading bool, cause error) error {
 
 // Commit publishes an upload and ends the transfer, whatever it returns. Only
 // a nil return means the file was written. An upload whose Write failed is
-// aborted instead, and Commit returns that failure.
+// aborted instead, and Commit returns that failure. After any failure on FTP,
+// SFTP or SMB the remote path may hold a truncated file; see Aborter.
 func (t *Transfer) Commit() error {
 	unlock, err := t.begin(true)
 	if err != nil {
