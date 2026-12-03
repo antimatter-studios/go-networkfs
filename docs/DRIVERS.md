@@ -170,11 +170,10 @@ backend in one go.
 
 ## CI hookup
 
-The [`.github/workflows/ci.yml`](../.github/workflows/ci.yml) file
-enumerates every driver for the `archives-linux` and `test-macos` jobs. Add a new entry
-alongside the existing ones — one line per driver — and add the same
-blank import to `cmd/networkfs/main.go` so the combined archive keeps
-covering everything.
+CI builds every driver's archive with `chore archives:host`, on Linux and on macOS.
+It reads `DRIVERS` in [`chores.yml`](../chores.yml): add the new driver's name there, not in
+the workflow, and add the same blank import to `cmd/networkfs/main.go` so the
+combined archive keeps covering everything.
 
 ## S3 test server
 
