@@ -33,6 +33,14 @@ for driver in $DRIVERS; do
         fail "$driver/cmd/$driver/stream.go differs from cmd/networkfs/stream.go beyond its prefix"
 done
 
+# The conditional uploads are in the two archives that mount WebDAV.
+conditional() { sed -n '/^\/\/ Opens path /,$p' "$1" | sed "s/$2_/PREFIX_/g"; }
+want_if="$(conditional "$ROOT/cmd/networkfs/stream_if.go" networkfs)"
+exports="$(printf '%s\n' "$want_if" | grep -c '^//export PREFIX_')"
+[ "$exports" -eq 2 ] || fail "cmd/networkfs/stream_if.go exports $exports conditional functions, 2 expected"
+[ "$(conditional "$ROOT/webdav/cmd/webdav/stream_if.go" webdav)" = "$want_if" ] ||
+    fail "webdav/cmd/webdav/stream_if.go differs from cmd/networkfs/stream_if.go beyond its prefix"
+
 for harness in networkfs $DRIVERS; do
     grep -q "NETWORKFS_STREAM_ABI($harness)" "$ROOT/test/cabi/test_$harness.c" ||
         fail "test/cabi/test_$harness.c does not run the streaming checks"

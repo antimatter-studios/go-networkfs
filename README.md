@@ -412,6 +412,36 @@ call sets it to a message to free with `networkfs_free`.
 
 In Go the same transfers are `MountManager.OpenReader` and `OpenWriter`.
 
+#### Conditional streaming uploads
+
+`writefile_if` takes the whole file in one buffer too. The unified and WebDAV
+archives also open an upload that replaces the file only if it is still at a
+[revision](#revisions-and-conditional-mutations):
+
+```c
+int networkfs_open_write_if(int mount_id, const char* path, const char* revision,
+                            int64_t* handle, char** err);
+int networkfs_commit_if    (int64_t handle, char** new_revision, char** err);
+```
+
+and `webdav_open_write_if` and `webdav_commit_if`. Both return the
+conditional exports' statuses (`0`, `1`, `2` conflict, `3` unsupported).
+
+- `open_write_if` takes `writefile_if`'s revision: empty or `NULL` uploads only
+  if nothing is at `path`. `3` means the mount cannot enforce the condition, so
+  nothing was opened.
+- Write it with `write` and abandon it with `abort`. Nothing reaches the target
+  before the commit, so an abort returns `0`.
+- `commit_if` publishes under the condition and releases the handle: `0` written,
+  `2` the file moved on and nothing was changed, `1` failure. `*new_revision` is
+  as `writefile_if_revision` describes it, and `NULL` on any non-zero return.
+- `commit_if` refuses an upload opened without a condition, which stays open.
+  `commit` publishes a conditional upload under its condition too, but reports a
+  conflict only as `1`.
+
+In Go these are `MountManager.OpenWriterIfMatch` and
+`Transfer.CommitRevision`.
+
 ### Paged directory listings
 
 `listdir` and `ListDir` return a directory whole. A remote store can hold any
