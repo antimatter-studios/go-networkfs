@@ -18,15 +18,31 @@ import (
 	"github.com/antimatter-studios/go-networkfs/pkg/api"
 )
 
-func streamed(d *WebDAVDriver, path string) ([]api.FileInfo, error) {
-	return api.CollectDir(func(yield func(api.FileInfo) error) error {
-		return d.ListDirFunc(context.Background(), 1, path, yield)
-	})
+// readDir is gowebdav's own reading of a listing, described as the driver
+// describes entries: a second reader to hold this one to, on whole answers.
+func readDir(d *WebDAVDriver, path string) ([]api.FileInfo, error) {
+	files, err := d.client.ReadDir(d.fullPath(path))
+	if err != nil {
+		return nil, err
+	}
+	out := []api.FileInfo{}
+	for _, f := range files {
+		out = append(out, api.FileInfo{
+			Name:     f.Name(),
+			Path:     strings.TrimRight(path, "/") + "/" + f.Name(),
+			Size:     f.Size(),
+			IsDir:    f.IsDir(),
+			ModTime:  f.ModTime().Unix(),
+			Mode:     uint32(f.Mode()),
+			Revision: revisionOf(f),
+		})
+	}
+	return out, nil
 }
 
-// The streamed listing describes every entry as ListDir does, and fails where
-// it does.
-func TestStreamedListingMatchesListDir(t *testing.T) {
+// The listing describes every entry as gowebdav reads it, and fails where
+// gowebdav does.
+func TestListingMatchesGowebdav(t *testing.T) {
 	url, root := startWebDAVServer(t)
 	for _, dir := range []string{"sub dir", "sub dir/deeper", "empty"} {
 		if err := os.MkdirAll(filepath.Join(root, dir), 0o755); err != nil {
@@ -40,20 +56,20 @@ func TestStreamedListingMatchesListDir(t *testing.T) {
 	}
 	d := mount(t, url)
 	for _, path := range []string{"/", "/sub dir", "/sub dir/", "/empty"} {
-		want, err := d.ListDir(1, path)
+		want, err := readDir(d, path)
 		if err != nil {
-			t.Fatalf("ListDir %q: %v", path, err)
+			t.Fatalf("gowebdav %q: %v", path, err)
 		}
-		got, err := streamed(d, path)
+		got, err := d.ListDir(1, path)
 		if err != nil || !slices.Equal(got, want) {
-			t.Errorf("%q: streamed %+v, %v\nListDir %+v", path, got, err, want)
+			t.Errorf("%q: listed %+v, %v\ngowebdav %+v", path, got, err, want)
 		}
 	}
 	for _, path := range []string{"/a.txt", "/missing"} {
-		_, want := d.ListDir(1, path)
-		_, got := streamed(d, path)
-		if want == nil || got == nil {
-			t.Errorf("%q: streamed %v, ListDir %v", path, got, want)
+		_, want := readDir(d, path)
+		_, got := d.ListDir(1, path)
+		if want == nil || got == nil || got.Error() != want.Error() {
+			t.Errorf("%q: listed with %v, gowebdav %v", path, got, want)
 		}
 	}
 	if err := (&WebDAVDriver{}).ListDirFunc(context.Background(), 1, "/", nil); !errors.Is(err, api.ErrNotConnected) {
@@ -153,7 +169,7 @@ func TestStreamedListingCutShortFails(t *testing.T) {
 
 func TestStreamedListingAuthenticates(t *testing.T) {
 	d := serveCollection(t, &generatedCollection{entries: 3, password: "secret"})
-	entries, err := streamed(d, "/")
+	entries, err := d.ListDir(1, "/")
 	if err != nil || len(entries) != 3 || entries[2].Path != "/entry-000000002" || entries[2].Size != 7 {
 		t.Errorf("%+v, %v", entries, err)
 	}

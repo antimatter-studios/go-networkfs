@@ -13,6 +13,7 @@
 package webdav
 
 import (
+	"context"
 	"crypto/rand"
 	"fmt"
 	"io"
@@ -282,30 +283,16 @@ func (d *WebDAVDriver) ListDir(mountID int, path string) (infos []api.FileInfo, 
 		}
 	}()
 
-	if !d.connected || d.client == nil {
-		return nil, api.ErrNotConnected
+	out, err := api.CollectDir(func(yield func(api.FileInfo) error) error {
+		return d.ListDirFunc(context.Background(), mountID, path, yield)
+	})
+	if err != nil {
+		return nil, err
 	}
-
-	files, listErr := d.client.ReadDir(d.fullPath(path))
-	if listErr != nil {
-		return nil, listErr
+	// An empty directory is an empty list, which marshals as [] and not null.
+	if out == nil {
+		out = []api.FileInfo{}
 	}
-
-	trimmed := strings.TrimRight(path, "/")
-	out := make([]api.FileInfo, 0, len(files))
-	for _, f := range files {
-		childPath := trimmed + "/" + f.Name()
-		out = append(out, api.FileInfo{
-			Name:     f.Name(),
-			Path:     childPath,
-			Size:     f.Size(),
-			IsDir:    f.IsDir(),
-			ModTime:  f.ModTime().Unix(),
-			Mode:     uint32(f.Mode()),
-			Revision: revisionOf(f),
-		})
-	}
-
 	return out, nil
 }
 
