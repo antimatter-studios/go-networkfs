@@ -54,15 +54,19 @@ if ! command -v python3 >/dev/null 2>&1; then
 fi
 
 sandbox="$(mktemp -d)"
+export TMPDIR="$sandbox" # what an interrupted script leaves goes with it
 listener_pid=""
+# shellcheck source=scripts/tests/workers.bash disable=SC1091
+. "$ROOT/scripts/tests/workers.bash"
 cleanup() {
+    stop_workers
     if [ -n "$listener_pid" ]; then
         kill "$listener_pid" 2>/dev/null
         wait "$listener_pid" 2>/dev/null   # bash 3.2 reports the kill otherwise
     fi
     rm -rf "$sandbox"
 }
-trap cleanup EXIT
+clean_up_with cleanup
 
 # --- Published ports, held open for the whole file. -------------------------
 # In the order the ports are read below, each answering as its server does.
@@ -179,10 +183,12 @@ chmod +x "$sandbox/bin/docker" "$sandbox/bin/curl"
 
 NAMES="sftp squid samba mockapi sabredav lighttpd"
 
-# Fills $rc, $out and $err. Extra VAR=value arguments reach servers.sh.
-run_up() {
-    rm -rf "$sandbox/state"
-    mkdir -p "$sandbox/state/started" "$sandbox/state/finished"
+# One run, and everything it leaves, in $sandbox/state or the folder named. Extra
+# VAR=value arguments reach servers.sh.
+start_up() { # FOLDER [VAR=value...]
+    local state="$sandbox/$1"; shift
+    rm -rf "$state"
+    mkdir -p "$state/started" "$state/finished"
     # shellcheck disable=SC2086  # the words are the point
     (
         cd "$ROOT" || exit 98
@@ -190,18 +196,34 @@ run_up() {
         # run's tag on CI (scripts/test-env.sh) and would not on a workstation.
         # A tag of the fixture's own makes this guard assert the same names in
         # both places, and the ones a shared host actually gets.
-        env PATH="$sandbox/bin:$PATH" FAKE_DIR="$sandbox/state" RUN_TAG=fixture \
+        env PATH="$sandbox/bin:$PATH" FAKE_DIR="$state" RUN_TAG=fixture \
             SFTP_PORT="$port_sftp" PROXY_PORT="$port_squid" \
             SMB_PORT="$port_samba" MOCK_PORT="$port_mockapi" \
             DAV_SABRE_PORT="$port_sabredav" DAV_LIGHTTPD_PORT="$port_lighttpd" \
             S3_PORT="$port_s3" FTP_PORT="$port_ftp" \
             S3_IMAGE=fixture/s3:1 FTP_IMAGE=fixture/ftp:1 MOCK_BUILD_IMAGE=fixture/mock-compiler:1 \
             "$@" scripts/servers.sh up $NAMES
-    ) > "$sandbox/stdout" 2> "$sandbox/stderr"
-    rc=$?
-    out="$(cat "$sandbox/stdout")"
-    err="$(cat "$sandbox/stderr")"
+    ) > "$state/stdout" 2> "$state/stderr"
+    echo "$?" > "$state/rc"
 }
+result_of() { # FOLDER: fills $state, $rc, $out and $err
+    state="$sandbox/$1"
+    rc="$(cat "$state/rc")"
+    out="$(cat "$state/stdout")"
+    err="$(cat "$state/stderr")"
+}
+run_up() { start_up state "$@"; result_of state; }
+
+# STARTED FIRST AND READ AT THE END: these three sleep through the retries of a pull that
+# fails, and nothing in them depends on how long anything takes beside them.
+NAMES_BEFORE="$NAMES"
+NAMES="samba sftp s3"
+worker no-image start_up no-image SERVERS_UP_JOBS=8 FAKE_PULL_FAIL=alpine:3.20.10
+NAMES="s3 ftp"
+worker once start_up once SERVERS_UP_JOBS=8 FAKE_PULL_FAIL=fixture/s3:1 FAKE_PULL_FAIL_TIMES=1
+NAMES="s3"
+worker slow-fail start_up slow-fail SERVERS_UP_JOBS=8 FAKE_PULL_FAIL=fixture/s3:1 FAKE_PULL_FAIL_SECONDS=3 PULL_RETRY_WITHIN=1
+NAMES="$NAMES_BEFORE"
 
 peak_in_flight() { sort -n "$sandbox/state/in-flight" 2>/dev/null | tail -1; }
 
@@ -283,11 +305,12 @@ check_equal "images are fetched in the order the servers are named" "alpine:3.20
     "$(awk '/^pull-start / {print $2; exit}' "$calls")"
 
 # --- An image that cannot be fetched is named, with the servers it stops. ----
-NAMES="samba sftp s3" run_up SERVERS_UP_JOBS=8 FAKE_PULL_FAIL=alpine:3.20.10
+join_workers no-image || fails=$((fails + 1))
+result_of no-image
 check_equal "an image that cannot be fetched fails the command" 1 "$rc"
 check_contains "the image is named" "alpine:3.20.10" "$err"
 check_contains "both servers it stops are named" "failed to start: samba sftp" "$err"
-check_equal "it is asked for three times at most, whatever number of servers need it" 3 "$(grep -c '^pull-start alpine:3.20.10$' "$sandbox/state/calls")"
+check_equal "it is asked for three times at most, whatever number of servers need it" 3 "$(grep -c '^pull-start alpine:3.20.10$' "$state/calls")"
 check_contains "a server that does not need it still comes up" "s3       127.0.0.1" "$out"
 
 # --- The small servers' image does not build: each of them is named, no other. ---
@@ -297,16 +320,18 @@ check_contains "the servers it stops are named" "failed to start: samba sftp" "$
 check_contains "one that does not need it comes up" "s3       127.0.0.1" "$out"
 
 # --- A registry that closes the connection once is asked again (#159's run). ---
-NAMES="s3 ftp" run_up SERVERS_UP_JOBS=8 FAKE_PULL_FAIL=fixture/s3:1 FAKE_PULL_FAIL_TIMES=1
+join_workers once || fails=$((fails + 1))
+result_of once
 check_equal "an image that fails once is fetched" 0 "$rc"
-check_equal "with one more try" 2 "$(grep -c '^pull-start fixture/s3:1$' "$sandbox/state/calls")"
+check_equal "with one more try" 2 "$(grep -c '^pull-start fixture/s3:1$' "$state/calls")"
 check_contains "and the retry is said" "pulling 'fixture/s3:1' again" "$err"
-check_equal "an image that came at once is asked for once" 1 "$(grep -c '^pull-start fixture/ftp:1$' "$sandbox/state/calls")"
+check_equal "an image that came at once is asked for once" 1 "$(grep -c '^pull-start fixture/ftp:1$' "$state/calls")"
 
 # --- A pull that was slow to fail is not repeated: the job has minutes. ---
-NAMES="s3" run_up SERVERS_UP_JOBS=8 FAKE_PULL_FAIL=fixture/s3:1 FAKE_PULL_FAIL_SECONDS=3 PULL_RETRY_WITHIN=1
+join_workers slow-fail || fails=$((fails + 1))
+result_of slow-fail
 check_equal "a pull that was slow to fail fails" 1 "$rc"
-check_equal "and is not repeated" 1 "$(grep -c '^pull-start fixture/s3:1$' "$sandbox/state/calls")"
+check_equal "and is not repeated" 1 "$(grep -c '^pull-start fixture/s3:1$' "$state/calls")"
 
 # --- The default set: all of them, checked ready, the slow starters first. ---
 all_servers="$(sed -n 's/^ALL_SERVERS="\(.*\)"/\1/p' "$ROOT/scripts/servers.sh")"
