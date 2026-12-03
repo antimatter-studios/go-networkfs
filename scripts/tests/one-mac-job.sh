@@ -69,4 +69,4 @@ ci-ok runs on the Mac|s/needs.ci-ok-gate.outputs.runner/needs.test-macos-gate.ou
 a second job asks for a Mac|s/runner-gate pick linux-x64 /runner-gate pick macos-arm64 /
 BREAKS
 [ "$fails" -eq 0 ] || exit 1
-echo "one-mac-job.sh: one Mac job runs every check ($tried ways to break it are caught)"
+echo "one-mac-job: $tried breaks caught"
