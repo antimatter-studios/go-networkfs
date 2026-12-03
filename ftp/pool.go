@@ -3,29 +3,93 @@
 package ftp
 
 import (
+	"errors"
+	"fmt"
 	"io"
+	"net"
 	"os"
 	"sync"
+	"sync/atomic"
 
 	"github.com/antimatter-studios/goftp"
 )
 
-// maxConnections is how many connections one mount opens at most. It is the
-// client's own default, named because the pool depends on it.
+// maxConnections limits a mount to five concurrent operations.
 const maxConnections = 5
 
-// pool is a client whose callers wait for a connection here, not in the
-// client, where a wait cannot be called off. Every operation uses one
-// connection at a time, so while no more than maxConnections of them run, the
-// client always has one to give. Operations therefore go through pool only.
+// Each operation borrows a goftp client exclusively. goftp closes all
+// connections in a client at once, so separate clients let us close idle
+// sessions without interrupting active transfers.
 type pool struct {
-	client *goftp.Client
+	config goftp.Config
+	addr   string
+	hosts  []string
+	next   atomic.Uint64
 	slots  chan struct{}
 	waits  *waits
+	closed chan struct{}
+
+	mu   sync.Mutex
+	idle []*goftp.Client
 }
 
-func newPool(client *goftp.Client, waits *waits) *pool {
-	return &pool{client: client, slots: make(chan struct{}, maxConnections), waits: waits}
+func newPool(config goftp.Config, addr string, waits *waits) (*pool, error) {
+	hosts, err := resolveHosts(addr)
+	if err != nil {
+		return nil, err
+	}
+	p := &pool{
+		config: config,
+		addr:   addr,
+		hosts:  hosts,
+		slots:  make(chan struct{}, maxConnections),
+		waits:  waits,
+		closed: make(chan struct{}),
+	}
+	client, err := p.dial()
+	if err != nil {
+		return nil, err
+	}
+	p.idle = append(p.idle, client)
+	return p, nil
+}
+
+// Match goftp's IPv4 preference and keep its round-robin choice of resolved
+// addresses across the clients in this pool.
+func resolveHosts(addr string) ([]string, error) {
+	host, port, err := net.SplitHostPort(addr)
+	if err != nil {
+		return nil, err
+	}
+	if net.ParseIP(host) != nil {
+		return []string{addr}, nil
+	}
+	ips, err := net.LookupIP(host)
+	if err != nil {
+		return nil, fmt.Errorf("error resolving host %q: %w", host, err)
+	}
+	var ipv4, ipv6 []string
+	for _, ip := range ips {
+		address := net.JoinHostPort(ip.String(), port)
+		if ip.To4() != nil {
+			ipv4 = append(ipv4, address)
+		} else {
+			ipv6 = append(ipv6, address)
+		}
+	}
+	if len(ipv4) > 0 {
+		return ipv4, nil
+	}
+	if len(ipv6) > 0 {
+		return ipv6, nil
+	}
+	return nil, errors.New("DNS lookup returned no FTP addresses")
+}
+
+func (p *pool) dial() (*goftp.Client, error) {
+	start := int((p.next.Add(1) - 1) % uint64(len(p.hosts)))
+	hosts := append(append([]string{}, p.hosts[start:]...), p.hosts[:start]...)
+	return goftp.DialConfig(p.config, hosts...)
 }
 
 // waits calls off every wait for a connection when a mount ends. Each mount
@@ -40,68 +104,127 @@ func newWaits() *waits { return &waits{ended: make(chan struct{})} }
 
 func (w *waits) cancel() { w.once.Do(func() { close(w.ended) }) }
 
-// do runs op with a connection to spare for it.
-func (p *pool) do(op func() error) error { return p.doUnless(nil, op) }
+// do runs op with a client to itself.
+func (p *pool) do(op func(*goftp.Client) error) error { return p.doUnless(nil, op) }
 
-// doUnless is do, returning errUploadAborted without running op once
-// cancelled is closed, and errMountEnding once the mount is ending. An op that
-// has started is not interrupted.
-func (p *pool) doUnless(cancelled <-chan struct{}, op func() error) error {
-	ending := p.waits.ended
+// doUnless calls off waits when the upload, mount or pool ends. An operation
+// that has taken a client can finish even if the pool closes in the meantime.
+func (p *pool) doUnless(cancelled <-chan struct{}, op func(*goftp.Client) error) error {
 	select {
 	case p.slots <- struct{}{}:
 		defer func() { <-p.slots }()
 	case <-cancelled:
-	case <-ending:
+	case <-p.waits.ended:
+	case <-p.closed:
 	}
-	// Several may have been ready, and select picks any.
+
+	client, err := p.takeIdle(cancelled)
+	if err != nil {
+		return err
+	}
+	if client == nil {
+		client, err = p.dial()
+		if err != nil {
+			return err
+		}
+	}
+	defer p.putIdle(client)
+	return op(client)
+}
+
+// A nil client with no error reserves the slot for a new connection.
+func (p *pool) takeIdle(cancelled <-chan struct{}) (*goftp.Client, error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	// Several select cases may have been ready. Check cancellation even if
+	// the caller got a slot.
 	select {
-	case <-ending:
-		return errMountEnding
+	case <-p.waits.ended:
+		return nil, errMountEnding
 	default:
 	}
 	select {
 	case <-cancelled:
-		return errUploadAborted
+		return nil, errUploadAborted
 	default:
 	}
-	return op()
+	select {
+	case <-p.closed:
+		return nil, net.ErrClosed
+	default:
+	}
+	if n := len(p.idle); n > 0 {
+		client := p.idle[n-1]
+		p.idle[n-1] = nil
+		p.idle = p.idle[:n-1]
+		return client, nil
+	}
+	return nil, nil
+}
+
+func (p *pool) putIdle(client *goftp.Client) {
+	p.mu.Lock()
+	select {
+	case <-p.closed:
+		p.mu.Unlock()
+		_ = client.Close()
+	default:
+		p.idle = append(p.idle, client)
+		p.mu.Unlock()
+	}
 }
 
 func (p *pool) Stat(path string) (info os.FileInfo, err error) {
-	err = p.do(func() error { info, err = p.client.Stat(path); return err })
+	err = p.do(func(client *goftp.Client) error { info, err = client.Stat(path); return err })
 	return info, err
 }
 
 func (p *pool) ReadDir(path string) (entries []os.FileInfo, err error) {
-	err = p.do(func() error { entries, err = p.client.ReadDir(path); return err })
+	err = p.do(func(client *goftp.Client) error { entries, err = client.ReadDir(path); return err })
 	return entries, err
 }
 
 func (p *pool) Mkdir(path string) error {
-	return p.do(func() error { _, err := p.client.Mkdir(path); return err })
+	return p.do(func(client *goftp.Client) error { _, err := client.Mkdir(path); return err })
 }
 
 func (p *pool) Delete(path string) error {
-	return p.do(func() error { return p.client.Delete(path) })
+	return p.do(func(client *goftp.Client) error { return client.Delete(path) })
 }
 
 func (p *pool) Rmdir(path string) error {
-	return p.do(func() error { return p.client.Rmdir(path) })
+	return p.do(func(client *goftp.Client) error { return client.Rmdir(path) })
 }
 
 func (p *pool) Rename(from, to string) error {
-	return p.do(func() error { return p.client.Rename(from, to) })
+	return p.do(func(client *goftp.Client) error { return client.Rename(from, to) })
 }
 
 func (p *pool) Retrieve(path string, dest io.Writer) error {
-	return p.do(func() error { return p.client.Retrieve(path, dest) })
+	return p.do(func(client *goftp.Client) error { return client.Retrieve(path, dest) })
 }
 
 // Store uploads src, unless cancelled is closed while the upload still waits
 // for a connection: the server then never hears of it.
 func (p *pool) Store(path string, src io.Reader, cancelled <-chan struct{}) error {
-	return p.doUnless(cancelled, func() error { return p.client.Store(path, src) })
+	return p.doUnless(cancelled, func(client *goftp.Client) error { return client.Store(path, src) })
 }
 
-func (p *pool) Close() error { return p.client.Close() }
+// Close closes idle clients now and lets each borrower close its own client.
+func (p *pool) Close() error {
+	p.mu.Lock()
+	select {
+	case <-p.closed:
+		p.mu.Unlock()
+		return nil
+	default:
+		close(p.closed)
+	}
+	idle := p.idle
+	p.idle = nil
+	p.mu.Unlock()
+	for _, client := range idle {
+		_ = client.Close()
+	}
+	return nil
+}

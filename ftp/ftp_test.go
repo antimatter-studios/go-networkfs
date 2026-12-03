@@ -10,6 +10,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -104,10 +105,38 @@ func TestRegisteredInGlobalRegistry(t *testing.T) {
 // --- integration tests against an embedded FTP server --------------------
 
 type testFTP struct {
-	addr    string
-	rootDir string
-	srv     *ftpserver.Server
-	lis     net.Listener
+	addr     string
+	rootDir  string
+	sessions *testFTPSessions
+}
+
+// testFTPSessions counts connections from Accept until the server has closed
+// the session. Counting at Accept includes sessions that have yet to start.
+type testFTPSessions struct {
+	net.Listener
+	ftpserver.DiscardLogger
+	active atomic.Int64
+	ended  chan struct{}
+}
+
+func (s *testFTPSessions) Accept() (net.Conn, error) {
+	conn, err := s.Listener.Accept()
+	if err == nil {
+		s.active.Add(1)
+	}
+	return conn, err
+}
+
+func (s *testFTPSessions) Print(_ string, message interface{}) {
+	// goftp.io/server emits this after Session.Serve has finished running
+	// commands (including uploads) and closed both sockets.
+	if message == "Connection Terminated" {
+		s.active.Add(-1)
+		select {
+		case s.ended <- struct{}{}:
+		default:
+		}
+	}
 }
 
 func startFTPServer(tb testing.TB) *testFTP {
@@ -124,6 +153,7 @@ func startFTPServer(tb testing.TB) *testFTP {
 		tb.Fatalf("listen: %v", err)
 	}
 
+	sessions := &testFTPSessions{Listener: lis, ended: make(chan struct{}, 1)}
 	srv, err := ftpserver.NewServer(&ftpserver.Options{
 		Driver: drv,
 		Perm:   ftpserver.NewSimplePerm("test", "test"),
@@ -131,25 +161,52 @@ func startFTPServer(tb testing.TB) *testFTP {
 			Name:     "admin",
 			Password: "admin",
 		},
-		Logger: new(ftpserver.DiscardLogger),
+		Logger: sessions,
 	})
 	if err != nil {
 		lis.Close()
 		tb.Fatalf("NewServer: %v", err)
 	}
 
-	go func() { _ = srv.Serve(lis) }()
+	serveDone := make(chan struct{})
+	go func() {
+		defer close(serveDone)
+		_ = srv.Serve(sessions)
+	}()
 
-	// Close the listener directly rather than calling srv.Shutdown(),
-	// which races with Serve's internal write of server.listener under
-	// -race.
-	tb.Cleanup(func() { _ = lis.Close() })
+	tb.Cleanup(func() {
+		// Shutdown races with Serve setting server.listener. Close the
+		// listener directly and join Serve before checking the session count
+		// so no further Accept can increment it.
+		_ = lis.Close()
+		const timeout = 5 * time.Second
+		timer := time.NewTimer(timeout)
+		defer timer.Stop()
+		select {
+		case <-serveDone:
+		case <-timer.C:
+			tb.Errorf("FTP server at %s: accept loop did not stop within %s", lis.Addr(), timeout)
+			return
+		}
+
+		// Mount cleanup runs first. Wait for the clients to disconnect and
+		// for any pending uploads to finish before TempDir removes the root.
+		for sessions.active.Load() > 0 {
+			select {
+			case <-sessions.ended:
+			case <-timer.C:
+				if active := sessions.active.Load(); active > 0 {
+					tb.Errorf("FTP server at %s: %d session(s) still active after %s of cleanup", lis.Addr(), active, timeout)
+				}
+				return
+			}
+		}
+	})
 
 	ft := &testFTP{
-		addr:    lis.Addr().String(),
-		rootDir: dir,
-		srv:     srv,
-		lis:     lis,
+		addr:     lis.Addr().String(),
+		rootDir:  dir,
+		sessions: sessions,
 	}
 	waitForFTP(tb, ft.addr)
 	return ft
@@ -628,6 +685,7 @@ func fullMount(t *testing.T) (*testFTP, *FTPDriver, *api.MountManager, *api.Hand
 	d := mount(t, ft)
 	mounts := api.NewMountManager()
 	mounts.Attach(7, d)
+	t.Cleanup(mounts.DetachAll)
 	streams := api.NewHandles(mounts)
 	for i := range 5 {
 		handle, err := streams.OpenWrite(7, "/held"+strconv.Itoa(i))
@@ -751,6 +809,11 @@ func TestIntegrationAnEndedMountStaysEnded(t *testing.T) {
 	}
 	late("a refused mount")
 
+	// DetachAll abandons transfers. The fixture owns the driver lifetime.
+	if err := d.Unmount(7); err != nil {
+		t.Fatalf("unmounting the ended mount: %v", err)
+	}
+
 	host, port, err := net.SplitHostPort(ft.addr)
 	if err != nil {
 		t.Fatal(err)
@@ -797,4 +860,64 @@ func TestIntegrationMountEndsTheOldWaits(t *testing.T) {
 			t.Errorf("it ended with %v, want %v", err, errMountEnding)
 		}
 	})
+}
+
+func TestIntegrationRemountDrainsConnections(t *testing.T) {
+	old := startFTPServer(t)
+	replacement := startFTPServer(t)
+	d := mount(t, old)
+
+	startUpload := func(path string) io.WriteCloser {
+		t.Helper()
+		w, err := d.CreateFile(7, path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = w.(api.Aborter).Abort() })
+		if _, err := io.WriteString(w, "before"); err != nil {
+			t.Fatal(err)
+		}
+		return w
+	}
+	idle := startUpload("/idle")
+	busy := startUpload("/busy")
+	if err := idle.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	waitForSessions := func(want int64) {
+		t.Helper()
+		timer := time.NewTimer(2 * time.Second)
+		defer timer.Stop()
+		for old.sessions.active.Load() != want {
+			select {
+			case <-old.sessions.ended:
+			case <-timer.C:
+				t.Fatalf("old FTP server has %d sessions, want %d", old.sessions.active.Load(), want)
+			}
+		}
+	}
+	waitForSessions(2)
+
+	host, port, err := net.SplitHostPort(replacement.addr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	within(t, "remounting while an upload is in progress", func() {
+		if err := d.Mount(7, map[string]string{"host": host, "port": port, "user": "admin", "pass": "admin"}); err != nil {
+			t.Errorf("remount: %v", err)
+		}
+	})
+	waitForSessions(1)
+
+	if _, err := io.WriteString(busy, " after"); err != nil {
+		t.Fatal(err)
+	}
+	if err := busy.Close(); err != nil {
+		t.Fatal(err)
+	}
+	waitForSessions(0)
+	if got, err := os.ReadFile(filepath.Join(old.rootDir, "busy")); err != nil || string(got) != "before after" {
+		t.Errorf("upload on old mount = %q, %v", got, err)
+	}
 }

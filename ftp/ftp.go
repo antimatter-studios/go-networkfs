@@ -36,14 +36,9 @@ func init() {
 
 // FTPDriver implements the Driver interface for FTP connections
 type FTPDriver struct {
-	connected bool
-	host      string
-	port      int
-	user      string
-	pass      string
-	rootPath  string
-	ftps      bool
-	client    *pool
+	mu       sync.Mutex
+	rootPath string
+	client   *pool
 	// waits is the mount's, kept here so that its end can cancel them while a
 	// reconnect replaces client.
 	waits atomic.Pointer[waits]
@@ -62,7 +57,17 @@ func (d *FTPDriver) Name() string {
 
 // Stats implements api.StatsProvider so the MountManager can hand our
 // transport counters back through the C ABI.
-func (d *FTPDriver) Stats() *api.MountStats { return d.stats }
+func (d *FTPDriver) Stats() *api.MountStats {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return d.stats
+}
+
+func (d *FTPDriver) current() (*pool, string) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return d.client, d.rootPath
+}
 
 // portFrom reads the config's port, or the protocol's own.
 func portFrom(config map[string]string) (int, error) {
@@ -114,29 +119,29 @@ func (d *FTPDriver) Mount(mountID int, config map[string]string) error {
 
 	ftps := config["ftps"] == "true" || config["ftps"] == "1"
 
-	d.host = host
-	d.port = port
-	d.user = user
-	d.pass = pass
-	d.rootPath = rootPath
-	d.ftps = ftps
-	d.stats = &api.MountStats{}
-
+	stats := &api.MountStats{}
 	ending := newWaits()
-	if err := d.connect(ending); err != nil {
+	address := net.JoinHostPort(strings.TrimPrefix(strings.TrimSuffix(host, "]"), "["), strconv.Itoa(port))
+	client, err := connect(address, user, pass, ftps, stats, ending)
+	if err != nil {
 		return classifyFTPConnectError(err, host, port, user)
 	}
-	if old := d.waits.Swap(ending); old != nil {
-		old.cancel()
-	}
-
-	if _, err := d.client.ReadDir(rootPath); err != nil {
-		_ = d.client.Close()
-		d.client = nil
+	if _, err := client.ReadDir(rootPath); err != nil {
+		_ = client.Close()
 		return classifyFTPPathError(err, rootPath)
 	}
 
-	d.connected = true
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if old := d.waits.Swap(ending); old != nil {
+		old.cancel()
+	}
+	if d.client != nil {
+		_ = d.client.Close()
+	}
+	d.client = client
+	d.rootPath = rootPath
+	d.stats = stats
 	return nil
 }
 
@@ -222,11 +227,8 @@ func classifyFTPPathError(err error, path string) error {
 	return fmt.Errorf("failed to access remote path %q: %v", path, err)
 }
 
-// connect opens a connection pool whose waits end with ending: new ones for a
-// new mount, the mount's own for a reconnect.
-func (d *FTPDriver) connect(ending *waits) error {
-	addr := fmt.Sprintf("%s:%d", d.host, d.port)
-
+// connect opens the first FTP client and starts a pool for the mount.
+func connect(addr, user, pass string, ftps bool, stats *api.MountStats, ending *waits) (*pool, error) {
 	// We always inject our own dial function so the returned net.Conn is
 	// wrapped in api.CountingConn before the FTP library installs its
 	// protocol layer on top. The library routes *every* connection
@@ -237,16 +239,15 @@ func (d *FTPDriver) connect(ending *waits) error {
 	// ciphertext on the wire, which is what an external monitor would
 	// observe.
 	var tlsCfg *tls.Config
-	if d.ftps {
+	if ftps {
 		tlsCfg = &tls.Config{InsecureSkipVerify: true}
 	}
 
 	dialer := &net.Dialer{Timeout: 5 * time.Second}
-	stats := d.stats
 
 	cfg := goftp.Config{
-		User:     d.user,
-		Password: d.pass,
+		User:     user,
+		Password: pass,
 		// Governs reads and writes, not the dial — our DialFunc owns
 		// that. Generous because it applies to each read of a data
 		// transfer, and a slow link is not a broken one.
@@ -256,7 +257,7 @@ func (d *FTPDriver) connect(ending *waits) error {
 		// directory listing. This used to be a Getwd() probe here; the
 		// library does it now, and does it without the extra command.
 		EagerConnect:       true,
-		ConnectionsPerHost: maxConnections,
+		ConnectionsPerHost: 1,
 		DialFunc: func(network, address string) (net.Conn, error) {
 			raw, err := dialer.Dial(network, address)
 			if err != nil {
@@ -268,7 +269,7 @@ func (d *FTPDriver) connect(ending *waits) error {
 			return api.WrapConn(raw, stats), nil
 		},
 	}
-	if d.user == "" {
+	if user == "" {
 		cfg.User = "anonymous"
 		cfg.Password = ""
 	}
@@ -277,13 +278,7 @@ func (d *FTPDriver) connect(ending *waits) error {
 		cfg.TLSMode = goftp.TLSImplicit
 	}
 
-	c, err := goftp.DialConfig(cfg, addr)
-	if err != nil {
-		return err
-	}
-
-	d.client = newPool(c, ending)
-	return nil
+	return newPool(cfg, addr, ending)
 }
 
 // CancelWaits implements api.WaitCanceller for the wait for a connection.
@@ -295,11 +290,13 @@ func (d *FTPDriver) CancelWaits() {
 
 // Unmount closes FTP connection
 func (d *FTPDriver) Unmount(mountID int) error {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.CancelWaits()
 	if d.client != nil {
 		d.client.Close()
 		d.client = nil
 	}
-	d.connected = false
 	return nil
 }
 
@@ -317,17 +314,41 @@ func (d *FTPDriver) isConnError(err error) bool {
 }
 
 // withReconnect executes an operation, reconnecting on connection errors
-func (d *FTPDriver) withReconnect(op func() error) error {
-	err := op()
-	if d.isConnError(err) && d.client != nil {
-		d.client.Close()
-		d.client = nil
-		if retryErr := d.connect(d.waits.Load()); retryErr != nil {
-			return retryErr
-		}
-		return op()
+func (d *FTPDriver) withReconnect(client *pool, op func(*pool) error) error {
+	err := op(client)
+	if !d.isConnError(err) {
+		return err
 	}
-	return err
+
+	next, retryErr := d.reconnect(client)
+	if retryErr != nil {
+		return retryErr
+	}
+	if next == nil {
+		return err
+	}
+	return op(next)
+}
+
+func (d *FTPDriver) reconnect(failed *pool) (*pool, error) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	current := d.client
+	if current == nil || current.waits != failed.waits {
+		return nil, nil
+	}
+	select {
+	case <-current.waits.ended:
+		return nil, nil
+	default:
+	}
+	if current != failed {
+		return current, nil
+	}
+	_ = current.Close()
+	next, err := newPool(current.config, current.addr, current.waits)
+	d.client = next
+	return next, err
 }
 
 // Stat retrieves file/directory info.
@@ -337,7 +358,8 @@ func (d *FTPDriver) withReconnect(op func() error) error {
 // carries its own fallback. That fallback, and the 502 detection that
 // drove it, were removed rather than left as code nothing reaches.
 func (d *FTPDriver) Stat(mountID int, path string) (api.FileInfo, error) {
-	if !d.connected || d.client == nil {
+	client, rootPath := d.current()
+	if client == nil {
 		return api.FileInfo{}, api.ErrNotConnected
 	}
 
@@ -349,10 +371,10 @@ func (d *FTPDriver) Stat(mountID int, path string) (api.FileInfo, error) {
 	}
 
 	var info api.FileInfo
-	absPath := d.rootPath + path
+	absPath := rootPath + path
 
-	err := d.withReconnect(func() error {
-		fi, err := d.client.Stat(absPath)
+	err := d.withReconnect(client, func(client *pool) error {
+		fi, err := client.Stat(absPath)
 		if err != nil {
 			return err
 		}
@@ -378,15 +400,16 @@ func fileInfoFrom(fi os.FileInfo, path string) api.FileInfo {
 
 // ListDir returns directory entries
 func (d *FTPDriver) ListDir(mountID int, path string) ([]api.FileInfo, error) {
-	if !d.connected || d.client == nil {
+	client, rootPath := d.current()
+	if client == nil {
 		return nil, api.ErrNotConnected
 	}
 
-	absPath := d.rootPath + path
+	absPath := rootPath + path
 	var result []api.FileInfo
 
-	err := d.withReconnect(func() error {
-		entries, err := d.client.ReadDir(absPath)
+	err := d.withReconnect(client, func(client *pool) error {
+		entries, err := client.ReadDir(absPath)
 		if err != nil {
 			return err
 		}
@@ -409,11 +432,12 @@ func (d *FTPDriver) ListDir(mountID int, path string) ([]api.FileInfo, error) {
 
 // OpenFile returns a reader for file contents
 func (d *FTPDriver) OpenFile(mountID int, path string) (io.ReadCloser, error) {
-	if !d.connected || d.client == nil {
+	client, rootPath := d.current()
+	if client == nil {
 		return nil, api.ErrNotConnected
 	}
 
-	absPath := d.rootPath + path
+	absPath := rootPath + path
 
 	// The client writes a file to an io.Writer rather than handing back
 	// a reader, so a pipe turns the push into the pull this interface
@@ -427,7 +451,6 @@ func (d *FTPDriver) OpenFile(mountID int, path string) (io.ReadCloser, error) {
 	// have read part of it — a retry would hand them the beginning of
 	// the file twice.
 	pr, pw := io.Pipe()
-	client := d.client
 	go func() {
 		pw.CloseWithError(client.Retrieve(absPath, pw))
 	}()
@@ -524,14 +547,14 @@ func (w *ftpWriter) Close() error {
 }
 
 func (d *FTPDriver) CreateFile(mountID int, path string) (io.WriteCloser, error) {
-	if !d.connected || d.client == nil {
+	client, rootPath := d.current()
+	if client == nil {
 		return nil, api.ErrNotConnected
 	}
 
-	absPath := d.rootPath + path
+	absPath := rootPath + path
 	pr, pw := io.Pipe()
 	w := &ftpWriter{pw: pw, aborted: make(chan struct{}), done: make(chan error, 1)}
-	client := d.client
 
 	// Not through withReconnect, for the same reason as OpenFile: the
 	// pipe can only be read once, so a retry would upload whatever was
@@ -548,48 +571,51 @@ func (d *FTPDriver) CreateFile(mountID int, path string) (io.WriteCloser, error)
 
 // Mkdir creates a directory
 func (d *FTPDriver) Mkdir(mountID int, path string) error {
-	if !d.connected || d.client == nil {
+	client, rootPath := d.current()
+	if client == nil {
 		return api.ErrNotConnected
 	}
 
-	absPath := d.rootPath + path
-	return d.withReconnect(func() error {
-		return d.client.Mkdir(absPath)
+	absPath := rootPath + path
+	return d.withReconnect(client, func(client *pool) error {
+		return client.Mkdir(absPath)
 	})
 }
 
 // Remove deletes a file or directory
 func (d *FTPDriver) Remove(mountID int, path string) error {
-	if !d.connected || d.client == nil {
+	client, rootPath := d.current()
+	if client == nil {
 		return api.ErrNotConnected
 	}
 
-	absPath := d.rootPath + path
+	absPath := rootPath + path
 
 	// Try to delete as file first
-	err := d.withReconnect(func() error {
-		return d.client.Delete(absPath)
+	err := d.withReconnect(client, func(client *pool) error {
+		return client.Delete(absPath)
 	})
 	if err == nil {
 		return nil
 	}
 
 	// If that fails, try to remove as directory
-	return d.withReconnect(func() error {
-		return d.client.Rmdir(absPath)
+	return d.withReconnect(client, func(client *pool) error {
+		return client.Rmdir(absPath)
 	})
 }
 
 // Rename moves/renames a file
 func (d *FTPDriver) Rename(mountID int, oldPath, newPath string) error {
-	if !d.connected || d.client == nil {
+	client, rootPath := d.current()
+	if client == nil {
 		return api.ErrNotConnected
 	}
 
-	absOldPath := d.rootPath + oldPath
-	absNewPath := d.rootPath + newPath
+	absOldPath := rootPath + oldPath
+	absNewPath := rootPath + newPath
 
-	return d.withReconnect(func() error {
-		return d.client.Rename(absOldPath, absNewPath)
+	return d.withReconnect(client, func(client *pool) error {
+		return client.Rename(absOldPath, absNewPath)
 	})
 }
