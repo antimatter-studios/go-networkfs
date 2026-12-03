@@ -42,7 +42,7 @@ type FTPDriver struct {
 	pass      string
 	rootPath  string
 	ftps      bool
-	client    *goftp.Client
+	client    *pool
 	// Per-mount transport counters fed by api.CountingConn. The
 	// host-side IOStatsCollector polls a Snapshot() each tick. For
 	// FTPS we count *ciphertext* on the wire (the conn is wrapped
@@ -229,7 +229,8 @@ func (d *FTPDriver) connect() error {
 		// or a wrong password fails at mount rather than at the first
 		// directory listing. This used to be a Getwd() probe here; the
 		// library does it now, and does it without the extra command.
-		EagerConnect: true,
+		EagerConnect:       true,
+		ConnectionsPerHost: maxConnections,
 		DialFunc: func(network, address string) (net.Conn, error) {
 			raw, err := dialer.Dial(network, address)
 			if err != nil {
@@ -255,7 +256,7 @@ func (d *FTPDriver) connect() error {
 		return err
 	}
 
-	d.client = c
+	d.client = newPool(c)
 	return nil
 }
 
@@ -393,8 +394,9 @@ func (d *FTPDriver) OpenFile(mountID int, path string) (io.ReadCloser, error) {
 	// have read part of it — a retry would hand them the beginning of
 	// the file twice.
 	pr, pw := io.Pipe()
+	client := d.client
 	go func() {
-		pw.CloseWithError(d.client.Retrieve(absPath, pw))
+		pw.CloseWithError(client.Retrieve(absPath, pw))
 	}()
 
 	// Block until the first byte arrives or the transfer fails, so that
@@ -441,10 +443,11 @@ func (r *primedReader) Close() error {
 // runs concurrently and the writer feeds it, so a large file costs a
 // pipe buffer.
 type ftpWriter struct {
-	pw   *io.PipeWriter
-	done chan error
-	once sync.Once
-	err  error
+	pw      *io.PipeWriter
+	aborted chan struct{} // closed by Abort
+	done    chan error
+	once    sync.Once
+	err     error
 }
 
 func (w *ftpWriter) Write(p []byte) (int, error) {
@@ -456,9 +459,11 @@ func (w *ftpWriter) Write(p []byte) (int, error) {
 var errUploadAborted = errors.New("ftp: upload aborted")
 
 // Abort implements api.Aborter. The server has been receiving the file since
-// CreateFile, so what it keeps of it is its own affair.
+// CreateFile, so what it keeps of it is its own affair. An upload still
+// waiting for a connection is called off instead of waited for.
 func (w *ftpWriter) Abort() error {
 	w.once.Do(func() {
+		close(w.aborted)
 		w.pw.CloseWithError(errUploadAborted)
 		w.err = <-w.done
 		if w.err == nil {
@@ -489,19 +494,20 @@ func (d *FTPDriver) CreateFile(mountID int, path string) (io.WriteCloser, error)
 
 	absPath := d.rootPath + path
 	pr, pw := io.Pipe()
-	done := make(chan error, 1)
+	w := &ftpWriter{pw: pw, aborted: make(chan struct{}), done: make(chan error, 1)}
+	client := d.client
 
 	// Not through withReconnect, for the same reason as OpenFile: the
 	// pipe can only be read once, so a retry would upload whatever was
 	// left of it rather than the file.
 	go func() {
-		err := d.client.Store(absPath, pr)
+		err := client.Store(absPath, pr, w.aborted)
 		// Unblock any Write still waiting on a pipe nothing is reading.
 		pr.CloseWithError(err)
-		done <- err
+		w.done <- err
 	}()
 
-	return &ftpWriter{pw: pw, done: done}, nil
+	return w, nil
 }
 
 // Mkdir creates a directory
@@ -512,8 +518,7 @@ func (d *FTPDriver) Mkdir(mountID int, path string) error {
 
 	absPath := d.rootPath + path
 	return d.withReconnect(func() error {
-		_, err := d.client.Mkdir(absPath)
-		return err
+		return d.client.Mkdir(absPath)
 	})
 }
 

@@ -542,3 +542,85 @@ func TestIntegrationMountWrongPassword(t *testing.T) {
 		t.Fatal("expected mount failure with wrong password")
 	}
 }
+
+// within fails the test when fn does not return in time. fn is left behind, so
+// the failure is reported instead of the whole run timing out.
+func within(t *testing.T, what string, fn func()) {
+	t.Helper()
+	done := make(chan struct{})
+	go func() { defer close(done); fn() }()
+	select {
+	case <-done:
+	case <-time.After(10 * time.Second):
+		t.Fatalf("%s did not return", what)
+	}
+}
+
+// An upload waiting for a connection behind uploads that hold them all is
+// abandoned at once, and never reaches the server afterwards.
+func TestIntegrationAbandonUploadWithoutAConnection(t *testing.T) {
+	ft := startFTPServer(t)
+	d := mount(t, ft)
+	mounts := api.NewMountManager()
+	mounts.Attach(7, d)
+	streams := api.NewHandles(mounts)
+
+	var held []int64
+	for i := range 5 {
+		handle, err := streams.OpenWrite(7, "/held"+strconv.Itoa(i))
+		if err != nil {
+			t.Fatal(err)
+		}
+		within(t, "a write with a free connection", func() {
+			if status, err := streams.Write(handle, []byte("held")); status != api.TransferOK {
+				t.Errorf("write = %d, %v", status, err)
+			}
+		})
+		held = append(held, handle)
+	}
+	open := func(path string) int64 {
+		handle, err := streams.OpenWrite(7, path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return handle
+	}
+
+	refused := open("/refused")
+	if status, _ := streams.RefuseWrite(refused, errors.New("invalid buffer")); status != api.TransferFailed {
+		t.Fatalf("refused write = %d", status)
+	}
+	within(t, "the commit of a refused upload", func() {
+		if status, _ := streams.Commit(refused); status != api.TransferFailed {
+			t.Errorf("commit = %d, want %d", status, api.TransferFailed)
+		}
+	})
+
+	for _, handle := range held[:4] {
+		within(t, "a commit", func() {
+			if status, err := streams.Commit(handle); status != api.TransferOK {
+				t.Errorf("commit = %d, %v", status, err)
+			}
+		})
+	}
+	if _, err := os.Stat(filepath.Join(ft.rootDir, "refused")); !os.IsNotExist(err) {
+		t.Errorf("the abandoned upload reached the server: %v", err)
+	}
+
+	// Four connections are free again: take them, and leave one waiting.
+	for i := range 4 {
+		handle := open("/again" + strconv.Itoa(i))
+		within(t, "a write with a free connection", func() {
+			if status, err := streams.Write(handle, []byte("x")); status != api.TransferOK {
+				t.Errorf("write = %d, %v", status, err)
+			}
+		})
+	}
+	open("/waiting")
+	within(t, "ending the mount", mounts.DetachAll)
+	within(t, "an operation once the uploads have ended", func() {
+		if _, err := d.ListDir(7, "/"); err != nil {
+			t.Errorf("ListDir: %v", err)
+		}
+	})
+}
