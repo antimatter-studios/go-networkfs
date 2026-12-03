@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -728,25 +729,72 @@ func TestIntegrationUnmountEndsWaits(t *testing.T) {
 	}
 }
 
-// A mount that is refused before it connects leaves the old connection usable,
-// and one that succeeds takes connections as usual.
-func TestIntegrationMountAfterEndedWaits(t *testing.T) {
+// What a mount's end called off stays off: an operation that was late to ask
+// the ended mount for a connection is refused, whatever was mounted since.
+func TestIntegrationAnEndedMountStaysEnded(t *testing.T) {
 	ft, d, mounts, _ := fullMount(t)
+	if err := os.WriteFile(filepath.Join(ft.rootDir, "late"), []byte("precious"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	ended := d.client
 	within(t, "ending the mount", mounts.DetachAll)
+	late := func(after string) {
+		t.Helper()
+		within(t, "a late upload", func() {
+			if err := ended.Store("/late", strings.NewReader("x"), nil); !errors.Is(err, errMountEnding) {
+				t.Errorf("after %s a late upload ended with %v, want %v", after, err, errMountEnding)
+			}
+		})
+	}
+	if err := d.Mount(7, map[string]string{}); err == nil {
+		t.Fatal("a mount without a host succeeded")
+	}
+	late("a refused mount")
+
 	host, port, err := net.SplitHostPort(ft.addr)
 	if err != nil {
 		t.Fatal(err)
 	}
+	if err := d.Mount(7, map[string]string{"host": host, "port": port, "user": "admin", "pass": "admin"}); err != nil {
+		t.Fatalf("mounting again: %v", err)
+	}
+	late("a new mount")
+	if got, err := os.ReadFile(filepath.Join(ft.rootDir, "late")); err != nil || string(got) != "precious" {
+		t.Errorf("the file is %q, %v: a late upload reached the server", got, err)
+	}
+	if _, err := d.ListDir(7, "/"); err != nil {
+		t.Errorf("ListDir on the new mount: %v", err)
+	}
+}
+
+// A refused mount leaves a live one as it was.
+func TestIntegrationRefusedMountKeepsTheOld(t *testing.T) {
+	d := mount(t, startFTPServer(t))
 	if err := d.Mount(7, map[string]string{}); err == nil {
 		t.Fatal("a mount without a host succeeded")
 	}
 	if _, err := d.ListDir(7, "/"); err != nil {
 		t.Errorf("ListDir after a refused mount: %v", err)
 	}
+}
+
+// A successful mount ends the waits of the one it replaces, without a
+// detach between them.
+func TestIntegrationMountEndsTheOldWaits(t *testing.T) {
+	ft, d, _, _ := fullMount(t)
+	old := d.client
+	result := make(chan error, 1)
+	go func() { _, err := old.ReadDir("/"); result <- err }()
+	host, port, err := net.SplitHostPort(ft.addr)
+	if err != nil {
+		t.Fatal(err)
+	}
 	if err := d.Mount(7, map[string]string{"host": host, "port": port, "user": "admin", "pass": "admin"}); err != nil {
 		t.Fatalf("mounting again: %v", err)
 	}
-	if _, err := d.ListDir(7, "/"); err != nil {
-		t.Errorf("ListDir: %v", err)
-	}
+	within(t, "the waiting operation", func() {
+		if err := <-result; !errors.Is(err, errMountEnding) {
+			t.Errorf("it ended with %v, want %v", err, errMountEnding)
+		}
+	})
 }

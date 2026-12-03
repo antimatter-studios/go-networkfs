@@ -28,45 +28,17 @@ func newPool(client *goftp.Client, waits *waits) *pool {
 	return &pool{client: client, slots: make(chan struct{}, maxConnections), waits: waits}
 }
 
-// waits calls off every wait for a connection when a mount ends. It belongs
-// to the driver, because a reconnect replaces the pool.
+// waits calls off every wait for a connection when a mount ends. Each mount
+// has its own, which its pools share when a reconnect replaces one with
+// another. Once cancelled it stays so: a later mount has new waits.
 type waits struct {
-	mu    sync.Mutex
-	over  bool
+	once  sync.Once
 	ended chan struct{}
 }
 
-// done is closed by cancel.
-func (w *waits) done() <-chan struct{} {
-	w.mu.Lock()
-	defer w.mu.Unlock()
-	return w.channel()
-}
+func newWaits() *waits { return &waits{ended: make(chan struct{})} }
 
-func (w *waits) channel() chan struct{} {
-	if w.ended == nil {
-		w.ended = make(chan struct{})
-	}
-	return w.ended
-}
-
-func (w *waits) cancel() {
-	w.mu.Lock()
-	defer w.mu.Unlock()
-	if !w.over {
-		w.over = true
-		close(w.channel())
-	}
-}
-
-// reset lets a new mount wait again.
-func (w *waits) reset() {
-	w.mu.Lock()
-	defer w.mu.Unlock()
-	if w.over {
-		w.over, w.ended = false, nil
-	}
-}
+func (w *waits) cancel() { w.once.Do(func() { close(w.ended) }) }
 
 // do runs op with a connection to spare for it.
 func (p *pool) do(op func() error) error { return p.doUnless(nil, op) }
@@ -75,7 +47,7 @@ func (p *pool) do(op func() error) error { return p.doUnless(nil, op) }
 // cancelled is closed, and errMountEnding once the mount is ending. An op that
 // has started is not interrupted.
 func (p *pool) doUnless(cancelled <-chan struct{}, op func() error) error {
-	ending := p.waits.done()
+	ending := p.waits.ended
 	select {
 	case p.slots <- struct{}{}:
 		defer func() { <-p.slots }()

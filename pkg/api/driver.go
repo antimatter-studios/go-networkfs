@@ -9,6 +9,7 @@ package api
 
 import (
 	"io"
+	"reflect"
 	"sync"
 )
 
@@ -134,9 +135,10 @@ type mountEntry struct {
 
 // WaitCanceller is implemented by a driver whose operations wait for one
 // another, as they do for a limited number of connections. CancelWaits makes
-// every operation that is waiting, or that would, fail at once, until the
-// driver is mounted again. It returns without blocking, is safe beside any
-// other call, and leaves operations that are past their wait alone.
+// every operation that is waiting, or that would, fail at once, for good: only
+// operations of a later mount of the driver may wait again. It returns without
+// blocking, is safe beside any other call, and leaves operations that are past
+// their wait alone.
 //
 // A mount's end calls it before waiting for anything: what an operation is
 // waiting for may be held by a transfer that only the mount's end releases.
@@ -190,16 +192,24 @@ func (m *MountManager) Mount(mountID, driverType int, config map[string]string) 
 
 // Attach records a driver its caller has already mounted under mountID, for
 // a host that holds the driver itself. Transfers open on an entry it replaces
-// are abandoned; no driver is unmounted. A driver that is attached already
-// must be detached before it is mounted again.
+// are abandoned; no driver is unmounted. The replaced entry's waits are
+// cancelled, unless it holds this same driver.
 func (m *MountManager) Attach(mountID int, driver Driver) {
 	m.mu.Lock()
 	old := m.mounts[mountID]
 	m.mounts[mountID] = &mountEntry{mountID: mountID, driver: driver}
 	m.mu.Unlock()
 	if old != nil {
+		if !sameDriver(old.driver, driver) {
+			old.cancelWaits()
+		}
 		old.abandon()
 	}
+}
+
+// sameDriver compares a and b, which may be of a type that cannot be.
+func sameDriver(a, b Driver) bool {
+	return reflect.ValueOf(a).Comparable() && reflect.ValueOf(b).Comparable() && a == b
 }
 
 // DetachAll removes every mount, waits for the operations in flight and
@@ -211,12 +221,14 @@ func (m *MountManager) DetachAll() {
 	m.mounts = make(map[int]*mountEntry)
 	m.mu.Unlock()
 	for _, entry := range old {
+		entry.cancelWaits()
+	}
+	for _, entry := range old {
 		entry.abandon()
 	}
 }
 
 func (e *mountEntry) abandon() {
-	e.cancelWaits()
 	e.inUse.Lock()
 	defer e.inUse.Unlock()
 	e.transfers.end()

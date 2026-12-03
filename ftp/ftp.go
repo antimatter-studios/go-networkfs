@@ -17,6 +17,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/antimatter-studios/go-networkfs/pkg/api"
@@ -43,7 +44,9 @@ type FTPDriver struct {
 	rootPath  string
 	ftps      bool
 	client    *pool
-	waits     waits
+	// waits is the mount's, kept here so that its end can cancel them while a
+	// reconnect replaces client.
+	waits atomic.Pointer[waits]
 	// Per-mount transport counters fed by api.CountingConn. The
 	// host-side IOStatsCollector polls a Snapshot() each tick. For
 	// FTPS we count *ciphertext* on the wire (the conn is wrapped
@@ -72,7 +75,6 @@ func (d *FTPDriver) Stats() *api.MountStats { return d.stats }
 // root would only surface on the first listDir() call, which the
 // FileProvider shell catches and turns back into a generic error.
 func (d *FTPDriver) Mount(mountID int, config map[string]string) error {
-	d.waits.reset()
 	host := config["host"]
 	if host == "" {
 		return fmt.Errorf("missing required field 'host' in mount config")
@@ -104,8 +106,12 @@ func (d *FTPDriver) Mount(mountID int, config map[string]string) error {
 	d.ftps = ftps
 	d.stats = &api.MountStats{}
 
-	if err := d.connect(); err != nil {
+	ending := newWaits()
+	if err := d.connect(ending); err != nil {
 		return classifyFTPConnectError(err, host, port, user)
+	}
+	if old := d.waits.Swap(ending); old != nil {
+		old.cancel()
 	}
 
 	if _, err := d.client.ReadDir(rootPath); err != nil {
@@ -200,7 +206,9 @@ func classifyFTPPathError(err error, path string) error {
 	return fmt.Errorf("failed to access remote path %q: %v", path, err)
 }
 
-func (d *FTPDriver) connect() error {
+// connect opens a connection pool whose waits end with ending: new ones for a
+// new mount, the mount's own for a reconnect.
+func (d *FTPDriver) connect(ending *waits) error {
 	addr := fmt.Sprintf("%s:%d", d.host, d.port)
 
 	// We always inject our own dial function so the returned net.Conn is
@@ -258,12 +266,16 @@ func (d *FTPDriver) connect() error {
 		return err
 	}
 
-	d.client = newPool(c, &d.waits)
+	d.client = newPool(c, ending)
 	return nil
 }
 
 // CancelWaits implements api.WaitCanceller for the wait for a connection.
-func (d *FTPDriver) CancelWaits() { d.waits.cancel() }
+func (d *FTPDriver) CancelWaits() {
+	if w := d.waits.Load(); w != nil {
+		w.cancel()
+	}
+}
 
 // Unmount closes FTP connection
 func (d *FTPDriver) Unmount(mountID int) error {
@@ -294,7 +306,7 @@ func (d *FTPDriver) withReconnect(op func() error) error {
 	if d.isConnError(err) && d.client != nil {
 		d.client.Close()
 		d.client = nil
-		if retryErr := d.connect(); retryErr != nil {
+		if retryErr := d.connect(d.waits.Load()); retryErr != nil {
 			return retryErr
 		}
 		return op()
