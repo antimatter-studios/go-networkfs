@@ -44,8 +44,13 @@ func init() {
 
 // WebDAVDriver implements the Driver interface for WebDAV connections
 type WebDAVDriver struct {
-	connected bool
-	baseURL   string
+	mounts mountslot.Slot[*webdavMount]
+}
+
+// webdavMount is one mount. A call reads the driver's current mount once and stays on
+// it, and an upload stays on it until it is closed.
+type webdavMount struct {
+	baseURL string
 	// clientRoot is the root URL gowebdav is given for baseURL, and authority
 	// maps it back to baseURL's (#116; see ipv6_authority.go).
 	clientRoot string
@@ -61,9 +66,6 @@ type WebDAVDriver struct {
 	transport http.RoundTripper
 	// pool holds the mount's connections, below everything in transport.
 	pool *mountslot.Transport
-	// Per-mount transport counters fed by api.CountingTransport. The
-	// host-side IOStatsCollector polls a Snapshot() each tick.
-	stats *api.MountStats
 }
 
 // Name returns the driver identifier
@@ -73,7 +75,7 @@ func (d *WebDAVDriver) Name() string {
 
 // Stats implements api.StatsProvider so the MountManager can hand
 // our transport counters back through the C ABI.
-func (d *WebDAVDriver) Stats() *api.MountStats { return d.stats }
+func (d *WebDAVDriver) Stats() *api.MountStats { return d.mounts.Stats() }
 
 // Mount establishes a WebDAV client.
 //
@@ -137,7 +139,7 @@ func (d *WebDAVDriver) Mount(mountID int, config map[string]string) (err error) 
 	}
 
 	// The current mount stays as it is until this one has connected.
-	next := WebDAVDriver{pool: mountslot.NewTransport(), connected: true}
+	next := &webdavMount{pool: mountslot.NewTransport()}
 	published := false
 	defer func() {
 		if !published {
@@ -174,9 +176,9 @@ func (d *WebDAVDriver) Mount(mountID int, config map[string]string) (err error) 
 	//
 	// restoredAuthority sits above everything, so every transport below it,
 	// and the server, sees the mount's real authority (#116).
-	next.stats = &api.MountStats{}
+	stats := &api.MountStats{}
 	next.transport = &restoredAuthority{
-		base:      &collectionRedirects{base: api.NewCountingTransport(&digestRequestURI{base: next.pool, password: pass, sessions: sessions}, next.stats)},
+		base:      &collectionRedirects{base: api.NewCountingTransport(&digestRequestURI{base: next.pool, password: pass, sessions: sessions}, stats)},
 		authority: next.authority,
 	}
 	next.client.SetTransport(next.transport)
@@ -186,10 +188,8 @@ func (d *WebDAVDriver) Mount(mountID int, config map[string]string) (err error) 
 		return &api.DriverError{Code: 12, Message: "webdav connect failed: " + connErr.Error()}
 	}
 
-	old := d.pool
-	*d = next
 	published = true
-	old.Retire()
+	d.mounts.Replace(next, stats, nil, next.pool.Retire)
 	return nil
 }
 
@@ -225,21 +225,17 @@ func clientRoot(baseURL string) (string, error) {
 // Unmount closes the mount's idle connections, and the others as their
 // requests finish.
 func (d *WebDAVDriver) Unmount(mountID int) error {
-	d.pool.Retire()
-	d.pool = nil
-	d.client = nil
-	d.connected = false
-	return nil
+	return d.mounts.Clear()
 }
 
 // fullPath prepends pathPrefix to the requested path, ensuring exactly
 // one slash between them. Mirrors the source driver's logic.
-func (d *WebDAVDriver) fullPath(requested string) string {
-	if d.pathPrefix == "" {
+func (m *webdavMount) fullPath(requested string) string {
+	if m.pathPrefix == "" {
 		return requested
 	}
 
-	cleanPath := d.pathPrefix
+	cleanPath := m.pathPrefix
 	if !strings.HasPrefix(cleanPath, "/") {
 		cleanPath = "/" + cleanPath
 	}
@@ -265,11 +261,13 @@ func (d *WebDAVDriver) Stat(mountID int, path string) (info api.FileInfo, err er
 		}
 	}()
 
-	if !d.connected || d.client == nil {
+	m, release := d.mounts.Acquire()
+	if m == nil {
 		return api.FileInfo{}, api.ErrNotConnected
 	}
+	defer release()
 
-	info, err = d.stat(d.fullPath(path))
+	info, err = m.stat(m.fullPath(path))
 	if err != nil {
 		return api.FileInfo{}, err
 	}
@@ -313,11 +311,13 @@ func (d *WebDAVDriver) OpenFile(mountID int, path string) (rc io.ReadCloser, err
 		}
 	}()
 
-	if !d.connected || d.client == nil {
+	m, release := d.mounts.Acquire()
+	if m == nil {
 		return nil, api.ErrNotConnected
 	}
+	defer release()
 
-	stream, readErr := d.client.ReadStream(d.fullPath(path))
+	stream, readErr := m.client.ReadStream(m.fullPath(path))
 	if readErr != nil {
 		return nil, readErr
 	}
@@ -327,7 +327,7 @@ func (d *WebDAVDriver) OpenFile(mountID int, path string) (rc io.ReadCloser, err
 // webdavWriter stages data for a PUT followed by a committing MOVE.
 type webdavWriter struct {
 	buf    uploadbuffer.Buffer
-	driver *WebDAVDriver
+	mount  *webdavMount
 	path   string
 	closed bool
 	// commit moves the uploaded temporary resource (a full server path) onto
@@ -380,17 +380,17 @@ func (w *webdavWriter) Close() (err error) {
 }
 
 func (w *webdavWriter) save(data *io.SectionReader) error {
-	if w.driver == nil || w.driver.client == nil {
+	if w.mount == nil || w.mount.client == nil {
 		return api.ErrNotConnected
 	}
 
 	temporary := path.Join(path.Dir(w.path), ".networkfs-upload-"+rand.Text())
-	fullTemporary := w.driver.fullPath(temporary)
+	fullTemporary := w.mount.fullPath(temporary)
 	// A failed PUT can still leave part of the upload behind, so both a
 	// failed PUT and a failed MOVE remove this save's temporary resource.
 	// The target itself is never removed.
 	discard := func(err error) error {
-		if cleanupErr := w.driver.client.Remove(fullTemporary); cleanupErr != nil && !gowebdav.IsErrNotFound(cleanupErr) {
+		if cleanupErr := w.mount.client.Remove(fullTemporary); cleanupErr != nil && !gowebdav.IsErrNotFound(cleanupErr) {
 			return fmt.Errorf("webdav save: %w; temporary upload cleanup failed: %v", err, cleanupErr)
 		}
 		return err
@@ -398,8 +398,8 @@ func (w *webdavWriter) save(data *io.SectionReader) error {
 	upload := w.upload
 	if upload == nil {
 		upload = func(full string, data *io.SectionReader) error {
-			client := gowebdav.NewAuthClient(w.driver.clientRoot, w.driver.auth)
-			client.SetTransport(w.driver.transport)
+			client := gowebdav.NewAuthClient(w.mount.clientRoot, w.mount.auth)
+			client.SetTransport(w.mount.transport)
 			return writeUpload(client, full, data)
 		}
 	}
@@ -413,15 +413,15 @@ func (w *webdavWriter) save(data *io.SectionReader) error {
 }
 
 func (d *WebDAVDriver) CreateFile(mountID int, path string) (io.WriteCloser, error) {
-	if !d.connected || d.client == nil {
+	m, release := d.mounts.Acquire()
+	if m == nil {
 		return nil, api.ErrNotConnected
 	}
+	defer release()
 	// The upload stays with the mount it was begun on.
-	mounted := *d
-	d = &mounted
-	w := &webdavWriter{driver: d, path: path}
+	w := &webdavWriter{mount: m, path: path}
 	w.commit = func(fullTemporary string) error {
-		return d.rename(fullTemporary, d.fullPath(path))
+		return m.rename(fullTemporary, m.fullPath(path))
 	}
 	return w, nil
 }
@@ -435,18 +435,20 @@ func (d *WebDAVDriver) Mkdir(mountID int, path string) (err error) {
 		}
 	}()
 
-	if !d.connected || d.client == nil {
+	m, release := d.mounts.Acquire()
+	if m == nil {
 		return api.ErrNotConnected
 	}
-	full := d.fullPath(path)
-	if err := d.client.Mkdir(full, 0755); err != nil {
+	defer release()
+	full := m.fullPath(path)
+	if err := m.client.Mkdir(full, 0755); err != nil {
 		return err
 	}
 	// gowebdav reports MKCOL's 405 as success. A server answers 405 for any
 	// resource already at the path, a regular file included, so success is
 	// confirmed by a directory actually being there. One that already
 	// existed counts: the caller asked for a directory, and one is there.
-	info, err := d.stat(full)
+	info, err := m.stat(full)
 	if err != nil {
 		return err
 	}
@@ -466,15 +468,17 @@ func (d *WebDAVDriver) Remove(mountID int, path string) (err error) {
 		}
 	}()
 
-	if !d.connected || d.client == nil {
+	m, release := d.mounts.Acquire()
+	if m == nil {
 		return api.ErrNotConnected
 	}
+	defer release()
 
-	full := d.fullPath(path)
-	if rmErr := d.client.Remove(full); rmErr == nil {
+	full := m.fullPath(path)
+	if rmErr := m.client.Remove(full); rmErr == nil {
 		return nil
 	}
-	return d.client.RemoveAll(full)
+	return m.client.RemoveAll(full)
 }
 
 // Rename moves/renames a file or directory (overwrite=true).
@@ -486,8 +490,10 @@ func (d *WebDAVDriver) Rename(mountID int, oldPath, newPath string) (err error) 
 		}
 	}()
 
-	if !d.connected || d.client == nil {
+	m, release := d.mounts.Acquire()
+	if m == nil {
 		return api.ErrNotConnected
 	}
-	return d.rename(d.fullPath(oldPath), d.fullPath(newPath))
+	defer release()
+	return m.rename(m.fullPath(oldPath), m.fullPath(newPath))
 }

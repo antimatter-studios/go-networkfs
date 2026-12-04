@@ -31,7 +31,9 @@ func revisionOf(fi os.FileInfo) string {
 // readDir is gowebdav's own reading of a listing, described as the driver
 // describes entries: a second reader to hold this one to, on whole answers.
 func readDir(d *WebDAVDriver, path string) ([]api.FileInfo, error) {
-	files, err := d.client.ReadDir(d.fullPath(path))
+	m, release := d.mounts.Acquire()
+	defer release()
+	files, err := m.client.ReadDir(m.fullPath(path))
 	if err != nil {
 		return nil, err
 	}
@@ -53,7 +55,9 @@ func readDir(d *WebDAVDriver, path string) ([]api.FileInfo, error) {
 // statGowebdav is gowebdav's own reading of one resource, described as the
 // driver describes it.
 func statGowebdav(d *WebDAVDriver, path string) (api.FileInfo, error) {
-	f, err := d.client.Stat(d.fullPath(path))
+	m, release := d.mounts.Acquire()
+	defer release()
+	f, err := m.client.Stat(m.fullPath(path))
 	if err != nil {
 		return api.FileInfo{}, err
 	}

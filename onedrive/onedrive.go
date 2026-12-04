@@ -55,6 +55,12 @@ const (
 )
 
 type OneDriveDriver struct {
+	mounts mountslot.Slot[*onedriveMount]
+}
+
+// onedriveMount is one mount. A call reads the driver's current mount once and stays on
+// it, and an upload stays on it until it is closed.
+type onedriveMount struct {
 	clientID     string
 	clientSecret string
 	refreshToken string
@@ -65,12 +71,7 @@ type OneDriveDriver struct {
 
 	httpClient *http.Client
 	// pool holds the mount's connections, below everything in httpClient.
-	pool      *mountslot.Transport
-	connected bool
-	// Per-mount transport counters fed by api.CountingTransport. The
-	// host-side IOStatsCollector polls a Snapshot() each tick.
-	stats *api.MountStats
-
+	pool *mountslot.Transport
 	// Endpoints, per driver rather than per package, so one mount can be
 	// pointed at a substitute without moving every other mount with it.
 	graphBase string
@@ -81,21 +82,21 @@ func (d *OneDriveDriver) Name() string { return "onedrive" }
 
 // Stats implements api.StatsProvider so the MountManager can hand
 // our transport counters back through the C ABI.
-func (d *OneDriveDriver) Stats() *api.MountStats { return d.stats }
+func (d *OneDriveDriver) Stats() *api.MountStats { return d.mounts.Stats() }
 
 // base and tokenEndpoint return the endpoints this driver was mounted with,
 // falling back to the live service so a zero-value driver still builds sane
 // URLs.
-func (d *OneDriveDriver) base() string {
-	if d.graphBase != "" {
-		return d.graphBase
+func (m *onedriveMount) base() string {
+	if m.graphBase != "" {
+		return m.graphBase
 	}
 	return graphBase
 }
 
-func (d *OneDriveDriver) tokenEndpoint() string {
-	if d.tokenURL != "" {
-		return d.tokenURL
+func (m *onedriveMount) tokenEndpoint() string {
+	if m.tokenURL != "" {
+		return m.tokenURL
 	}
 	return tokenURL
 }
@@ -120,7 +121,7 @@ func (d *OneDriveDriver) Mount(mountID int, config map[string]string) error {
 		return err
 	}
 	// The current mount stays as it is until this one has its token.
-	next := &OneDriveDriver{pool: mountslot.NewTransport()}
+	next := &onedriveMount{pool: mountslot.NewTransport()}
 	published := false
 	defer func() {
 		if !published {
@@ -132,8 +133,8 @@ func (d *OneDriveDriver) Mount(mountID int, config map[string]string) error {
 	next.clientSecret = config["client_secret"]
 	next.refreshToken = config["refresh_token"]
 
-	next.stats = &api.MountStats{}
-	next.httpClient = api.WrapHTTPClient(&http.Client{Transport: next.pool, Timeout: 60 * time.Second}, next.stats)
+	stats := &api.MountStats{}
+	next.httpClient = api.WrapHTTPClient(&http.Client{Transport: next.pool, Timeout: 60 * time.Second}, stats)
 
 	// api_base_url points every request at a substitute for the live service,
 	// which is what lets the driver be tested, or run against a mock, without
@@ -145,37 +146,25 @@ func (d *OneDriveDriver) Mount(mountID int, config map[string]string) error {
 	if err := next.refresh(context.Background()); err != nil {
 		return &api.DriverError{Code: 12, Message: "onedrive: initial token refresh failed: " + err.Error()}
 	}
-	old := d.pool
-	d.clientID, d.clientSecret = next.clientID, next.clientSecret
-	d.httpClient, d.pool, d.stats = next.httpClient, next.pool, next.stats
-	d.graphBase, d.tokenURL = next.graphBase, next.tokenURL
-	d.tokenMu.Lock()
-	d.refreshToken, d.accessToken, d.expiresAt = next.refreshToken, next.accessToken, next.expiresAt
-	d.tokenMu.Unlock()
-	d.connected = true
 	published = true
-	old.Retire()
+	d.mounts.Replace(next, stats, nil, next.pool.Retire)
 	return nil
 }
 
-// Unmount drops the token and closes the mount's idle connections, and the
-// others as their requests finish.
+// Unmount closes the mount's idle connections, and the others as their
+// requests finish.
 func (d *OneDriveDriver) Unmount(mountID int) error {
-	d.pool.Retire()
-	d.pool = nil
-	d.tokenMu.Lock()
-	d.accessToken = ""
-	d.tokenMu.Unlock()
-	d.connected = false
-	return nil
+	return d.mounts.Clear()
 }
 
 func (d *OneDriveDriver) Stat(mountID int, path string) (api.FileInfo, error) {
-	if !d.connected {
+	m, release := d.mounts.Acquire()
+	if m == nil {
 		return api.FileInfo{}, api.ErrNotConnected
 	}
+	defer release()
 	p := fsutil.NormPath(path)
-	resp, err := d.do(context.Background(), "GET", d.itemURL(p, ""), nil, nil)
+	resp, err := m.do(context.Background(), "GET", m.itemURL(p, ""), nil, nil)
 	if err != nil {
 		return api.FileInfo{}, err
 	}
@@ -195,17 +184,19 @@ func (d *OneDriveDriver) ListDir(mountID int, path string) ([]api.FileInfo, erro
 
 // ListDirFunc implements api.DirStreamer.
 func (d *OneDriveDriver) ListDirFunc(ctx context.Context, mountID int, path string, yield func(api.FileInfo) error) error {
-	if !d.connected {
+	m, release := d.mounts.Acquire()
+	if m == nil {
 		return api.ErrNotConnected
 	}
+	defer release()
 	p := fsutil.NormPath(path)
-	next := d.itemURL(p, "/children") + "?$top=1000"
+	next := m.itemURL(p, "/children") + "?$top=1000"
 
 	for next != "" {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		resp, err := d.do(ctx, "GET", next, nil, nil)
+		resp, err := m.do(ctx, "GET", next, nil, nil)
 		if err != nil {
 			return err
 		}
@@ -240,10 +231,12 @@ func (d *OneDriveDriver) ListDirFunc(ctx context.Context, mountID int, path stri
 // with a 302 redirect to a pre-signed download URL; http.Client follows it
 // automatically. The returned body belongs to the caller.
 func (d *OneDriveDriver) OpenFile(mountID int, path string) (io.ReadCloser, error) {
-	if !d.connected {
+	m, release := d.mounts.Acquire()
+	if m == nil {
 		return nil, api.ErrNotConnected
 	}
-	resp, err := d.do(context.Background(), "GET", d.itemURL(fsutil.NormPath(path), "/content"), nil, nil)
+	defer release()
+	resp, err := m.do(context.Background(), "GET", m.itemURL(fsutil.NormPath(path), "/content"), nil, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -251,16 +244,20 @@ func (d *OneDriveDriver) OpenFile(mountID int, path string) (io.ReadCloser, erro
 }
 
 func (d *OneDriveDriver) CreateFile(mountID int, path string) (io.WriteCloser, error) {
-	if !d.connected {
+	m, release := d.mounts.Acquire()
+	if m == nil {
 		return nil, api.ErrNotConnected
 	}
-	return &uploadWriter{driver: d, path: fsutil.NormPath(path)}, nil
+	defer release()
+	return &uploadWriter{mount: m, path: fsutil.NormPath(path)}, nil
 }
 
 func (d *OneDriveDriver) Mkdir(mountID int, path string) error {
-	if !d.connected {
+	m, release := d.mounts.Acquire()
+	if m == nil {
 		return api.ErrNotConnected
 	}
+	defer release()
 	p := fsutil.NormPath(path)
 	parent, name := splitParent(p)
 	body, _ := json.Marshal(map[string]interface{}{
@@ -268,7 +265,7 @@ func (d *OneDriveDriver) Mkdir(mountID int, path string) error {
 		"folder":                            struct{}{},
 		"@microsoft.graph.conflictBehavior": "fail",
 	})
-	resp, err := d.do(context.Background(), "POST", d.itemURL(parent, "/children"),
+	resp, err := m.do(context.Background(), "POST", m.itemURL(parent, "/children"),
 		bytes.NewReader(body), jsonHeader)
 	if err != nil {
 		return err
@@ -278,10 +275,12 @@ func (d *OneDriveDriver) Mkdir(mountID int, path string) error {
 }
 
 func (d *OneDriveDriver) Remove(mountID int, path string) error {
-	if !d.connected {
+	m, release := d.mounts.Acquire()
+	if m == nil {
 		return api.ErrNotConnected
 	}
-	resp, err := d.do(context.Background(), "DELETE", d.itemURL(fsutil.NormPath(path), ""), nil, nil)
+	defer release()
+	resp, err := m.do(context.Background(), "DELETE", m.itemURL(fsutil.NormPath(path), ""), nil, nil)
 	if err != nil {
 		return err
 	}
@@ -292,9 +291,11 @@ func (d *OneDriveDriver) Remove(mountID int, path string) error {
 // Rename handles both in-place renames and cross-folder moves via a single
 // PATCH. When the parent folder changes, parentReference.path is included.
 func (d *OneDriveDriver) Rename(mountID int, oldPath, newPath string) error {
-	if !d.connected {
+	m, release := d.mounts.Acquire()
+	if m == nil {
 		return api.ErrNotConnected
 	}
+	defer release()
 	op := fsutil.NormPath(oldPath)
 	np := fsutil.NormPath(newPath)
 	oldParent, _ := splitParent(op)
@@ -307,7 +308,7 @@ func (d *OneDriveDriver) Rename(mountID int, oldPath, newPath string) error {
 		}
 	}
 	body, _ := json.Marshal(payload)
-	resp, err := d.do(context.Background(), "PATCH", d.itemURL(op, ""),
+	resp, err := m.do(context.Background(), "PATCH", m.itemURL(op, ""),
 		bytes.NewReader(body), jsonHeader)
 	if err != nil {
 		return err
@@ -328,11 +329,13 @@ func (d *OneDriveDriver) Rename(mountID int, oldPath, newPath string) error {
 // closest to but >= sizePx. Returns a clear error when the item has no
 // thumbnails (folder, freshly uploaded, or non-previewable type).
 func (d *OneDriveDriver) GetThumbnail(mountID int, path string, sizePx int) ([]byte, error) {
-	if !d.connected {
+	m, release := d.mounts.Acquire()
+	if m == nil {
 		return nil, api.ErrNotConnected
 	}
+	defer release()
 	p := fsutil.NormPath(path)
-	resp, err := d.do(context.Background(), "GET", d.itemURL(p, "/thumbnails"), nil, nil)
+	resp, err := m.do(context.Background(), "GET", m.itemURL(p, "/thumbnails"), nil, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -359,7 +362,7 @@ func (d *OneDriveDriver) GetThumbnail(mountID int, path string, sizePx int) ([]b
 	if err != nil {
 		return nil, err
 	}
-	tresp, err := d.httpClient.Do(req)
+	tresp, err := m.httpClient.Do(req)
 	if err != nil {
 		return nil, err
 	}
@@ -461,8 +464,8 @@ func (it *driveItem) toFileInfo(path string) api.FileInfo {
 // a Graph upload session. This keeps tiny writes fast and arbitrarily
 // large writes memory-safe.
 type uploadWriter struct {
-	driver *OneDriveDriver
-	path   string
+	mount *onedriveMount
+	path  string
 
 	buf    bytes.Buffer
 	temp   *os.File
@@ -519,12 +522,12 @@ func (w *uploadWriter) Close() error {
 	defer w.cleanupTemp()
 
 	if w.temp == nil {
-		return w.driver.putSmall(context.Background(), w.path, w.buf.Bytes())
+		return w.mount.putSmall(context.Background(), w.path, w.buf.Bytes())
 	}
 	if _, err := w.temp.Seek(0, io.SeekStart); err != nil {
 		return err
 	}
-	return w.driver.uploadSession(context.Background(), w.path, w.temp, w.tempSz)
+	return w.mount.uploadSession(context.Background(), w.path, w.temp, w.tempSz)
 }
 
 // Abort implements api.Aborter: the staged upload is dropped before any of it
@@ -547,9 +550,9 @@ func (w *uploadWriter) cleanupTemp() {
 
 // putSmall uploads <= uploadMemCap bytes in a single PUT. Graph supports
 // up to ~4 MiB via this endpoint; beyond that an upload session is required.
-func (d *OneDriveDriver) putSmall(ctx context.Context, path string, data []byte) error {
-	u := d.itemURL(path, "/content")
-	resp, err := d.do(ctx, "PUT", u, bytes.NewReader(data), http.Header{
+func (m *onedriveMount) putSmall(ctx context.Context, path string, data []byte) error {
+	u := m.itemURL(path, "/content")
+	resp, err := m.do(ctx, "PUT", u, bytes.NewReader(data), http.Header{
 		"Content-Type": {"application/octet-stream"},
 	})
 	if err != nil {
@@ -562,13 +565,13 @@ func (d *OneDriveDriver) putSmall(ctx context.Context, path string, data []byte)
 // uploadSession streams a known-length body through a Graph upload session.
 // Chunks are chunkSize bytes except the final one, which may be smaller.
 // A single reusable buffer is held for the duration of the upload.
-func (d *OneDriveDriver) uploadSession(ctx context.Context, path string, body io.Reader, total int64) error {
+func (m *onedriveMount) uploadSession(ctx context.Context, path string, body io.Reader, total int64) error {
 	sessionBody, _ := json.Marshal(map[string]interface{}{
 		"item": map[string]interface{}{
 			"@microsoft.graph.conflictBehavior": "replace",
 		},
 	})
-	resp, err := d.do(ctx, "POST", d.itemURL(path, "/createUploadSession"),
+	resp, err := m.do(ctx, "POST", m.itemURL(path, "/createUploadSession"),
 		bytes.NewReader(sessionBody), jsonHeader)
 	if err != nil {
 		return err
@@ -593,11 +596,11 @@ func (d *OneDriveDriver) uploadSession(ctx context.Context, path string, body io
 			want = remaining
 		}
 		if _, err := io.ReadFull(body, buf[:want]); err != nil {
-			d.cancelUploadSession(session.UploadURL)
+			m.cancelUploadSession(session.UploadURL)
 			return err
 		}
-		if err := d.putChunk(ctx, session.UploadURL, buf[:want], sent, total); err != nil {
-			d.cancelUploadSession(session.UploadURL)
+		if err := m.putChunk(ctx, session.UploadURL, buf[:want], sent, total); err != nil {
+			m.cancelUploadSession(session.UploadURL)
 			return err
 		}
 		sent += want
@@ -608,7 +611,7 @@ func (d *OneDriveDriver) uploadSession(ctx context.Context, path string, body io
 // putChunk uploads a single chunk with a bytes a-b/total Content-Range header.
 // Chunk uploads go directly to the Azure-backed uploadUrl, not the Graph API,
 // so they must NOT carry an Authorization header.
-func (d *OneDriveDriver) putChunk(ctx context.Context, uploadURL string, chunk []byte, start, total int64) error {
+func (m *onedriveMount) putChunk(ctx context.Context, uploadURL string, chunk []byte, start, total int64) error {
 	end := start + int64(len(chunk)) - 1
 	for attempt := 0; attempt <= maxRetries; attempt++ {
 		req, err := http.NewRequestWithContext(ctx, "PUT", uploadURL, bytes.NewReader(chunk))
@@ -619,7 +622,7 @@ func (d *OneDriveDriver) putChunk(ctx context.Context, uploadURL string, chunk [
 		req.Header.Set("Content-Range", fmt.Sprintf("bytes %d-%d/%d", start, end, total))
 		req.Header.Set("Content-Type", "application/octet-stream")
 
-		resp, err := d.httpClient.Do(req)
+		resp, err := m.httpClient.Do(req)
 		if err != nil {
 			if attempt < maxRetries {
 				backoff(attempt)
@@ -642,12 +645,12 @@ func (d *OneDriveDriver) putChunk(ctx context.Context, uploadURL string, chunk [
 	return fmt.Errorf("onedrive: chunk upload exhausted retries")
 }
 
-func (d *OneDriveDriver) cancelUploadSession(uploadURL string) {
+func (m *onedriveMount) cancelUploadSession(uploadURL string) {
 	req, err := http.NewRequest("DELETE", uploadURL, nil)
 	if err != nil {
 		return
 	}
-	resp, err := d.httpClient.Do(req)
+	resp, err := m.httpClient.Do(req)
 	if err == nil {
 		resp.Body.Close()
 	}
@@ -662,7 +665,7 @@ var jsonHeader = http.Header{"Content-Type": {"application/json"}}
 // and 5xx backoff. For requests with a body, the body must be seekable
 // (bytes.Reader is — io.Reader is not, so we require a ReadSeeker-capable
 // source at the call site).
-func (d *OneDriveDriver) do(ctx context.Context, method, url string, body io.Reader, extra http.Header) (*http.Response, error) {
+func (m *onedriveMount) do(ctx context.Context, method, url string, body io.Reader, extra http.Header) (*http.Response, error) {
 	var bodyReader *bytes.Reader
 	if body != nil {
 		// All internal callers pass *bytes.Reader; this is a tight, deliberate
@@ -675,7 +678,7 @@ func (d *OneDriveDriver) do(ctx context.Context, method, url string, body io.Rea
 	}
 
 	for attempt := 0; attempt <= maxRetries; attempt++ {
-		if err := d.ensureToken(ctx); err != nil {
+		if err := m.ensureToken(ctx); err != nil {
 			return nil, err
 		}
 		if bodyReader != nil {
@@ -685,14 +688,14 @@ func (d *OneDriveDriver) do(ctx context.Context, method, url string, body io.Rea
 		if err != nil {
 			return nil, err
 		}
-		req.Header.Set("Authorization", "Bearer "+d.token())
+		req.Header.Set("Authorization", "Bearer "+m.token())
 		for k, vs := range extra {
 			for _, v := range vs {
 				req.Header.Set(k, v)
 			}
 		}
 
-		resp, err := d.httpClient.Do(req)
+		resp, err := m.httpClient.Do(req)
 		if err != nil {
 			if attempt < maxRetries {
 				backoff(attempt)
@@ -705,7 +708,7 @@ func (d *OneDriveDriver) do(ctx context.Context, method, url string, body io.Rea
 		}
 		if resp.StatusCode == 401 && attempt == 0 {
 			resp.Body.Close()
-			if err := d.refresh(ctx); err != nil {
+			if err := m.refresh(ctx); err != nil {
 				return nil, err
 			}
 			continue
@@ -728,39 +731,42 @@ func bodyReaderOrNil(r *bytes.Reader) io.Reader {
 	return r
 }
 
-func (d *OneDriveDriver) token() string {
-	d.tokenMu.Lock()
-	defer d.tokenMu.Unlock()
-	return d.accessToken
+func (m *onedriveMount) token() string {
+	m.tokenMu.Lock()
+	defer m.tokenMu.Unlock()
+	return m.accessToken
 }
 
 // ensureToken refreshes proactively when within 60 s of expiry.
-func (d *OneDriveDriver) ensureToken(ctx context.Context) error {
-	d.tokenMu.Lock()
-	stale := d.accessToken == "" || time.Until(d.expiresAt) < 60*time.Second
-	d.tokenMu.Unlock()
+func (m *onedriveMount) ensureToken(ctx context.Context) error {
+	m.tokenMu.Lock()
+	stale := m.accessToken == "" || time.Until(m.expiresAt) < 60*time.Second
+	m.tokenMu.Unlock()
 	if !stale {
 		return nil
 	}
-	return d.refresh(ctx)
+	return m.refresh(ctx)
 }
 
-func (d *OneDriveDriver) refresh(ctx context.Context) error {
+func (m *onedriveMount) refresh(ctx context.Context) error {
+	m.tokenMu.Lock()
+	refreshToken := m.refreshToken
+	m.tokenMu.Unlock()
 	form := url.Values{
 		"grant_type":    {"refresh_token"},
-		"refresh_token": {d.refreshToken},
-		"client_id":     {d.clientID},
+		"refresh_token": {refreshToken},
+		"client_id":     {m.clientID},
 	}
-	if d.clientSecret != "" {
-		form.Set("client_secret", d.clientSecret)
+	if m.clientSecret != "" {
+		form.Set("client_secret", m.clientSecret)
 	}
-	req, err := http.NewRequestWithContext(ctx, "POST", d.tokenEndpoint(), strings.NewReader(form.Encode()))
+	req, err := http.NewRequestWithContext(ctx, "POST", m.tokenEndpoint(), strings.NewReader(form.Encode()))
 	if err != nil {
 		return err
 	}
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 
-	resp, err := d.httpClient.Do(req)
+	resp, err := m.httpClient.Do(req)
 	if err != nil {
 		return err
 	}
@@ -800,18 +806,18 @@ func (d *OneDriveDriver) refresh(ctx context.Context) error {
 		return fmt.Errorf("token refresh returned empty access_token")
 	}
 
-	d.tokenMu.Lock()
-	d.accessToken = result.AccessToken
+	m.tokenMu.Lock()
+	m.accessToken = result.AccessToken
 	if result.ExpiresIn > 0 {
-		d.expiresAt = time.Now().Add(time.Duration(result.ExpiresIn) * time.Second)
+		m.expiresAt = time.Now().Add(time.Duration(result.ExpiresIn) * time.Second)
 	} else {
-		d.expiresAt = time.Now().Add(55 * time.Minute)
+		m.expiresAt = time.Now().Add(55 * time.Minute)
 	}
 	// Microsoft may rotate the refresh token.
 	if result.RefreshToken != "" {
-		d.refreshToken = result.RefreshToken
+		m.refreshToken = result.RefreshToken
 	}
-	d.tokenMu.Unlock()
+	m.tokenMu.Unlock()
 	return nil
 }
 
@@ -888,15 +894,15 @@ func graphPath(path string) string {
 
 // itemURL builds a Graph endpoint for a given internal path and suffix.
 // suffix is "" for metadata, "/children", "/content", "/createUploadSession".
-func (d *OneDriveDriver) itemURL(path, suffix string) string {
+func (m *onedriveMount) itemURL(path, suffix string) string {
 	gp := graphPath(path)
 	if gp == "" {
-		return d.base() + "/me/drive/root" + suffix
+		return m.base() + "/me/drive/root" + suffix
 	}
 	if suffix == "" {
-		return d.base() + "/me/drive/root" + gp
+		return m.base() + "/me/drive/root" + gp
 	}
-	return d.base() + "/me/drive/root" + gp + ":" + suffix
+	return m.base() + "/me/drive/root" + gp + ":" + suffix
 }
 
 func joinPath(dir, name string) string {

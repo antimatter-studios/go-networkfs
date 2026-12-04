@@ -142,11 +142,11 @@ func readResponses(answer io.Reader, take func(*listedResponse) error) (taken bo
 // by the first response with properties, named by its display name, which may
 // be empty. An answer that ends early, cannot be decoded or describes no
 // resource is an error. Path is left for the caller.
-func (d *WebDAVDriver) stat(full string) (api.FileInfo, error) {
+func (m *webdavMount) stat(full string) (api.FileInfo, error) {
 	failed := func(err error) (api.FileInfo, error) {
 		return api.FileInfo{}, gowebdav.NewPathErrorErr("ReadDir", full, err)
 	}
-	response, err := d.propfind(context.Background(), full, "0")
+	response, err := m.propfind(context.Background(), full, "0")
 	if err != nil {
 		return failed(err)
 	}
@@ -174,13 +174,15 @@ func (d *WebDAVDriver) stat(full string) (api.FileInfo, error) {
 // runs, so a server that gives up on a slow reader ends the listing with an
 // error.
 func (d *WebDAVDriver) ListDirFunc(ctx context.Context, mountID int, path string, yield func(api.FileInfo) error) error {
-	if !d.connected || d.client == nil {
+	m, release := d.mounts.Acquire()
+	if m == nil {
 		return api.ErrNotConnected
 	}
+	defer release()
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	full := gowebdav.FixSlashes(d.fullPath(path))
+	full := gowebdav.FixSlashes(m.fullPath(path))
 	// failed reports err as the listing's failure, or the context's end when
 	// that is what broke the request off.
 	failed := func(err error) error {
@@ -189,7 +191,7 @@ func (d *WebDAVDriver) ListDirFunc(ctx context.Context, mountID int, path string
 		}
 		return gowebdav.NewPathErrorErr("ReadDir", full, err)
 	}
-	response, err := d.propfind(ctx, full, "1")
+	response, err := m.propfind(ctx, full, "1")
 	if err != nil {
 		return failed(err)
 	}
@@ -228,10 +230,10 @@ func (d *WebDAVDriver) ListDirFunc(ctx context.Context, mountID int, path string
 
 // propfind sends a PROPFIND of the full server path to the given depth,
 // authenticating as gowebdav's own requests do.
-func (d *WebDAVDriver) propfind(ctx context.Context, full, depth string) (*http.Response, error) {
-	client := &http.Client{Transport: d.transport}
-	uri := gowebdav.PathEscape(gowebdav.Join(gowebdav.FixSlash(d.clientRoot), full))
-	authenticator, body := d.auth.NewAuthenticator(strings.NewReader(propfindBody))
+func (m *webdavMount) propfind(ctx context.Context, full, depth string) (*http.Response, error) {
+	client := &http.Client{Transport: m.transport}
+	uri := gowebdav.PathEscape(gowebdav.Join(gowebdav.FixSlash(m.clientRoot), full))
+	authenticator, body := m.auth.NewAuthenticator(strings.NewReader(propfindBody))
 	defer authenticator.Close()
 	for {
 		request, err := http.NewRequestWithContext(ctx, "PROPFIND", uri, body)

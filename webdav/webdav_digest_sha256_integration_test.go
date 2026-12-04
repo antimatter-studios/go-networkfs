@@ -57,8 +57,10 @@ func exerciseDigestAlgorithm(t *testing.T, server integrationServer) []string {
 		t.Fatalf("mount %s: %v", cfg["url"], err)
 	}
 	t.Cleanup(func() { _ = d.Unmount(1) })
-	recorder := &digestAlgorithmRecorder{base: d.transport}
-	d.client.SetTransport(recorder)
+	m, release := d.mounts.Acquire()
+	defer release()
+	recorder := &digestAlgorithmRecorder{base: m.transport}
+	m.client.SetTransport(recorder)
 
 	dir := "/sha256-" + strings.ToLower(rand.Text()[:10])
 	if err := d.Mkdir(1, dir); err != nil {

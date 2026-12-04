@@ -45,13 +45,13 @@ func init() {
 
 // DropboxDriver implements the Driver interface for Dropbox connections
 type DropboxDriver struct {
-	connected bool
-	client    files.Client
-	// pool holds the mount's connections, below everything in client.
-	pool *mountslot.Transport
-	// Per-mount transport counters fed by api.CountingTransport. The
-	// host-side IOStatsCollector polls a Snapshot() each tick.
-	stats *api.MountStats
+	mounts mountslot.Slot[*dropboxMount]
+}
+
+// dropboxMount is one mount. A call reads the driver's current mount once and stays on
+// it, and an upload stays on it until it is closed.
+type dropboxMount struct {
+	client files.Client
 }
 
 // Name returns the driver identifier
@@ -61,7 +61,7 @@ func (d *DropboxDriver) Name() string {
 
 // Stats implements api.StatsProvider so the MountManager can hand
 // our transport counters back through the C ABI.
-func (d *DropboxDriver) Stats() *api.MountStats { return d.stats }
+func (d *DropboxDriver) Stats() *api.MountStats { return d.mounts.Stats() }
 
 // Mount sets up the Dropbox API client.
 //
@@ -114,10 +114,7 @@ func (d *DropboxDriver) Mount(mountID int, config map[string]string) error {
 	refreshToken := config["refresh_token"]
 	legacyToken := config["access_token"]
 
-	old, pool := d.pool, mountslot.NewTransport()
-	defer old.Retire()
-	d.pool = pool
-	d.stats = &api.MountStats{}
+	pool, stats := mountslot.NewTransport(), &api.MountStats{}
 
 	if appKey != "" && refreshToken != "" {
 		// Modern PKCE flow. The oauth2.Token starts with no
@@ -139,14 +136,13 @@ func (d *DropboxDriver) Mount(mountID int, config map[string]string) error {
 		// Wrap the OAuth-refreshing client so our CountingTransport
 		// sees every request (including the silent token-refresh POSTs
 		// the oauth2 transport issues).
-		httpClient := dropboxHTTPClient(oauthConf.Client(context.WithValue(context.Background(), oauth2.HTTPClient, &http.Client{Transport: pool}), tok), d.stats)
+		httpClient := dropboxHTTPClient(oauthConf.Client(context.WithValue(context.Background(), oauth2.HTTPClient, &http.Client{Transport: pool}), tok), stats)
 		cfg := dbx.Config{
 			Client:   httpClient,
 			LogLevel: dbx.LogInfo,
 		}
 		applyAPIBase(&cfg, config["api_base_url"])
-		d.client = files.New(cfg)
-		d.connected = true
+		d.mounts.Replace(&dropboxMount{client: files.New(cfg)}, stats, nil, pool.Retire)
 		return nil
 	}
 
@@ -155,23 +151,18 @@ func (d *DropboxDriver) Mount(mountID int, config map[string]string) error {
 	// the Bearer header from cfg.Token).
 	cfg := dbx.Config{
 		Token:    legacyToken,
-		Client:   dropboxHTTPClient(&http.Client{Transport: pool}, d.stats),
+		Client:   dropboxHTTPClient(&http.Client{Transport: pool}, stats),
 		LogLevel: dbx.LogInfo,
 	}
 	applyAPIBase(&cfg, config["api_base_url"])
-	d.client = files.New(cfg)
-	d.connected = true
+	d.mounts.Replace(&dropboxMount{client: files.New(cfg)}, stats, nil, pool.Retire)
 	return nil
 }
 
 // Unmount closes the mount's idle connections, and the others as their
 // requests finish.
 func (d *DropboxDriver) Unmount(mountID int) error {
-	d.pool.Retire()
-	d.pool = nil
-	d.client = nil
-	d.connected = false
-	return nil
+	return d.mounts.Clear()
 }
 
 // dbxPath normalizes a path for the Dropbox API.
@@ -233,9 +224,11 @@ func isInvalidGrant(err error) bool {
 
 // Stat retrieves file/directory info
 func (d *DropboxDriver) Stat(mountID int, path string) (api.FileInfo, error) {
-	if !d.connected || d.client == nil {
+	m, release := d.mounts.Acquire()
+	if m == nil {
 		return api.FileInfo{}, api.ErrNotConnected
 	}
+	defer release()
 
 	p := dbxPath(path)
 
@@ -250,7 +243,7 @@ func (d *DropboxDriver) Stat(mountID int, path string) (api.FileInfo, error) {
 	}
 
 	arg := files.NewGetMetadataArg(p)
-	meta, err := d.client.GetMetadata(arg)
+	meta, err := m.client.GetMetadata(arg)
 	if err != nil {
 		return api.FileInfo{}, wrapDbxError(err)
 	}
@@ -290,14 +283,16 @@ func (d *DropboxDriver) ListDir(mountID int, path string) ([]api.FileInfo, error
 // ListDirFunc implements api.DirStreamer, following list_folder's cursor
 // until Dropbox reports no more.
 func (d *DropboxDriver) ListDirFunc(ctx context.Context, mountID int, path string, yield func(api.FileInfo) error) error {
-	if !d.connected || d.client == nil {
+	m, release := d.mounts.Acquire()
+	if m == nil {
 		return api.ErrNotConnected
 	}
+	defer release()
 	if err := ctx.Err(); err != nil {
 		return err
 	}
 
-	res, err := d.client.ListFolder(files.NewListFolderArg(dbxPath(path)))
+	res, err := m.client.ListFolder(files.NewListFolderArg(dbxPath(path)))
 	if err != nil {
 		return wrapDbxError(err)
 	}
@@ -330,7 +325,7 @@ func (d *DropboxDriver) ListDirFunc(ctx context.Context, mountID int, path strin
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		res, err = d.client.ListFolderContinue(files.NewListFolderContinueArg(res.Cursor))
+		res, err = m.client.ListFolderContinue(files.NewListFolderContinueArg(res.Cursor))
 		if err != nil {
 			return wrapDbxError(err)
 		}
@@ -339,12 +334,14 @@ func (d *DropboxDriver) ListDirFunc(ctx context.Context, mountID int, path strin
 
 // OpenFile returns a reader for file contents
 func (d *DropboxDriver) OpenFile(mountID int, path string) (io.ReadCloser, error) {
-	if !d.connected || d.client == nil {
+	m, release := d.mounts.Acquire()
+	if m == nil {
 		return nil, api.ErrNotConnected
 	}
+	defer release()
 
 	arg := files.NewDownloadArg(dbxPath(path))
-	_, content, err := d.client.Download(arg)
+	_, content, err := m.client.Download(arg)
 	if err != nil {
 		return nil, wrapDbxError(err)
 	}
@@ -354,7 +351,7 @@ func (d *DropboxDriver) OpenFile(mountID int, path string) (io.ReadCloser, error
 // dropboxWriter stages data until Close commits the upload.
 type dropboxWriter struct {
 	buf    uploadbuffer.Buffer
-	driver *DropboxDriver
+	mount  *dropboxMount
 	path   string
 	closed bool
 }
@@ -384,54 +381,61 @@ func (w *dropboxWriter) Close() error {
 	return w.buf.Finish(func(data *io.SectionReader) error {
 		arg := files.NewUploadArg(dbxPath(w.path))
 		arg.Mode.Tag = "overwrite"
-		_, err := w.driver.client.Upload(arg, &uploadBody{data})
+		_, err := w.mount.client.Upload(arg, &uploadBody{data})
 		return wrapDbxError(err)
 	})
 }
 
 func (d *DropboxDriver) CreateFile(mountID int, path string) (io.WriteCloser, error) {
-	if !d.connected || d.client == nil {
+	m, release := d.mounts.Acquire()
+	if m == nil {
 		return nil, api.ErrNotConnected
 	}
+	defer release()
 
 	// The upload stays with the mount it was begun on.
-	mounted := *d
 	return &dropboxWriter{
-		driver: &mounted,
-		path:   path,
+		mount: m,
+		path:  path,
 	}, nil
 }
 
 // Mkdir creates a directory
 func (d *DropboxDriver) Mkdir(mountID int, path string) error {
-	if !d.connected || d.client == nil {
+	m, release := d.mounts.Acquire()
+	if m == nil {
 		return api.ErrNotConnected
 	}
+	defer release()
 
 	arg := files.NewCreateFolderArg(dbxPath(path))
-	_, err := d.client.CreateFolderV2(arg)
+	_, err := m.client.CreateFolderV2(arg)
 	return wrapDbxError(err)
 }
 
 // Remove deletes a file or directory (Dropbox's DeleteV2 handles both)
 func (d *DropboxDriver) Remove(mountID int, path string) error {
-	if !d.connected || d.client == nil {
+	m, release := d.mounts.Acquire()
+	if m == nil {
 		return api.ErrNotConnected
 	}
+	defer release()
 
 	arg := files.NewDeleteArg(dbxPath(path))
-	_, err := d.client.DeleteV2(arg)
+	_, err := m.client.DeleteV2(arg)
 	return wrapDbxError(err)
 }
 
 // Rename moves/renames a file or directory
 func (d *DropboxDriver) Rename(mountID int, oldPath, newPath string) error {
-	if !d.connected || d.client == nil {
+	m, release := d.mounts.Acquire()
+	if m == nil {
 		return api.ErrNotConnected
 	}
+	defer release()
 
 	arg := files.NewRelocationArg(dbxPath(oldPath), dbxPath(newPath))
-	_, err := d.client.MoveV2(arg)
+	_, err := m.client.MoveV2(arg)
 	return wrapDbxError(err)
 }
 
@@ -464,9 +468,11 @@ func thumbnailBucketTag(sizePx int) string {
 // GetThumbnail implements api.Thumbnailer for Dropbox using the
 // files/get_thumbnail_v2 endpoint. Returns JPEG bytes.
 func (d *DropboxDriver) GetThumbnail(mountID int, path string, sizePx int) ([]byte, error) {
-	if !d.connected || d.client == nil {
+	m, release := d.mounts.Acquire()
+	if m == nil {
 		return nil, api.ErrNotConnected
 	}
+	defer release()
 
 	resource := &files.PathOrLink{
 		Tagged: dbx.Tagged{Tag: files.PathOrLinkPath},
@@ -476,7 +482,7 @@ func (d *DropboxDriver) GetThumbnail(mountID int, path string, sizePx int) ([]by
 	arg.Format = &files.ThumbnailFormat{Tagged: dbx.Tagged{Tag: files.ThumbnailFormatJpeg}}
 	arg.Size = &files.ThumbnailSize{Tagged: dbx.Tagged{Tag: thumbnailBucketTag(sizePx)}}
 
-	_, content, err := d.client.GetThumbnailV2(arg)
+	_, content, err := m.client.GetThumbnailV2(arg)
 	if err != nil {
 		return nil, wrapDbxError(err)
 	}
