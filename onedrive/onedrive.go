@@ -34,6 +34,7 @@ import (
 	"time"
 
 	"github.com/antimatter-studios/go-networkfs/internal/bodylimit"
+	"github.com/antimatter-studios/go-networkfs/internal/mountslot"
 	"github.com/antimatter-studios/go-networkfs/pkg/api"
 )
 
@@ -63,7 +64,9 @@ type OneDriveDriver struct {
 	expiresAt   time.Time
 
 	httpClient *http.Client
-	connected  bool
+	// pool holds the mount's connections, below everything in httpClient.
+	pool      *mountslot.Transport
+	connected bool
 	// Per-mount transport counters fed by api.CountingTransport. The
 	// host-side IOStatsCollector polls a Snapshot() each tick.
 	stats *api.MountStats
@@ -116,28 +119,50 @@ func (d *OneDriveDriver) Mount(mountID int, config map[string]string) error {
 	if err := d.CheckConfig(config); err != nil {
 		return err
 	}
-	d.clientID = config["client_id"]
-	d.clientSecret = config["client_secret"]
-	d.refreshToken = config["refresh_token"]
+	// The current mount stays as it is until this one has its token.
+	next := &OneDriveDriver{pool: mountslot.NewTransport()}
+	published := false
+	defer func() {
+		if !published {
+			next.pool.Retire()
+		}
+	}()
 
-	d.stats = &api.MountStats{}
-	d.httpClient = api.WrapHTTPClient(&http.Client{Timeout: 60 * time.Second}, d.stats)
+	next.clientID = config["client_id"]
+	next.clientSecret = config["client_secret"]
+	next.refreshToken = config["refresh_token"]
+
+	next.stats = &api.MountStats{}
+	next.httpClient = api.WrapHTTPClient(&http.Client{Transport: next.pool, Timeout: 60 * time.Second}, next.stats)
 
 	// api_base_url points every request at a substitute for the live service,
 	// which is what lets the driver be tested, or run against a mock, without
 	// Microsoft. Left unset, the accessors fall back to the live endpoints.
 	if base := strings.TrimRight(config["api_base_url"], "/"); base != "" {
-		d.graphBase = base + "/v1.0"
-		d.tokenURL = base + "/token"
+		next.graphBase = base + "/v1.0"
+		next.tokenURL = base + "/token"
 	}
-	if err := d.refresh(context.Background()); err != nil {
+	if err := next.refresh(context.Background()); err != nil {
 		return &api.DriverError{Code: 12, Message: "onedrive: initial token refresh failed: " + err.Error()}
 	}
+	old := d.pool
+	d.clientID, d.clientSecret = next.clientID, next.clientSecret
+	d.httpClient, d.pool, d.stats = next.httpClient, next.pool, next.stats
+	d.graphBase, d.tokenURL = next.graphBase, next.tokenURL
+	d.tokenMu.Lock()
+	d.refreshToken, d.accessToken, d.expiresAt = next.refreshToken, next.accessToken, next.expiresAt
+	d.tokenMu.Unlock()
 	d.connected = true
+	published = true
+	old.Retire()
 	return nil
 }
 
+// Unmount drops the token and closes the mount's idle connections, and the
+// others as their requests finish.
 func (d *OneDriveDriver) Unmount(mountID int) error {
+	d.pool.Retire()
+	d.pool = nil
 	d.tokenMu.Lock()
 	d.accessToken = ""
 	d.tokenMu.Unlock()

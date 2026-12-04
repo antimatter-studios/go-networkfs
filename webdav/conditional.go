@@ -239,6 +239,9 @@ func (d *WebDAVDriver) CreateFileIfMatch(mountID int, path, revision string) (io
 			return nil, err
 		}
 	}
+	// The upload stays with the mount it was begun on.
+	mounted := *d
+	d = &mounted
 	w := &webdavWriter{driver: d, path: path, upload: d.uploadIntoExistingDirectory}
 	w.commit = func(fullTemporary string) error {
 		uploaded := d.uploadRevision(fullTemporary)

@@ -921,3 +921,68 @@ func TestIntegrationRemountDrainsConnections(t *testing.T) {
 		t.Errorf("upload on old mount = %q, %v", got, err)
 	}
 }
+
+// A login that is refused leaves the mount, its counters and its sessions as
+// they were, and no session on the server that refused it. An unmount then
+// closes an idle session at once and a busy one when its upload ends.
+func TestIntegrationRefusedLoginThenUnmountDrains(t *testing.T) {
+	ft, refusing := startFTPServer(t), startFTPServer(t)
+	d := mount(t, ft)
+	stats := d.Stats()
+	waitForSessions := func(ft *testFTP, want int64) {
+		t.Helper()
+		deadline := time.Now().Add(2 * time.Second)
+		for ft.sessions.active.Load() != want {
+			if time.Now().After(deadline) {
+				t.Fatalf("FTP server has %d sessions, want %d", ft.sessions.active.Load(), want)
+			}
+			time.Sleep(5 * time.Millisecond)
+		}
+	}
+	waitForSessions(ft, 1)
+	busy, err := d.CreateFile(7, "/busy")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = busy.(api.Aborter).Abort() })
+	if _, err := io.WriteString(busy, "before"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.ListDir(7, "/"); err != nil {
+		t.Fatal(err)
+	}
+	waitForSessions(ft, 2)
+
+	host, port, err := net.SplitHostPort(refusing.addr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := d.Mount(7, map[string]string{"host": host, "port": port, "user": "admin", "pass": "wrong"}); err == nil {
+		t.Fatal("a mount with the wrong password succeeded")
+	}
+	waitForSessions(refusing, 0)
+	if d.Stats() != stats {
+		t.Error("a refused mount replaced the counters")
+	}
+	if _, err := d.ListDir(7, "/"); err != nil {
+		t.Errorf("ListDir after a refused mount: %v", err)
+	}
+	waitForSessions(ft, 2)
+
+	for range 2 {
+		if err := d.Unmount(7); err != nil {
+			t.Fatal(err)
+		}
+	}
+	waitForSessions(ft, 1)
+	if _, err := io.WriteString(busy, " after"); err != nil {
+		t.Fatal(err)
+	}
+	if err := busy.Close(); err != nil {
+		t.Fatal(err)
+	}
+	waitForSessions(ft, 0)
+	if got, err := os.ReadFile(filepath.Join(ft.rootDir, "busy")); err != nil || string(got) != "before after" {
+		t.Errorf("upload = %q, %v", got, err)
+	}
+}

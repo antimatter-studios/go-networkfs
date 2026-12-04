@@ -9,14 +9,17 @@
 package sftp
 
 import (
+	"errors"
 	"fmt"
 	"io"
 	"net"
 	"os"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
+	"github.com/antimatter-studios/go-networkfs/internal/mountslot"
 	"github.com/antimatter-studios/go-networkfs/pkg/api"
 	"github.com/pkg/sftp"
 	"golang.org/x/crypto/ssh"
@@ -35,7 +38,11 @@ func init() {
 
 // SFTPDriver implements the Driver interface for SFTP connections
 type SFTPDriver struct {
-	connected   bool
+	mounts mountslot.Slot[*sftpMount]
+}
+
+type sftpMount struct {
+	mu          sync.Mutex
 	host        string
 	port        int
 	user        string
@@ -58,7 +65,7 @@ func (d *SFTPDriver) Name() string {
 
 // Stats implements api.StatsProvider so the MountManager can hand our
 // transport counters back through the C ABI.
-func (d *SFTPDriver) Stats() *api.MountStats { return d.stats }
+func (d *SFTPDriver) Stats() *api.MountStats { return d.mounts.Stats() }
 
 // portFrom reads the config's port, or the protocol's own.
 func portFrom(config map[string]string) (int, error) {
@@ -103,24 +110,23 @@ func (d *SFTPDriver) Mount(mountID int, config map[string]string) error {
 
 	useAgent := config["use_ssh_agent"] == "true" || config["use_ssh_agent"] == "1"
 
-	d.host = host
-	d.port = port
-	d.user = user
-	d.pass = pass
-	d.rootPath = rootPath
-	d.useSSHAgent = useAgent
-	d.stats = &api.MountStats{}
-
-	// Establish connection
-	if err := d.connect(); err != nil {
+	m := &sftpMount{
+		host:        host,
+		port:        port,
+		user:        user,
+		pass:        pass,
+		rootPath:    rootPath,
+		stats:       &api.MountStats{},
+		useSSHAgent: useAgent,
+	}
+	if err := m.connect(); err != nil {
 		return &api.DriverError{Code: 12, Message: "connection failed: " + err.Error()}
 	}
-
-	d.connected = true
+	d.mounts.Replace(m, m.stats, m.close, nil)
 	return nil
 }
 
-func (d *SFTPDriver) connect() error {
+func (d *sftpMount) connect() error {
 	if d.user == "" {
 		return fmt.Errorf("missing required sftp user")
 	}
@@ -137,6 +143,7 @@ func (d *SFTPDriver) connect() error {
 		if sshAgentSock != "" {
 			agentConn, err := net.Dial("unix", sshAgentSock)
 			if err == nil {
+				defer agentConn.Close()
 				auths = append(auths, ssh.PublicKeysCallback(agent.NewClient(agentConn).Signers))
 			}
 		}
@@ -166,7 +173,6 @@ func (d *SFTPDriver) connect() error {
 
 	sshClientConn, chans, reqs, err := ssh.NewClientConn(counted, addr, sshConfig)
 	if err != nil {
-		counted.Close()
 		return fmt.Errorf("ssh dial failed: %w", err)
 	}
 	sshConn := ssh.NewClient(sshClientConn, chans, reqs)
@@ -184,25 +190,29 @@ func (d *SFTPDriver) connect() error {
 
 // Unmount closes SFTP connection
 func (d *SFTPDriver) Unmount(mountID int) error {
-	var firstErr error
-	if d.client != nil {
-		if err := d.client.Close(); err != nil {
-			firstErr = err
-		}
-		d.client = nil
-	}
+	return d.mounts.Clear()
+}
+
+func (d *sftpMount) close() error {
+	var err error
 	if d.sshConn != nil {
-		if err := d.sshConn.Close(); err != nil && firstErr == nil {
-			firstErr = err
+		err = d.sshConn.Close()
+		if errors.Is(err, net.ErrClosed) {
+			err = nil
 		}
 		d.sshConn = nil
 	}
-	d.connected = false
-	return firstErr
+	if d.client != nil {
+		// Closing SSH stops the receiver even if the server ignores channel EOF.
+		// Wait reports the error that ended the receiver, expected during teardown.
+		_ = d.client.Wait()
+		d.client = nil
+	}
+	return err
 }
 
 // isConnError checks if error is a connection error that warrants reconnect
-func (d *SFTPDriver) isConnError(err error) bool {
+func isConnError(err error) bool {
 	if err == nil {
 		return false
 	}
@@ -215,37 +225,48 @@ func (d *SFTPDriver) isConnError(err error) bool {
 		strings.Contains(msg, "connection lost")
 }
 
-// withReconnect executes an operation, reconnecting on connection errors
-func (d *SFTPDriver) withReconnect(op func() error) error {
-	err := op()
-	if d.isConnError(err) {
-		if d.client != nil {
-			d.client.Close()
-			d.client = nil
-		}
-		if d.sshConn != nil {
-			d.sshConn.Close()
-			d.sshConn = nil
-		}
+// withReconnect retries an operation on this mount, even if a remount has
+// already published another one. Only the goroutine that sees the failed
+// connection still installed needs to reconnect.
+func (d *sftpMount) withReconnect(op func(*sftp.Client) error) error {
+	d.mu.Lock()
+	current := d.client
+	d.mu.Unlock()
+	if current == nil {
+		return api.ErrNotConnected
+	}
+
+	err := op(current)
+	if !isConnError(err) {
+		return err
+	}
+
+	d.mu.Lock()
+	if d.client == current || d.client == nil {
+		_ = d.close()
 		if retryErr := d.connect(); retryErr != nil {
+			d.mu.Unlock()
 			return retryErr
 		}
-		return op()
 	}
-	return err
+	current = d.client
+	d.mu.Unlock()
+	return op(current)
 }
 
 // Stat retrieves file/directory info
 func (d *SFTPDriver) Stat(mountID int, path string) (api.FileInfo, error) {
-	if !d.connected || d.client == nil {
+	m, release := d.mounts.Acquire()
+	if m == nil {
 		return api.FileInfo{}, api.ErrNotConnected
 	}
+	defer release()
 
 	var info api.FileInfo
-	absPath := d.rootPath + path
+	absPath := m.rootPath + path
 
-	err := d.withReconnect(func() error {
-		fi, err := d.client.Stat(absPath)
+	err := m.withReconnect(func(client *sftp.Client) error {
+		fi, err := client.Stat(absPath)
 		if err != nil {
 			return err
 		}
@@ -265,15 +286,17 @@ func (d *SFTPDriver) Stat(mountID int, path string) (api.FileInfo, error) {
 
 // ListDir returns directory entries
 func (d *SFTPDriver) ListDir(mountID int, path string) ([]api.FileInfo, error) {
-	if !d.connected || d.client == nil {
+	m, release := d.mounts.Acquire()
+	if m == nil {
 		return nil, api.ErrNotConnected
 	}
+	defer release()
 
-	absPath := d.rootPath + path
+	absPath := m.rootPath + path
 	var result []api.FileInfo
 
-	err := d.withReconnect(func() error {
-		files, err := d.client.ReadDir(absPath)
+	err := m.withReconnect(func(client *sftp.Client) error {
+		files, err := client.ReadDir(absPath)
 		if err != nil {
 			return err
 		}
@@ -301,90 +324,118 @@ func (d *SFTPDriver) ListDir(mountID int, path string) ([]api.FileInfo, error) {
 
 // OpenFile returns a reader for file contents
 func (d *SFTPDriver) OpenFile(mountID int, path string) (io.ReadCloser, error) {
-	if !d.connected || d.client == nil {
+	m, release := d.mounts.Acquire()
+	if m == nil {
 		return nil, api.ErrNotConnected
 	}
 
-	absPath := d.rootPath + path
-	var reader io.ReadCloser
+	absPath := m.rootPath + path
+	var file *sftp.File
 
-	err := d.withReconnect(func() error {
-		f, err := d.client.Open(absPath)
+	err := m.withReconnect(func(client *sftp.Client) error {
+		f, err := client.Open(absPath)
 		if err != nil {
 			return err
 		}
-		reader = f
+		file = f
 		return nil
 	})
 
-	return reader, err
+	if err != nil {
+		release()
+		return nil, err
+	}
+	return &leasedFile{File: file, release: release}, nil
 }
 
 // CreateFile returns a writer for file creation
 func (d *SFTPDriver) CreateFile(mountID int, path string) (io.WriteCloser, error) {
-	if !d.connected || d.client == nil {
+	m, release := d.mounts.Acquire()
+	if m == nil {
 		return nil, api.ErrNotConnected
 	}
 
-	absPath := d.rootPath + path
-	var writer io.WriteCloser
+	absPath := m.rootPath + path
+	var file *sftp.File
 
-	err := d.withReconnect(func() error {
-		f, err := d.client.Create(absPath)
+	err := m.withReconnect(func(client *sftp.Client) error {
+		f, err := client.Create(absPath)
 		if err != nil {
 			return err
 		}
-		writer = f
+		file = f
 		return nil
 	})
 
-	return writer, err
+	if err != nil {
+		release()
+		return nil, err
+	}
+	return &leasedFile{File: file, release: release}, nil
 }
 
 // Mkdir creates a directory
 func (d *SFTPDriver) Mkdir(mountID int, path string) error {
-	if !d.connected || d.client == nil {
+	m, release := d.mounts.Acquire()
+	if m == nil {
 		return api.ErrNotConnected
 	}
+	defer release()
 
-	absPath := d.rootPath + path
-	return d.withReconnect(func() error {
-		return d.client.Mkdir(absPath)
+	absPath := m.rootPath + path
+	return m.withReconnect(func(client *sftp.Client) error {
+		return client.Mkdir(absPath)
 	})
 }
 
 // Remove deletes a file or directory
 func (d *SFTPDriver) Remove(mountID int, path string) error {
-	if !d.connected || d.client == nil {
+	m, release := d.mounts.Acquire()
+	if m == nil {
 		return api.ErrNotConnected
 	}
+	defer release()
 
-	absPath := d.rootPath + path
+	absPath := m.rootPath + path
 
 	// Try to delete as file first
-	err := d.withReconnect(func() error {
-		return d.client.Remove(absPath)
+	err := m.withReconnect(func(client *sftp.Client) error {
+		return client.Remove(absPath)
 	})
 	if err == nil {
 		return nil
 	}
 
 	// If that fails, try to remove as directory
-	return d.withReconnect(func() error {
-		return d.client.RemoveDirectory(absPath)
+	return m.withReconnect(func(client *sftp.Client) error {
+		return client.RemoveDirectory(absPath)
 	})
 }
 
 // Rename moves/renames a file
 func (d *SFTPDriver) Rename(mountID int, oldPath, newPath string) error {
-	if !d.connected || d.client == nil {
+	m, release := d.mounts.Acquire()
+	if m == nil {
 		return api.ErrNotConnected
 	}
+	defer release()
 
-	absOldPath := d.rootPath + oldPath
-	absNewPath := d.rootPath + newPath
+	absOldPath := m.rootPath + oldPath
+	absNewPath := m.rootPath + newPath
 
-	return d.withReconnect(func() error {
-		return d.client.Rename(absOldPath, absNewPath)
+	return m.withReconnect(func(client *sftp.Client) error {
+		return client.Rename(absOldPath, absNewPath)
 	})
+}
+
+// leasedFile retains the mount until the remote handle is closed.
+type leasedFile struct {
+	*sftp.File
+	release func()
+	once    sync.Once
+}
+
+func (f *leasedFile) Close() error {
+	defer f.once.Do(f.release)
+	return f.File.Close()
 }
