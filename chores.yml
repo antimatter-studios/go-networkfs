@@ -110,7 +110,8 @@ chore_min_version: 0.6.0
 #   stderr when it sees an old one.
 #
 #   Each tier carries an OUTPUT BUDGET: a line and a byte count that fails the
-#   run with status 65 when the tier prints more than it is allowed to — told
+#   run with status 65 when a passing tier prints more than 10% over what it is
+#   allowed to; up to 10% over only warns — told
 #   apart from a failing suite by that status. rust-fs-core's tier.sh and
 #   output-budget.sh apply it, run IN PLACE from the pinned sibling
 #   `chore siblings` maintains. THERE IS NO COPY OF EITHER IN THIS
@@ -225,6 +226,9 @@ vars:
   # checkout, the tier runner included; moving the pin is how they are
   # upgraded.
   FS_CORE_REF: v0.3.12
+  # The sibling supplies the shared scripts from rust-fs-core #557, where a
+  # passing tier warns up to 10% over budget and fails above that.
+  FS_CORE_SCRIPTS_REF: e033ec9ced4089707fbba0c38d8b19d2d8ae43f0
 
 tasks:
   # ---------------------------------------------------------------- host tools
@@ -241,7 +245,7 @@ tasks:
         set -eu
         name=rust-fs-core
         url='{{.FS_CORE_URL}}'
-        ref='{{.FS_CORE_REF}}'
+        ref='{{.FS_CORE_SCRIPTS_REF}}'
 
         # SIBLINGS LIVE BESIDE THE MAIN TREE, NOT BESIDE THIS CHECKOUT.
         #
