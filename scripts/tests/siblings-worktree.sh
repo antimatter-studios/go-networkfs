@@ -60,7 +60,7 @@ script="$(awk '
     task && /^      - \|$/ { inside = 1; next }
     task && inside && /^      - / { exit }
     task && inside { sub(/^        /, ""); print }
-' "$CHORES" | sed -E "s#\{\{\.FS_CORE_URL\}\}#$origin#g; s#\{\{\.FS_CORE_REF\}\}#v1#g")"
+' "$CHORES" | sed -E "s#\{\{\.FS_CORE_URL\}\}#$origin#g; s#\{\{\.FS_CORE_SCRIPTS_REF\}\}#v1#g")"
 if [ -n "$script" ]; then ok; else fail "chores.yml has a siblings task with a script body"; fi
 case "$script" in
     *'{{'*) fail "every template variable in the siblings task was substituted" ;;
