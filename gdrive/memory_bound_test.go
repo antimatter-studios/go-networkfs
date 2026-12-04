@@ -7,7 +7,7 @@ import (
 )
 
 func TestPathCacheHasABound(t *testing.T) {
-	driver := &GDriveDriver{}
+	driver := &gdriveMount{}
 	for i := range 8192 {
 		driver.cachePut(fmt.Sprintf("/%d", i), "entry")
 	}
@@ -20,7 +20,7 @@ func TestPathCacheHasABound(t *testing.T) {
 }
 
 func TestPathCacheDoesNotRetainOversizedKeys(t *testing.T) {
-	driver := &GDriveDriver{}
+	driver := &gdriveMount{}
 	path := strings.Repeat("x", 1<<20)
 	driver.cachePut(path, "entry")
 	if _, ok := driver.cacheGet(path); ok {

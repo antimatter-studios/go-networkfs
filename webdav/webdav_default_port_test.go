@@ -92,8 +92,10 @@ func TestMountCanonicalizesDefaultPorts(t *testing.T) {
 				t.Fatal(err)
 			}
 			t.Cleanup(func() { _ = driver.Unmount(1) })
-			if driver.baseURL != test.want {
-				t.Errorf("base URL = %q; want %q", driver.baseURL, test.want)
+			m, release := driver.mounts.Acquire()
+			defer release()
+			if m.baseURL != test.want {
+				t.Errorf("base URL = %q; want %q", m.baseURL, test.want)
 			}
 			if err := driver.Rename(1, "/from", "/to"); err != nil {
 				t.Fatal(err)

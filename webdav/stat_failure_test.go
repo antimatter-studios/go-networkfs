@@ -105,10 +105,12 @@ func TestBrokenAnswerIsNeitherAResourceNorARevision(t *testing.T) {
 					t.Errorf("panicked: %v", r)
 				}
 			}()
-			if d.exists("/a") {
+			m, release := d.mounts.Acquire()
+			defer release()
+			if m.exists("/a") {
 				t.Error("the resource was taken to exist")
 			}
-			if revision := d.uploadRevision("/a"); revision != "" {
+			if revision := m.uploadRevision("/a"); revision != "" {
 				t.Errorf("revision %q", revision)
 			}
 		})

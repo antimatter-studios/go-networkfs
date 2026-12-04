@@ -323,7 +323,7 @@ func TestDriveItemToFileInfo_EmptyTimestamp(t *testing.T) {
 // ---------- itemURL (pure path-to-URL) ------------------------------------
 
 func TestItemURL(t *testing.T) {
-	d := &OneDriveDriver{}
+	d := &onedriveMount{}
 	tests := []struct {
 		name   string
 		path   string
@@ -458,8 +458,8 @@ func TestMountMissingConfig(t *testing.T) {
 	if err == nil {
 		t.Fatal("Mount with empty config returned nil error")
 	}
-	if d.connected {
-		t.Error("driver reports connected=true after failed Mount")
+	if m, _ := d.mounts.Acquire(); m != nil {
+		t.Error("driver is mounted after failed Mount")
 	}
 }
 

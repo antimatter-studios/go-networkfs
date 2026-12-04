@@ -68,8 +68,8 @@ func validRevision(revision string) error {
 // resource the way the request does, or the server cannot match it. It is
 // built from the root gowebdav is given, with the mount's authority put back
 // as the transport puts it back in the request (#116).
-func (d *WebDAVDriver) resourceURL(full string) string {
-	return d.authority.restore(gowebdav.PathEscape(gowebdav.Join(gowebdav.FixSlash(d.clientRoot), full)))
+func (m *webdavMount) resourceURL(full string) string {
+	return m.authority.restore(gowebdav.PathEscape(gowebdav.Join(gowebdav.FixSlash(m.clientRoot), full)))
 }
 
 // condition is one tagged list: the resource at full must be at revision.
@@ -129,9 +129,9 @@ func (s *conditionalTransport) RoundTrip(request *http.Request) (*http.Response,
 // MOVE -- while it honours If-Match (#102). If-Match compares strongly, so
 // only a strong tag is sent there; a weak one, which could never match it, is
 // left to the If header.
-func (d *WebDAVDriver) conditionalClient(method, ifMatch string, conditions ...condition) (*gowebdav.Client, *conditionalTransport) {
-	recorder := &conditionalTransport{base: d.transport, method: method}
-	client := gowebdav.NewAuthClient(d.clientRoot, d.auth)
+func (m *webdavMount) conditionalClient(method, ifMatch string, conditions ...condition) (*gowebdav.Client, *conditionalTransport) {
+	recorder := &conditionalTransport{base: m.transport, method: method}
+	client := gowebdav.NewAuthClient(m.clientRoot, m.auth)
 	client.SetTransport(recorder)
 	if ifMatch != "" && !strings.HasPrefix(ifMatch, "W/") {
 		client.SetHeader("If-Match", ifMatch)
@@ -139,7 +139,7 @@ func (d *WebDAVDriver) conditionalClient(method, ifMatch string, conditions ...c
 	if len(conditions) > 0 {
 		lists := make([]string, 0, len(conditions))
 		for _, c := range conditions {
-			lists = append(lists, fmt.Sprintf("<%s> ([%s])", d.resourceURL(c.full), c.revision))
+			lists = append(lists, fmt.Sprintf("<%s> ([%s])", m.resourceURL(c.full), c.revision))
 		}
 		client.SetHeader("If", strings.Join(lists, " "))
 	}
@@ -168,7 +168,7 @@ func conditionResult(err error, recorder *conditionalTransport, observedSource b
 // A 409 Conflict is RFC 4918's answer when the destination's parent
 // collection does not exist. It is reported as ErrNotFound and nothing is
 // created: that collection may be a directory another client removed.
-func (d *WebDAVDriver) move(fullOld, fullNew, oldRevision, newRevision string) error {
+func (m *webdavMount) move(fullOld, fullNew, oldRevision, newRevision string) error {
 	var conditions []condition
 	if oldRevision != "" {
 		conditions = append(conditions, condition{fullOld, oldRevision})
@@ -176,12 +176,12 @@ func (d *WebDAVDriver) move(fullOld, fullNew, oldRevision, newRevision string) e
 	if newRevision != "" {
 		conditions = append(conditions, condition{fullNew, newRevision})
 	}
-	client, recorder := d.conditionalClient("MOVE", oldRevision, conditions...)
+	client, recorder := m.conditionalClient("MOVE", oldRevision, conditions...)
 	err := client.Rename(fullOld, fullNew, newRevision != "")
 	if recorder.status == http.StatusConflict {
 		return parentConflict(fullNew)
 	}
-	if recorder.status == http.StatusNotFound && oldRevision == "" && newRevision != "" && d.exists(fullOld) {
+	if recorder.status == http.StatusNotFound && oldRevision == "" && newRevision != "" && m.exists(fullOld) {
 		return fmt.Errorf("%w (HTTP 404: %s, which the condition names, does not exist)", api.ErrPreconditionFailed, fullNew)
 	}
 	if err != nil && successfulMove(recorder.status) {
@@ -199,8 +199,8 @@ func (d *WebDAVDriver) move(fullOld, fullNew, oldRevision, newRevision string) e
 // recreate a directory another client removed before the save's conditional
 // MOVE is sent, and a create-only save would then succeed inside it (#90).
 // So the PUT goes through a client that sends it and nothing after it.
-func (d *WebDAVDriver) uploadIntoExistingDirectory(fullTemporary string, data *io.SectionReader) error {
-	client, recorder := d.conditionalClient(http.MethodPut, "")
+func (m *webdavMount) uploadIntoExistingDirectory(fullTemporary string, data *io.SectionReader) error {
+	client, recorder := m.conditionalClient(http.MethodPut, "")
 	err := writeUpload(client, fullTemporary, data)
 	if recorder.status == http.StatusNotFound || recorder.status == http.StatusConflict {
 		return fmt.Errorf("webdav: PUT %s: %w: its parent collection does not exist (HTTP %d)",
@@ -219,8 +219,8 @@ func (d *WebDAVDriver) uploadIntoExistingDirectory(fullTemporary string, data *i
 // another client removed the file this save was conditioned on.
 
 // exists reports whether the server answers a PROPFIND of full.
-func (d *WebDAVDriver) exists(full string) bool {
-	_, err := d.stat(full)
+func (m *webdavMount) exists(full string) bool {
+	_, err := m.stat(full)
 	return err == nil
 }
 
@@ -231,24 +231,24 @@ func (d *WebDAVDriver) exists(full string) bool {
 // directory exactly as they were. A directory that does not exist is never
 // created: the save fails with ErrNotFound.
 func (d *WebDAVDriver) CreateFileIfMatch(mountID int, path, revision string) (io.WriteCloser, error) {
-	if !d.connected || d.client == nil {
+	m, release := d.mounts.Acquire()
+	if m == nil {
 		return nil, api.ErrNotConnected
 	}
+	defer release()
 	if revision != "" {
 		if err := validRevision(revision); err != nil {
 			return nil, err
 		}
 	}
 	// The upload stays with the mount it was begun on.
-	mounted := *d
-	d = &mounted
-	w := &webdavWriter{driver: d, path: path, upload: d.uploadIntoExistingDirectory}
+	w := &webdavWriter{mount: m, path: path, upload: m.uploadIntoExistingDirectory}
 	w.commit = func(fullTemporary string) error {
-		uploaded := d.uploadRevision(fullTemporary)
-		if err := d.move(fullTemporary, d.fullPath(path), "", revision); err != nil {
+		uploaded := m.uploadRevision(fullTemporary)
+		if err := m.move(fullTemporary, m.fullPath(path), "", revision); err != nil {
 			return err
 		}
-		w.revision = d.confirmRevision(d.fullPath(path), uploaded)
+		w.revision = m.confirmRevision(m.fullPath(path), uploaded)
 		return nil
 	}
 	return w, nil
@@ -283,8 +283,8 @@ func (d *WebDAVDriver) CreateFileIfMatch(mountID int, path, revision string) (io
 // revision.
 
 // uploadRevision is the entity tag of a save's temporary upload, or "".
-func (d *WebDAVDriver) uploadRevision(fullTemporary string) string {
-	info, err := d.stat(fullTemporary)
+func (m *webdavMount) uploadRevision(fullTemporary string) string {
+	info, err := m.stat(fullTemporary)
 	if err != nil || validRevision(info.Revision) != nil {
 		return ""
 	}
@@ -293,7 +293,7 @@ func (d *WebDAVDriver) uploadRevision(fullTemporary string) string {
 
 // confirmRevision returns candidate if the server confirms the resource at
 // full is at it, and "" otherwise.
-func (d *WebDAVDriver) confirmRevision(full, candidate string) string {
+func (m *webdavMount) confirmRevision(full, candidate string) string {
 	if candidate == "" {
 		return ""
 	}
@@ -301,7 +301,7 @@ func (d *WebDAVDriver) confirmRevision(full, candidate string) string {
 	header.Set("If-None-Match", candidate)
 	// A cache between here and the server must not answer for it.
 	header.Set("Cache-Control", "no-cache")
-	status, err := d.head(full, header)
+	status, err := m.head(full, header)
 	if err != nil || (status != http.StatusNotModified && status != http.StatusPreconditionFailed) {
 		return ""
 	}
@@ -311,15 +311,15 @@ func (d *WebDAVDriver) confirmRevision(full, candidate string) string {
 // head sends a HEAD for the resource at full with header, authorised the way
 // gowebdav authorises its own requests, and returns the response status. A
 // redirect is returned, not followed. gowebdav has no HEAD of its own.
-func (d *WebDAVDriver) head(full string, header http.Header) (int, error) {
+func (m *webdavMount) head(full string, header http.Header) (int, error) {
 	client := &http.Client{
-		Transport:     d.transport,
+		Transport:     m.transport,
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 	}
-	auth, _ := d.auth.NewAuthenticator(nil)
+	auth, _ := m.auth.NewAuthenticator(nil)
 	defer auth.Close()
 	for {
-		request, err := http.NewRequest(http.MethodHead, d.resourceURL(full), nil)
+		request, err := http.NewRequest(http.MethodHead, m.resourceURL(full), nil)
 		if err != nil {
 			return 0, err
 		}
@@ -355,14 +355,16 @@ func (d *WebDAVDriver) RemoveIfMatch(mountID int, path, revision string) (err er
 		}
 	}()
 
-	if !d.connected || d.client == nil {
+	m, release := d.mounts.Acquire()
+	if m == nil {
 		return api.ErrNotConnected
 	}
+	defer release()
 	if err := validRevision(revision); err != nil {
 		return err
 	}
-	full := d.fullPath(path)
-	client, recorder := d.conditionalClient(http.MethodDelete, revision, condition{full, revision})
+	full := m.fullPath(path)
+	client, recorder := m.conditionalClient(http.MethodDelete, revision, condition{full, revision})
 	err = client.Remove(full)
 	return conditionResult(err, recorder, true)
 }
@@ -378,9 +380,11 @@ func (d *WebDAVDriver) RenameIfMatch(mountID int, oldPath, newPath, oldRevision,
 		}
 	}()
 
-	if !d.connected || d.client == nil {
+	m, release := d.mounts.Acquire()
+	if m == nil {
 		return api.ErrNotConnected
 	}
+	defer release()
 	if err := validRevision(oldRevision); err != nil {
 		return err
 	}
@@ -389,5 +393,5 @@ func (d *WebDAVDriver) RenameIfMatch(mountID int, oldPath, newPath, oldRevision,
 			return err
 		}
 	}
-	return d.move(d.fullPath(oldPath), d.fullPath(newPath), oldRevision, newRevision)
+	return m.move(m.fullPath(oldPath), m.fullPath(newPath), oldRevision, newRevision)
 }

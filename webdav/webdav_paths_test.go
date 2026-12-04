@@ -11,7 +11,7 @@ package webdav
 import "testing"
 
 func TestFullPathWithoutPrefix(t *testing.T) {
-	d := &WebDAVDriver{}
+	d := &webdavMount{}
 	for _, p := range []string{"/", "/a", "/a/b.txt"} {
 		if got := d.fullPath(p); got != p {
 			t.Errorf("fullPath(%q) = %q, want it unchanged when no prefix is set", p, got)
@@ -23,7 +23,7 @@ func TestFullPathWithoutPrefix(t *testing.T) {
 // have to produce the same result.
 func TestFullPathNormalisesPrefixSlashes(t *testing.T) {
 	for _, prefix := range []string{"dav", "/dav", "dav/", "/dav/"} {
-		d := &WebDAVDriver{pathPrefix: prefix}
+		d := &webdavMount{pathPrefix: prefix}
 		for _, tt := range []struct{ in, want string }{
 			{"/a.txt", "/dav/a.txt"},
 			{"a.txt", "/dav/a.txt"},
