@@ -1,8 +1,8 @@
 //go:build webdav_integration
 
-// The driver's listing against real servers: it describes a directory exactly
-// as gowebdav reads it, through each server's own hrefs, redirects and
-// property sets.
+// The driver's listing and Stat against real servers: they describe resources
+// exactly as gowebdav reads them, through each server's own hrefs, redirects
+// and property sets.
 
 package webdav
 
@@ -37,6 +37,23 @@ func TestIntegrationListingMatchesGowebdav(t *testing.T) {
 			if err != nil || !slices.Equal(byPath(got), byPath(want)) {
 				t.Errorf("%s: listed %+v, %v\ngowebdav %+v", path, got, err, want)
 			}
+		}
+		for _, path := range []string{dir, dir + "/sub dir", dir + "/plain.txt", dir + "/ü ñ.bin"} {
+			want, err := statGowebdav(a, path)
+			if err != nil {
+				t.Fatalf("gowebdav stat %s: %v", path, err)
+			}
+			// A weak tag may have turned strong between the two requests.
+			got, err := a.Stat(1, path)
+			if got.Revision != want.Revision && api.SameRevision(got.Revision, want.Revision) {
+				got.Revision = want.Revision
+			}
+			if err != nil || got != want {
+				t.Errorf("%s: stat %+v, %v\ngowebdav %+v", path, got, err, want)
+			}
+		}
+		if _, err := a.Stat(1, dir+"/missing"); err == nil {
+			t.Error("a missing file was described")
 		}
 		if _, err := a.ListDir(1, dir+"/missing"); err == nil {
 			t.Error("a missing directory listed")

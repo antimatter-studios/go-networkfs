@@ -252,25 +252,15 @@ func (d *WebDAVDriver) Stat(mountID int, path string) (info api.FileInfo, err er
 		return api.FileInfo{}, api.ErrNotConnected
 	}
 
-	fi, statErr := d.client.Stat(d.fullPath(path))
-	if statErr != nil {
-		return api.FileInfo{}, statErr
+	info, err = d.stat(d.fullPath(path))
+	if err != nil {
+		return api.FileInfo{}, err
 	}
-
-	name := fi.Name()
-	if name == "" {
-		name = fsutil.NameFromPath(path)
+	if info.Name == "" {
+		info.Name = fsutil.NameFromPath(path)
 	}
-
-	return api.FileInfo{
-		Name:     name,
-		Path:     path,
-		Size:     fi.Size(),
-		IsDir:    fi.IsDir(),
-		ModTime:  fi.ModTime().Unix(),
-		Mode:     uint32(fi.Mode()),
-		Revision: revisionOf(fi),
-	}, nil
+	info.Path = path
+	return info, nil
 }
 
 // ListDir returns directory entries.
@@ -436,11 +426,11 @@ func (d *WebDAVDriver) Mkdir(mountID int, path string) (err error) {
 	// resource already at the path, a regular file included, so success is
 	// confirmed by a directory actually being there. One that already
 	// existed counts: the caller asked for a directory, and one is there.
-	info, err := d.client.Stat(full)
+	info, err := d.stat(full)
 	if err != nil {
 		return err
 	}
-	if !info.IsDir() {
+	if !info.IsDir {
 		return &api.DriverError{Code: api.ErrExists.Code, Message: "mkdir " + path + ": a file that is not a directory exists"}
 	}
 	return nil

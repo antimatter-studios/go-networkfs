@@ -16,7 +16,17 @@ import (
 	"testing"
 
 	"github.com/antimatter-studios/go-networkfs/pkg/api"
+	"github.com/antimatter-studios/go-networkfs/pkg/fsutil"
 )
+
+// revisionOf returns the entity tag gowebdav parsed from a PROPFIND, or empty
+// when the server reported none.
+func revisionOf(fi os.FileInfo) string {
+	if tagged, ok := fi.(interface{ ETag() string }); ok {
+		return strings.TrimSpace(tagged.ETag())
+	}
+	return ""
+}
 
 // readDir is gowebdav's own reading of a listing, described as the driver
 // describes entries: a second reader to hold this one to, on whole answers.
@@ -38,6 +48,57 @@ func readDir(d *WebDAVDriver, path string) ([]api.FileInfo, error) {
 		})
 	}
 	return out, nil
+}
+
+// statGowebdav is gowebdav's own reading of one resource, described as the
+// driver describes it.
+func statGowebdav(d *WebDAVDriver, path string) (api.FileInfo, error) {
+	f, err := d.client.Stat(d.fullPath(path))
+	if err != nil {
+		return api.FileInfo{}, err
+	}
+	name := f.Name()
+	if name == "" {
+		name = fsutil.NameFromPath(path)
+	}
+	return api.FileInfo{
+		Name:     name,
+		Path:     path,
+		Size:     f.Size(),
+		IsDir:    f.IsDir(),
+		ModTime:  f.ModTime().Unix(),
+		Mode:     uint32(f.Mode()),
+		Revision: revisionOf(f),
+	}, nil
+}
+
+// Stat describes a resource as gowebdav reads it, and fails with the same
+// error where the server refuses it.
+func TestStatMatchesGowebdav(t *testing.T) {
+	url, root := startWebDAVServer(t)
+	if err := os.MkdirAll(filepath.Join(root, "sub dir"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, file := range []string{"a.txt", "ü ñ.bin", "100% #1?.log"} {
+		if err := os.WriteFile(filepath.Join(root, file), []byte(file), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	d := mount(t, url)
+	for _, path := range []string{"/", "/a.txt", "/ü ñ.bin", "/100% #1?.log", "/sub dir", "/sub dir/"} {
+		want, err := statGowebdav(d, path)
+		if err != nil {
+			t.Fatalf("gowebdav %q: %v", path, err)
+		}
+		if got, err := d.Stat(1, path); err != nil || got != want {
+			t.Errorf("%q: %+v, %v\ngowebdav %+v", path, got, err, want)
+		}
+	}
+	_, want := statGowebdav(d, "/missing")
+	_, got := d.Stat(1, "/missing")
+	if want == nil || got == nil || got.Error() != want.Error() {
+		t.Errorf("missing: %v, gowebdav %v", got, want)
+	}
 }
 
 // The listing describes every entry as gowebdav reads it, and fails where
