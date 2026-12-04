@@ -173,14 +173,17 @@ func serveSFTP(tb testing.TB, nConn net.Conn, cfg *ssh.ServerConfig) {
 			}
 		}(requests)
 
-		server, err := pkgsftp.NewServer(ch)
-		if err != nil {
-			return
-		}
-		if err := server.Serve(); err != nil && err != io.EOF {
-			tb.Logf("sftp server exit: %v", err)
-		}
-		_ = server.Close()
+		// Channels are served side by side: listings have one of their own.
+		go func() {
+			server, err := pkgsftp.NewServer(ch)
+			if err != nil {
+				return
+			}
+			if err := server.Serve(); err != nil && err != io.EOF {
+				tb.Logf("sftp server exit: %v", err)
+			}
+			_ = server.Close()
+		}()
 	}
 }
 
