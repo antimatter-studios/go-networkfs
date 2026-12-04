@@ -28,6 +28,8 @@ type pool struct {
 	slots  chan struct{}
 	waits  *waits
 	closed chan struct{}
+	// noMLSD is set once the server refuses MLSD, so listings use LIST.
+	noMLSD atomic.Bool
 
 	mu   sync.Mutex
 	idle []*goftp.Client
