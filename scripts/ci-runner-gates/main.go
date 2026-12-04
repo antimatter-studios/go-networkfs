@@ -230,6 +230,7 @@ func check(root string) (int, []string) {
 		}
 		checked++
 		fails = append(fails, checkWorkflow(filepath.Base(path), content)...)
+		fails = append(fails, checkDraftSwitch(filepath.Base(path), content)...)
 	}
 	if checked == 0 {
 		fails = append(fails, "no workflows found")
