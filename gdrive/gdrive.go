@@ -23,6 +23,7 @@ import (
 	"time"
 
 	"github.com/antimatter-studios/go-networkfs/internal/bodylimit"
+	"github.com/antimatter-studios/go-networkfs/internal/mountslot"
 	"github.com/antimatter-studios/go-networkfs/internal/uploadbuffer"
 	"github.com/antimatter-studios/go-networkfs/pkg/api"
 	"github.com/antimatter-studios/go-networkfs/pkg/fsutil"
@@ -60,6 +61,8 @@ type GDriveDriver struct {
 	accessToken string
 
 	httpClient *http.Client
+	// pool holds the mount's connections, below everything in httpClient.
+	pool *mountslot.Transport
 	// Per-mount transport counters fed by api.CountingTransport. The
 	// host-side IOStatsCollector polls a Snapshot() each tick.
 	stats *api.MountStats
@@ -109,42 +112,67 @@ func (d *GDriveDriver) Mount(mountID int, config map[string]string) error {
 	clientSecret := config["client_secret"]
 	refreshToken := config["refresh_token"]
 
-	d.clientID = clientID
-	d.clientSecret = clientSecret
-	d.refreshToken = refreshToken
-	d.accessToken = config["access_token"]
-	d.stats = &api.MountStats{}
-	d.httpClient = api.WrapHTTPClient(&http.Client{Timeout: 30 * time.Second}, d.stats)
+	// The current mount stays as it is until this one has its token.
+	next := &GDriveDriver{pool: mountslot.NewTransport()}
+	published := false
+	defer func() {
+		if !published {
+			next.pool.Retire()
+		}
+	}()
+
+	next.clientID = clientID
+	next.clientSecret = clientSecret
+	next.refreshToken = refreshToken
+	next.accessToken = config["access_token"]
+	next.stats = &api.MountStats{}
+	next.httpClient = api.WrapHTTPClient(&http.Client{Transport: next.pool, Timeout: 30 * time.Second}, next.stats)
 
 	// Endpoints default to the live service. api_base_url points them at a
 	// substitute, which is what lets the driver be tested, or run against a
 	// mock, without Google.
-	d.driveBase, d.uploadBase = driveBase, uploadBase
-	d.tokenInfoURL, d.tokenURL = tokenInfoURL, tokenURL
+	next.driveBase, next.uploadBase = driveBase, uploadBase
+	next.tokenInfoURL, next.tokenURL = tokenInfoURL, tokenURL
 	if base := strings.TrimRight(config["api_base_url"], "/"); base != "" {
-		d.driveBase = base + "/drive/v3"
-		d.uploadBase = base + "/upload/drive/v3"
-		d.tokenInfoURL = base + "/oauth2/v1/tokeninfo"
-		d.tokenURL = base + "/token"
+		next.driveBase = base + "/drive/v3"
+		next.uploadBase = base + "/upload/drive/v3"
+		next.tokenInfoURL = base + "/oauth2/v1/tokeninfo"
+		next.tokenURL = base + "/token"
 	}
-	d.pathCache = map[string]string{"/": "root", "": "root"}
+	next.pathCache = map[string]string{"/": "root", "": "root"}
 
-	if d.accessToken == "" {
-		if err := d.doRefresh(); err != nil {
+	if next.accessToken == "" {
+		if err := next.doRefresh(); err != nil {
 			return &api.DriverError{Code: 12, Message: "gdrive: initial token refresh failed: " + err.Error()}
 		}
-	} else if err := d.validateToken(); err != nil {
-		if err := d.doRefresh(); err != nil {
+	} else if err := next.validateToken(); err != nil {
+		if err := next.doRefresh(); err != nil {
 			return &api.DriverError{Code: 12, Message: "gdrive: token validation and refresh failed: " + err.Error()}
 		}
 	}
 
+	old := d.pool
+	d.clientID, d.clientSecret, d.refreshToken = next.clientID, next.clientSecret, next.refreshToken
+	d.httpClient, d.pool, d.stats = next.httpClient, next.pool, next.stats
+	d.driveBase, d.uploadBase = next.driveBase, next.uploadBase
+	d.tokenInfoURL, d.tokenURL = next.tokenInfoURL, next.tokenURL
+	d.tokenMu.Lock()
+	d.accessToken = next.accessToken
+	d.tokenMu.Unlock()
+	d.cacheMu.Lock()
+	d.pathCache = next.pathCache
+	d.cacheMu.Unlock()
 	d.connected = true
+	published = true
+	old.Retire()
 	return nil
 }
 
-// Unmount clears caches. No persistent connection to tear down.
+// Unmount clears caches and closes the mount's idle connections, and the others
+// as their requests finish.
 func (d *GDriveDriver) Unmount(mountID int) error {
+	d.pool.Retire()
+	d.pool = nil
 	d.cacheMu.Lock()
 	d.pathCache = nil
 	d.cacheMu.Unlock()

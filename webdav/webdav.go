@@ -25,6 +25,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/antimatter-studios/go-networkfs/internal/mountslot"
 	"github.com/antimatter-studios/go-networkfs/internal/uploadbuffer"
 	"github.com/antimatter-studios/go-networkfs/pkg/api"
 	"github.com/antimatter-studios/go-networkfs/pkg/fsutil"
@@ -58,6 +59,8 @@ type WebDAVDriver struct {
 	// requests reuse the negotiated authentication and are counted in stats.
 	auth      gowebdav.Authorizer
 	transport http.RoundTripper
+	// pool holds the mount's connections, below everything in transport.
+	pool *mountslot.Transport
 	// Per-mount transport counters fed by api.CountingTransport. The
 	// host-side IOStatsCollector polls a Snapshot() each tick.
 	stats *api.MountStats
@@ -133,22 +136,30 @@ func (d *WebDAVDriver) Mount(mountID int, config map[string]string) (err error) 
 		return &api.DriverError{Code: 11, Message: "invalid webdav URL: " + parseErr.Error()}
 	}
 
-	d.baseURL = baseURL
-	d.clientRoot, d.authority = standInRoot(baseURL)
-	d.user = user
-	d.pass = pass
-	d.pathPrefix = pathPrefix
+	// The current mount stays as it is until this one has connected.
+	next := WebDAVDriver{pool: mountslot.NewTransport(), connected: true}
+	published := false
+	defer func() {
+		if !published {
+			next.pool.Retire()
+		}
+	}()
+
+	next.baseURL = baseURL
+	next.clientRoot, next.authority = standInRoot(baseURL)
+	next.user = user
+	next.pass = pass
+	next.pathPrefix = pathPrefix
 
 	sessions := &digestSessions{}
-	d.auth = newAuthorizer(user, pass, sessions)
-	d.client = gowebdav.NewAuthClient(d.clientRoot, d.auth)
+	next.auth = newAuthorizer(user, pass, sessions)
+	next.client = gowebdav.NewAuthClient(next.clientRoot, next.auth)
 
 	// Wire a CountingTransport into gowebdav's underlying http.Client so
 	// every PROPFIND / GET / PUT / MKCOL / DELETE flows through our
 	// per-mount byte counters. SetTransport assigns directly to the
-	// client's *http.Client.Transport — passing nil as the base lets
-	// CountingTransport fall back to http.DefaultTransport, matching the
-	// gowebdav default (it never sets one explicitly).
+	// client's *http.Client.Transport. The mount's own connection pool is at
+	// the bottom, so that ending the mount can close it.
 	//
 	// digestRequestURI sits below the counters, at the wire, so every request
 	// that goes out carries a Digest response signed for the URI it requests
@@ -163,19 +174,22 @@ func (d *WebDAVDriver) Mount(mountID int, config map[string]string) (err error) 
 	//
 	// restoredAuthority sits above everything, so every transport below it,
 	// and the server, sees the mount's real authority (#116).
-	d.stats = &api.MountStats{}
-	d.transport = &restoredAuthority{
-		base:      &collectionRedirects{base: api.NewCountingTransport(&digestRequestURI{password: pass, sessions: sessions}, d.stats)},
-		authority: d.authority,
+	next.stats = &api.MountStats{}
+	next.transport = &restoredAuthority{
+		base:      &collectionRedirects{base: api.NewCountingTransport(&digestRequestURI{base: next.pool, password: pass, sessions: sessions}, next.stats)},
+		authority: next.authority,
 	}
-	d.client.SetTransport(d.transport)
+	next.client.SetTransport(next.transport)
 
 	// Optional: validate with Connect (may no-op depending on server).
-	if connErr := d.client.Connect(); connErr != nil {
+	if connErr := next.client.Connect(); connErr != nil {
 		return &api.DriverError{Code: 12, Message: "webdav connect failed: " + connErr.Error()}
 	}
 
-	d.connected = true
+	old := d.pool
+	*d = next
+	published = true
+	old.Retire()
 	return nil
 }
 
@@ -208,8 +222,11 @@ func clientRoot(baseURL string) (string, error) {
 	return root + parsedURL.Host + parsedURL.Path, nil
 }
 
-// Unmount is a no-op; gowebdav holds no persistent connection.
+// Unmount closes the mount's idle connections, and the others as their
+// requests finish.
 func (d *WebDAVDriver) Unmount(mountID int) error {
+	d.pool.Retire()
+	d.pool = nil
 	d.client = nil
 	d.connected = false
 	return nil
@@ -399,6 +416,9 @@ func (d *WebDAVDriver) CreateFile(mountID int, path string) (io.WriteCloser, err
 	if !d.connected || d.client == nil {
 		return nil, api.ErrNotConnected
 	}
+	// The upload stays with the mount it was begun on.
+	mounted := *d
+	d = &mounted
 	w := &webdavWriter{driver: d, path: path}
 	w.commit = func(fullTemporary string) error {
 		return d.rename(fullTemporary, d.fullPath(path))

@@ -17,7 +17,9 @@ import (
 	"fmt"
 	"io"
 	"strings"
+	"sync"
 
+	"github.com/antimatter-studios/go-networkfs/internal/mountslot"
 	"github.com/antimatter-studios/go-networkfs/internal/uploadbuffer"
 	"github.com/antimatter-studios/go-networkfs/pkg/api"
 	"github.com/antimatter-studios/go-networkfs/pkg/fsutil"
@@ -36,15 +38,15 @@ func init() {
 
 // S3Driver implements the Driver interface for S3-compatible storage.
 type S3Driver struct {
-	connected bool
-	client    *minio.Client
-	bucket    string
+	mounts mountslot.Slot[*s3Mount]
+}
+
+type s3Mount struct {
+	client *minio.Client
+	bucket string
 	// prefix is either "" or "something/". Paths from callers are
 	// joined onto it: "/a/b" -> prefix + "a/b".
 	prefix string
-	// Per-mount transport counters fed by api.CountingTransport. The
-	// host-side IOStatsCollector polls a Snapshot() each tick.
-	stats *api.MountStats
 }
 
 // Name returns the driver identifier.
@@ -54,7 +56,7 @@ func (d *S3Driver) Name() string {
 
 // Stats implements api.StatsProvider so the MountManager can hand
 // our transport counters back through the C ABI.
-func (d *S3Driver) Stats() *api.MountStats { return d.stats }
+func (d *S3Driver) Stats() *api.MountStats { return d.mounts.Stats() }
 
 // CheckConfig implements api.ConfigChecker.
 func (d *S3Driver) CheckConfig(config map[string]string) error {
@@ -102,7 +104,7 @@ func (d *S3Driver) Mount(mountID int, config map[string]string) error {
 		region = "us-east-1"
 	}
 
-	d.stats = &api.MountStats{}
+	stats := &api.MountStats{}
 
 	// Base the byte counter on minio's own tuned DefaultTransport
 	// (DisableCompression, S3-friendly idle/keepalive timeouts, optional
@@ -114,11 +116,19 @@ func (d *S3Driver) Mount(mountID int, config map[string]string) error {
 		return &api.DriverError{Code: 12, Message: "s3 default transport: " + err.Error()}
 	}
 
+	// Until a successful mount takes ownership, clean up the candidate pool.
+	published := false
+	defer func() {
+		if !published {
+			baseTransport.CloseIdleConnections()
+		}
+	}()
+
 	opts := &minio.Options{
 		Creds:     credentials.NewStaticV4(accessKey, secretKey, config["session_token"]),
 		Secure:    secure,
 		Region:    region,
-		Transport: api.NewCountingTransport(baseTransport, d.stats),
+		Transport: api.NewCountingTransport(baseTransport, stats),
 	}
 	if strings.EqualFold(config["use_path_style"], "true") {
 		opts.BucketLookup = minio.BucketLookupPath
@@ -137,36 +147,34 @@ func (d *S3Driver) Mount(mountID int, config map[string]string) error {
 		return &api.DriverError{Code: 12, Message: "s3: bucket not found: " + bucket}
 	}
 
-	d.client = client
-	d.bucket = bucket
-	d.prefix = normalizePrefix(config["prefix"])
-	d.connected = true
+	m := &s3Mount{client: client, bucket: bucket, prefix: normalizePrefix(config["prefix"])}
+	d.mounts.Replace(m, stats, nil, baseTransport.CloseIdleConnections)
+	published = true
 	return nil
 }
 
-// Unmount drops the client. minio-go pools HTTP connections internally;
-// letting the *Client go out of scope is enough.
+// Unmount retires the client and closes its idle HTTP connections.
 func (d *S3Driver) Unmount(mountID int) error {
-	d.client = nil
-	d.connected = false
-	return nil
+	return d.mounts.Clear()
 }
 
 // Stat retrieves file/directory metadata.
 func (d *S3Driver) Stat(mountID int, path string) (api.FileInfo, error) {
-	if !d.connected || d.client == nil {
+	m, release := d.mounts.Acquire()
+	if m == nil {
 		return api.FileInfo{}, api.ErrNotConnected
 	}
+	defer release()
 
 	p := fsutil.NormPath(path)
 	if p == "/" {
 		return api.FileInfo{Name: "", Path: "/", IsDir: true}, nil
 	}
 
-	key := d.toKey(p)
+	key := m.toKey(p)
 
 	// File?
-	if info, err := d.client.StatObject(context.Background(), d.bucket, key, minio.StatObjectOptions{}); err == nil {
+	if info, err := m.client.StatObject(context.Background(), m.bucket, key, minio.StatObjectOptions{}); err == nil {
 		return api.FileInfo{
 			Name:    fsutil.NameFromPath(p),
 			Path:    p,
@@ -182,12 +190,12 @@ func (d *S3Driver) Stat(mountID int, path string) (api.FileInfo, error) {
 	// on the first iteration was tripping staticcheck SA4004.
 	dirPrefix := key + "/"
 	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	ch := d.client.ListObjects(ctx, d.bucket, minio.ListObjectsOptions{
+	ch := m.client.ListObjects(ctx, m.bucket, minio.ListObjectsOptions{
 		Prefix:    dirPrefix,
 		Recursive: false,
 		MaxKeys:   1,
 	})
+	defer stopListing(cancel, ch)
 	if obj, ok := <-ch; ok {
 		if obj.Err != nil {
 			return api.FileInfo{}, obj.Err
@@ -216,24 +224,26 @@ const listPageSize = 1000
 // yielded together in the order of their keys. A file and a directory of one
 // name are reported once, as the file.
 func (d *S3Driver) ListDirFunc(ctx context.Context, mountID int, path string, yield func(api.FileInfo) error) error {
-	if !d.connected || d.client == nil {
+	m, release := d.mounts.Acquire()
+	if m == nil {
 		return api.ErrNotConnected
 	}
+	defer release()
 
 	p := fsutil.NormPath(path)
-	dirPrefix := d.toKey(p)
+	dirPrefix := m.toKey(p)
 	if dirPrefix != "" && !strings.HasSuffix(dirPrefix, "/") {
 		dirPrefix += "/"
 	}
 	trimmed := strings.TrimRight(p, "/")
 
-	core := minio.Core{Client: d.client}
+	core := minio.Core{Client: m.client}
 	names := listedNames{}
 	for token := ""; ; {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		page, err := core.ListObjectsV2(d.bucket, dirPrefix, "", token, "/", listPageSize)
+		page, err := core.ListObjectsV2(m.bucket, dirPrefix, "", token, "/", listPageSize)
 		if err != nil {
 			return err
 		}
@@ -318,13 +328,15 @@ func (n *listedNames) first(rel string) bool {
 
 // OpenFile returns a streaming reader for the object.
 func (d *S3Driver) OpenFile(mountID int, path string) (io.ReadCloser, error) {
-	if !d.connected || d.client == nil {
+	m, release := d.mounts.Acquire()
+	if m == nil {
 		return nil, api.ErrNotConnected
 	}
-	key := d.toKey(fsutil.NormPath(path))
+	key := m.toKey(fsutil.NormPath(path))
 
-	obj, err := d.client.GetObject(context.Background(), d.bucket, key, minio.GetObjectOptions{})
+	obj, err := m.client.GetObject(context.Background(), m.bucket, key, minio.GetObjectOptions{})
 	if err != nil {
+		release()
 		return nil, err
 	}
 	// GetObject is lazy: StatObject surfaces not-found / permission errors
@@ -332,17 +344,32 @@ func (d *S3Driver) OpenFile(mountID int, path string) (io.ReadCloser, error) {
 	// than on the first Read.
 	if _, err := obj.Stat(); err != nil {
 		obj.Close()
+		release()
 		return nil, err
 	}
-	return obj, nil
+	return &leasedObject{Object: obj, release: release}, nil
+}
+
+// leasedObject keeps the old HTTP pool associated with a lazy download
+// until the caller closes it.
+type leasedObject struct {
+	*minio.Object
+	release func()
+	once    sync.Once
+}
+
+func (o *leasedObject) Close() error {
+	defer o.once.Do(o.release)
+	return o.Object.Close()
 }
 
 // s3Writer stages the upload to determine its length before PutObject.
 type s3Writer struct {
-	buf    uploadbuffer.Buffer
-	driver *S3Driver
-	path   string
-	closed bool
+	buf     uploadbuffer.Buffer
+	mount   *s3Mount
+	release func()
+	key     string
+	closed  bool
 }
 
 func (w *s3Writer) Write(p []byte) (int, error) {
@@ -359,6 +386,9 @@ func (w *s3Writer) Abort() error {
 		return nil
 	}
 	w.closed = true
+	if w.release != nil {
+		defer w.release()
+	}
 	return w.buf.Discard()
 }
 
@@ -367,35 +397,40 @@ func (w *s3Writer) Close() error {
 		return nil
 	}
 	w.closed = true
+	if w.release != nil {
+		defer w.release()
+	}
 	return w.buf.Finish(func(data *io.SectionReader) error {
-		if w.driver == nil || w.driver.client == nil {
+		if w.mount == nil {
 			return api.ErrNotConnected
 		}
-		key := w.driver.toKey(w.path)
-		_, err := w.driver.client.PutObject(context.Background(), w.driver.bucket, key,
+		_, err := w.mount.client.PutObject(context.Background(), w.mount.bucket, w.key,
 			data, data.Size(), minio.PutObjectOptions{ContentType: "application/octet-stream"})
 		return err
 	})
 }
 
 func (d *S3Driver) CreateFile(mountID int, path string) (io.WriteCloser, error) {
-	if !d.connected || d.client == nil {
+	m, release := d.mounts.Acquire()
+	if m == nil {
 		return nil, api.ErrNotConnected
 	}
-	return &s3Writer{driver: d, path: fsutil.NormPath(path)}, nil
+	return &s3Writer{mount: m, release: release, key: m.toKey(fsutil.NormPath(path))}, nil
 }
 
 // Mkdir creates a zero-byte `path/` placeholder object. This is the
 // same convention the S3 console uses so that empty directories persist.
 func (d *S3Driver) Mkdir(mountID int, path string) error {
-	if !d.connected || d.client == nil {
+	m, release := d.mounts.Acquire()
+	if m == nil {
 		return api.ErrNotConnected
 	}
-	key := d.toKey(fsutil.NormPath(path))
+	defer release()
+	key := m.toKey(fsutil.NormPath(path))
 	if !strings.HasSuffix(key, "/") {
 		key += "/"
 	}
-	_, err := d.client.PutObject(context.Background(), d.bucket, key,
+	_, err := m.client.PutObject(context.Background(), m.bucket, key,
 		bytes.NewReader(nil), 0,
 		minio.PutObjectOptions{ContentType: "application/x-directory"})
 	return err
@@ -406,29 +441,32 @@ func (d *S3Driver) Mkdir(mountID int, path string) error {
 // an error — matching POSIX rmdir semantics; callers that want rm -r
 // should list and delete recursively.
 func (d *S3Driver) Remove(mountID int, path string) error {
-	if !d.connected || d.client == nil {
+	m, release := d.mounts.Acquire()
+	if m == nil {
 		return api.ErrNotConnected
 	}
+	defer release()
 
 	p := fsutil.NormPath(path)
-	key := d.toKey(p)
+	key := m.toKey(p)
 
 	// File path.
-	if _, err := d.client.StatObject(context.Background(), d.bucket, key, minio.StatObjectOptions{}); err == nil {
-		return d.client.RemoveObject(context.Background(), d.bucket, key, minio.RemoveObjectOptions{})
+	if _, err := m.client.StatObject(context.Background(), m.bucket, key, minio.StatObjectOptions{}); err == nil {
+		return m.client.RemoveObject(context.Background(), m.bucket, key, minio.RemoveObjectOptions{})
 	}
 
 	// Directory: must be empty (ignoring its own placeholder).
 	dirPrefix := key + "/"
 	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
 
 	hasChildren := false
-	for obj := range d.client.ListObjects(ctx, d.bucket, minio.ListObjectsOptions{
+	objects := m.client.ListObjects(ctx, m.bucket, minio.ListObjectsOptions{
 		Prefix:    dirPrefix,
 		Recursive: true,
 		MaxKeys:   2,
-	}) {
+	})
+	defer stopListing(cancel, objects)
+	for obj := range objects {
 		if obj.Err != nil {
 			return obj.Err
 		}
@@ -442,28 +480,30 @@ func (d *S3Driver) Remove(mountID int, path string) error {
 		return &api.DriverError{Code: 30, Message: "s3: directory not empty: " + p}
 	}
 
-	return d.client.RemoveObject(context.Background(), d.bucket, dirPrefix, minio.RemoveObjectOptions{})
+	return m.client.RemoveObject(context.Background(), m.bucket, dirPrefix, minio.RemoveObjectOptions{})
 }
 
 // Rename moves/renames a file or directory. S3 has no native rename:
 // for files we copy + delete; for directories we recursively copy every
 // object under the source prefix to the destination prefix, then delete.
 func (d *S3Driver) Rename(mountID int, oldPath, newPath string) error {
-	if !d.connected || d.client == nil {
+	m, release := d.mounts.Acquire()
+	if m == nil {
 		return api.ErrNotConnected
 	}
+	defer release()
 
-	srcKey := d.toKey(fsutil.NormPath(oldPath))
-	dstKey := d.toKey(fsutil.NormPath(newPath))
+	srcKey := m.toKey(fsutil.NormPath(oldPath))
+	dstKey := m.toKey(fsutil.NormPath(newPath))
 
 	// File?
-	if _, err := d.client.StatObject(context.Background(), d.bucket, srcKey, minio.StatObjectOptions{}); err == nil {
-		if _, err := d.client.CopyObject(context.Background(),
-			minio.CopyDestOptions{Bucket: d.bucket, Object: dstKey},
-			minio.CopySrcOptions{Bucket: d.bucket, Object: srcKey}); err != nil {
+	if _, err := m.client.StatObject(context.Background(), m.bucket, srcKey, minio.StatObjectOptions{}); err == nil {
+		if _, err := m.client.CopyObject(context.Background(),
+			minio.CopyDestOptions{Bucket: m.bucket, Object: dstKey},
+			minio.CopySrcOptions{Bucket: m.bucket, Object: srcKey}); err != nil {
 			return err
 		}
-		return d.client.RemoveObject(context.Background(), d.bucket, srcKey, minio.RemoveObjectOptions{})
+		return m.client.RemoveObject(context.Background(), m.bucket, srcKey, minio.RemoveObjectOptions{})
 	}
 
 	// Directory: walk every descendant.
@@ -471,20 +511,21 @@ func (d *S3Driver) Rename(mountID int, oldPath, newPath string) error {
 	dstPrefix := dstKey + "/"
 
 	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
 
 	var toDelete []string
-	for obj := range d.client.ListObjects(ctx, d.bucket, minio.ListObjectsOptions{
+	objects := m.client.ListObjects(ctx, m.bucket, minio.ListObjectsOptions{
 		Prefix:    srcPrefix,
 		Recursive: true,
-	}) {
+	})
+	defer stopListing(cancel, objects)
+	for obj := range objects {
 		if obj.Err != nil {
 			return obj.Err
 		}
 		newKey := dstPrefix + strings.TrimPrefix(obj.Key, srcPrefix)
-		if _, err := d.client.CopyObject(context.Background(),
-			minio.CopyDestOptions{Bucket: d.bucket, Object: newKey},
-			minio.CopySrcOptions{Bucket: d.bucket, Object: obj.Key}); err != nil {
+		if _, err := m.client.CopyObject(context.Background(),
+			minio.CopyDestOptions{Bucket: m.bucket, Object: newKey},
+			minio.CopySrcOptions{Bucket: m.bucket, Object: obj.Key}); err != nil {
 			return err
 		}
 		toDelete = append(toDelete, obj.Key)
@@ -495,7 +536,7 @@ func (d *S3Driver) Rename(mountID int, oldPath, newPath string) error {
 	}
 
 	for _, k := range toDelete {
-		if err := d.client.RemoveObject(context.Background(), d.bucket, k, minio.RemoveObjectOptions{}); err != nil {
+		if err := m.client.RemoveObject(context.Background(), m.bucket, k, minio.RemoveObjectOptions{}); err != nil {
 			return err
 		}
 	}
@@ -504,6 +545,13 @@ func (d *S3Driver) Rename(mountID int, oldPath, newPath string) error {
 
 // --- internal helpers ------------------------------------------------------
 
+// stopListing waits for MinIO's listing goroutine before releasing the mount.
+func stopListing(cancel context.CancelFunc, objects <-chan minio.ObjectInfo) {
+	cancel()
+	for range objects {
+	}
+}
+
 // toKey maps a driver-facing path ("/foo/bar.txt") to an S3 object key,
 // honouring the configured prefix.
 //
@@ -511,12 +559,12 @@ func (d *S3Driver) Rename(mountID int, oldPath, newPath string) error {
 // that deliberately. So on its own toKey("//") is the key "/" — an empty
 // first segment, which is a different object from the one every other code
 // path computes. It is not reachable through the driver: every call site is
-// d.toKey(fsutil.NormPath(path)), and NormPath's output carries exactly one
+// m.toKey(fsutil.NormPath(path)), and NormPath's output carries exactly one
 // leading separator. FuzzToKeyStaysUnderPrefix fuzzes that COMPOSITION rather than
 // this function alone, because the composition is what the driver has and
 // asserting containment on the bare function would be asserting a contract it
 // does not offer.
-func (d *S3Driver) toKey(path string) string {
+func (d *s3Mount) toKey(path string) string {
 	p := strings.TrimPrefix(path, "/")
 	if d.prefix == "" {
 		return p

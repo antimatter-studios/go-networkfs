@@ -5,6 +5,7 @@ import (
 	"io"
 	"net"
 	"testing"
+	"time"
 
 	pkgsftp "github.com/pkg/sftp"
 	"golang.org/x/crypto/ssh"
@@ -25,6 +26,17 @@ func (f putFile) Close() error                         { return f.closeErr }
 
 // startPutServer serves uploads whose close reports closeErr, for one client.
 func startPutServer(t *testing.T, closeErr error) *testSFTP {
+	t.Helper()
+	return startSubsystem(t, func(ch ssh.Channel) {
+		handlers := pkgsftp.InMemHandler()
+		handlers.FilePut = failingPut{closeErr}
+		server := pkgsftp.NewRequestServer(ch, handlers)
+		_ = server.Serve()
+		_ = server.Close()
+	})
+}
+
+func startSubsystem(t *testing.T, serve func(ssh.Channel)) *testSFTP {
 	t.Helper()
 	cfg := &ssh.ServerConfig{NoClientAuth: true}
 	cfg.PasswordCallback = func(ssh.ConnMetadata, []byte) (*ssh.Permissions, error) { return nil, nil }
@@ -55,11 +67,7 @@ func startPutServer(t *testing.T, closeErr error) *testSFTP {
 					_ = req.Reply(req.Type == "subsystem", nil)
 				}
 			}()
-			handlers := pkgsftp.InMemHandler()
-			handlers.FilePut = failingPut{closeErr}
-			server := pkgsftp.NewRequestServer(ch, handlers)
-			_ = server.Serve()
-			_ = server.Close()
+			serve(ch)
 		}
 	}()
 	return &testSFTP{addr: lis.Addr().String(), rootDir: "/"}
@@ -92,5 +100,33 @@ func TestAnUploadRefusedAtCloseIsNotCommitted(t *testing.T) {
 				t.Errorf("commit = %d, %v, want %d", status, err, c.want)
 			}
 		})
+	}
+}
+
+func TestUnmountClosesSSHBeforeWaitingForSFTP(t *testing.T) {
+	release := make(chan struct{})
+	server := startSubsystem(t, func(ch ssh.Channel) {
+		// Read SSH_FXP_INIT and reply with SSH_FXP_VERSION (SFTP v3).
+		if _, err := io.ReadFull(ch, make([]byte, 9)); err != nil {
+			return
+		}
+		if _, err := ch.Write([]byte{0, 0, 0, 5, 2, 0, 0, 0, 3}); err != nil {
+			return
+		}
+		// A stalled subsystem never replies to the client's channel EOF.
+		<-release
+		_ = ch.Close()
+	})
+	driver := mount(t, server)
+	defer close(release)
+	done := make(chan error, 1)
+	go func() { done <- driver.Unmount(1) }()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("unmount waited for the stalled SFTP subsystem")
 	}
 }

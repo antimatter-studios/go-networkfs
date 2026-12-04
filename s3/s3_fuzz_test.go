@@ -84,7 +84,7 @@ func FuzzKeyPathRoundTrip(f *testing.F) {
 		if strings.HasSuffix(key, "/") {
 			return // a directory marker, which ListDir strips on purpose
 		}
-		d := &S3Driver{prefix: normalizePrefix(prefix)}
+		d := &s3Mount{prefix: normalizePrefix(prefix)}
 
 		// What ListDir would build for an object at d.prefix + key.
 		path := "/" + key

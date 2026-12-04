@@ -16,14 +16,18 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
+	"github.com/antimatter-studios/go-networkfs/internal/mountslot"
 	"github.com/antimatter-studios/go-networkfs/pkg/api"
 	smb2 "github.com/antimatter-studios/go-smb2-hirochachacha/v2"
 )
 
 // Driver type ID - must match dispatcher registry
 const DriverTypeID = 3
+
+const shutdownTimeout = 2 * time.Second
 
 func init() {
 	// Register this driver with the global registry
@@ -34,16 +38,20 @@ func init() {
 
 // SMBDriver implements the Driver interface for SMB/CIFS connections
 type SMBDriver struct {
-	connected bool
-	host      string
-	port      int
-	user      string
-	pass      string
-	share     string
-	rootPath  string
-	conn      net.Conn
-	session   *smb2.Session
-	shareFS   *smb2.Share
+	mounts mountslot.Slot[*smbMount]
+}
+
+type smbMount struct {
+	mu       sync.Mutex
+	host     string
+	port     int
+	user     string
+	pass     string
+	share    string
+	rootPath string
+	conn     net.Conn
+	session  *smb2.Session
+	shareFS  *smb2.Share
 	// Per-mount transport counters fed by api.CountingConn. The
 	// host-side IOStatsCollector polls a Snapshot() each tick. The
 	// SMB protocol does its own framing on top of TCP — we count
@@ -60,7 +68,7 @@ func (d *SMBDriver) Name() string {
 
 // Stats implements api.StatsProvider so the MountManager can hand our
 // transport counters back through the C ABI.
-func (d *SMBDriver) Stats() *api.MountStats { return d.stats }
+func (d *SMBDriver) Stats() *api.MountStats { return d.mounts.Stats() }
 
 // portFrom reads the config's port, or the protocol's own.
 func portFrom(config map[string]string) (int, error) {
@@ -109,23 +117,23 @@ func (d *SMBDriver) Mount(mountID int, config map[string]string) error {
 		return err
 	}
 
-	d.host = host
-	d.port = port
-	d.user = user
-	d.pass = pass
-	d.share = shareName
-	d.rootPath = rootPath
-	d.stats = &api.MountStats{}
-
-	if err := d.connect(); err != nil {
+	m := &smbMount{
+		host:     host,
+		port:     port,
+		user:     user,
+		pass:     pass,
+		rootPath: rootPath,
+		stats:    &api.MountStats{},
+		share:    shareName,
+	}
+	if err := m.connect(); err != nil {
 		return &api.DriverError{Code: 12, Message: "connection failed: " + err.Error()}
 	}
-
-	d.connected = true
+	d.mounts.Replace(m, m.stats, m.close, nil)
 	return nil
 }
 
-func (d *SMBDriver) connect() error {
+func (d *smbMount) connect() error {
 	addr := net.JoinHostPort(d.host, strconv.Itoa(d.port))
 
 	rawConn, err := net.DialTimeout("tcp", addr, 5*time.Second)
@@ -157,8 +165,9 @@ func (d *SMBDriver) connect() error {
 
 	share, err := session.Mount(d.share)
 	if err != nil {
-		session.Logoff()
-		conn.Close()
+		ctx, cancel := context.WithTimeout(context.Background(), shutdownTimeout)
+		defer cancel()
+		session.WithContext(ctx).Logoff()
 		return fmt.Errorf("SMB mount failed: %w", err)
 	}
 
@@ -170,24 +179,32 @@ func (d *SMBDriver) connect() error {
 
 // Unmount tears down share then session then connection.
 func (d *SMBDriver) Unmount(mountID int) error {
+	return d.mounts.Clear()
+}
+
+func (d *smbMount) close() error {
+	ctx, cancel := context.WithTimeout(context.Background(), shutdownTimeout)
+	defer cancel()
+	if d.conn != nil {
+		// Bound a blocked socket write as well as waiting for a reply.
+		deadline, _ := ctx.Deadline()
+		_ = d.conn.SetDeadline(deadline)
+	}
 	if d.shareFS != nil {
-		d.shareFS.Umount()
+		d.shareFS.WithContext(ctx).Umount()
 		d.shareFS = nil
 	}
 	if d.session != nil {
-		d.session.Logoff()
+		// Logoff closes the transport even when the context has expired.
+		d.session.WithContext(ctx).Logoff()
 		d.session = nil
 	}
-	if d.conn != nil {
-		d.conn.Close()
-		d.conn = nil
-	}
-	d.connected = false
+	d.conn = nil
 	return nil
 }
 
 // isConnError checks if err looks like a transient connection failure.
-func (d *SMBDriver) isConnError(err error) bool {
+func isConnError(err error) bool {
 	if err == nil {
 		return false
 	}
@@ -200,34 +217,39 @@ func (d *SMBDriver) isConnError(err error) bool {
 		strings.Contains(msg, "session expired")
 }
 
-// withReconnect runs op; on transient conn errors it tears down and reconnects once.
-func (d *SMBDriver) withReconnect(op func() error) error {
-	err := op()
-	if d.isConnError(err) {
-		if d.shareFS != nil {
-			d.shareFS.Umount()
-			d.shareFS = nil
-		}
-		if d.session != nil {
-			d.session.Logoff()
-			d.session = nil
-		}
-		if d.conn != nil {
-			d.conn.Close()
-			d.conn = nil
-		}
+// withReconnect retries an operation on this mount, even if a remount has
+// already published another one. Only the goroutine that sees the failed
+// connection still installed needs to reconnect.
+func (d *smbMount) withReconnect(op func(*smb2.Share) error) error {
+	d.mu.Lock()
+	current := d.shareFS
+	d.mu.Unlock()
+	if current == nil {
+		return api.ErrNotConnected
+	}
+
+	err := op(current)
+	if !isConnError(err) {
+		return err
+	}
+
+	d.mu.Lock()
+	if d.shareFS == current || d.shareFS == nil {
+		_ = d.close()
 		if retryErr := d.connect(); retryErr != nil {
+			d.mu.Unlock()
 			return retryErr
 		}
-		return op()
 	}
-	return err
+	current = d.shareFS
+	d.mu.Unlock()
+	return op(current)
 }
 
 // cleanPath strips the rootPath prefix semantics. SMB share paths are
 // relative to the share root and must not have a leading '/'. Empty
 // path maps to "." (the share root).
-func (d *SMBDriver) cleanPath(path string) string {
+func (d *smbMount) cleanPath(path string) string {
 	// Combine root and path, then normalize.
 	combined := d.rootPath
 	if !strings.HasSuffix(combined, "/") {
@@ -253,15 +275,17 @@ func (d *SMBDriver) cleanPath(path string) string {
 
 // Stat returns file/directory metadata.
 func (d *SMBDriver) Stat(mountID int, path string) (api.FileInfo, error) {
-	if !d.connected || d.shareFS == nil {
+	m, release := d.mounts.Acquire()
+	if m == nil {
 		return api.FileInfo{}, api.ErrNotConnected
 	}
+	defer release()
 
 	var info api.FileInfo
-	cp := d.cleanPath(path)
+	cp := m.cleanPath(path)
 
-	err := d.withReconnect(func() error {
-		fi, err := d.shareFS.Stat(cp)
+	err := m.withReconnect(func(client *smb2.Share) error {
+		fi, err := client.Stat(cp)
 		if err != nil {
 			return err
 		}
@@ -281,15 +305,17 @@ func (d *SMBDriver) Stat(mountID int, path string) (api.FileInfo, error) {
 
 // ListDir returns entries in directory at path.
 func (d *SMBDriver) ListDir(mountID int, path string) ([]api.FileInfo, error) {
-	if !d.connected || d.shareFS == nil {
+	m, release := d.mounts.Acquire()
+	if m == nil {
 		return nil, api.ErrNotConnected
 	}
+	defer release()
 
-	cp := d.cleanPath(path)
+	cp := m.cleanPath(path)
 	var result []api.FileInfo
 
-	err := d.withReconnect(func() error {
-		files, err := d.shareFS.ReadDir(cp)
+	err := m.withReconnect(func(client *smb2.Share) error {
+		files, err := client.ReadDir(cp)
 		if err != nil {
 			return err
 		}
@@ -328,19 +354,21 @@ const listBatch = 512
 // time. A connection lost before the first batch is made again; one lost later
 // fails the listing, which cannot resume where it was.
 func (d *SMBDriver) ListDirFunc(ctx context.Context, mountID int, path string, yield func(api.FileInfo) error) error {
-	if !d.connected || d.shareFS == nil {
+	m, release := d.mounts.Acquire()
+	if m == nil {
 		return api.ErrNotConnected
 	}
+	defer release()
 	if err := ctx.Err(); err != nil {
 		return err
 	}
 
-	cp := d.cleanPath(path)
+	cp := m.cleanPath(path)
 	var dir *smb2.File
 	var batch []os.FileInfo
 	var end error
-	err := d.withReconnect(func() error {
-		f, err := d.shareFS.Open(cp)
+	err := m.withReconnect(func(client *smb2.Share) error {
+		f, err := client.Open(cp)
 		if err != nil {
 			return err
 		}
@@ -396,97 +424,126 @@ func (d *SMBDriver) ListDirFunc(ctx context.Context, mountID int, path string, y
 
 // OpenFile opens a file for reading.
 func (d *SMBDriver) OpenFile(mountID int, path string) (io.ReadCloser, error) {
-	if !d.connected || d.shareFS == nil {
+	m, release := d.mounts.Acquire()
+	if m == nil {
 		return nil, api.ErrNotConnected
 	}
 
-	cp := d.cleanPath(path)
-	var reader io.ReadCloser
+	cp := m.cleanPath(path)
+	var file *smb2.File
 
-	err := d.withReconnect(func() error {
-		f, err := d.shareFS.Open(cp)
+	err := m.withReconnect(func(client *smb2.Share) error {
+		f, err := client.Open(cp)
 		if err != nil {
 			return err
 		}
-		reader = f
+		file = f
 		return nil
 	})
 
-	return reader, err
+	if err != nil {
+		release()
+		return nil, err
+	}
+	return &leasedFile{File: file, release: release}, nil
 }
 
 // CreateFile opens/truncates a file for writing.
 func (d *SMBDriver) CreateFile(mountID int, path string) (io.WriteCloser, error) {
-	if !d.connected || d.shareFS == nil {
+	m, release := d.mounts.Acquire()
+	if m == nil {
 		return nil, api.ErrNotConnected
 	}
 
-	cp := d.cleanPath(path)
+	cp := m.cleanPath(path)
 	if cp == "." {
+		release()
 		return nil, &api.DriverError{Code: 13, Message: "cannot write to root directory"}
 	}
 
-	var writer io.WriteCloser
+	var file *smb2.File
 
-	err := d.withReconnect(func() error {
-		f, err := d.shareFS.Create(cp)
+	err := m.withReconnect(func(client *smb2.Share) error {
+		f, err := client.Create(cp)
 		if err != nil {
 			return err
 		}
-		writer = f
+		file = f
 		return nil
 	})
 
-	return writer, err
+	if err != nil {
+		release()
+		return nil, err
+	}
+	return &leasedFile{File: file, release: release}, nil
 }
 
 // Mkdir creates a directory with 0755 perms.
 func (d *SMBDriver) Mkdir(mountID int, path string) error {
-	if !d.connected || d.shareFS == nil {
+	m, release := d.mounts.Acquire()
+	if m == nil {
 		return api.ErrNotConnected
 	}
+	defer release()
 
-	cp := d.cleanPath(path)
-	return d.withReconnect(func() error {
-		return d.shareFS.Mkdir(cp, 0755)
+	cp := m.cleanPath(path)
+	return m.withReconnect(func(client *smb2.Share) error {
+		return client.Mkdir(cp, 0755)
 	})
 }
 
 // Remove deletes a file. If that fails (e.g. directory), tries RemoveAll.
 func (d *SMBDriver) Remove(mountID int, path string) error {
-	if !d.connected || d.shareFS == nil {
+	m, release := d.mounts.Acquire()
+	if m == nil {
 		return api.ErrNotConnected
 	}
+	defer release()
 
-	cp := d.cleanPath(path)
+	cp := m.cleanPath(path)
 	if cp == "." {
 		return &api.DriverError{Code: 13, Message: "cannot remove root directory"}
 	}
 
 	// Try as file first.
-	err := d.withReconnect(func() error {
-		return d.shareFS.Remove(cp)
+	err := m.withReconnect(func(client *smb2.Share) error {
+		return client.Remove(cp)
 	})
 	if err == nil {
 		return nil
 	}
 
 	// Fall back to recursive directory removal.
-	return d.withReconnect(func() error {
-		return d.shareFS.RemoveAll(cp)
+	return m.withReconnect(func(client *smb2.Share) error {
+		return client.RemoveAll(cp)
 	})
 }
 
 // Rename moves or renames a file/directory.
 func (d *SMBDriver) Rename(mountID int, oldPath, newPath string) error {
-	if !d.connected || d.shareFS == nil {
+	m, release := d.mounts.Acquire()
+	if m == nil {
 		return api.ErrNotConnected
 	}
+	defer release()
 
-	absOld := d.cleanPath(oldPath)
-	absNew := d.cleanPath(newPath)
+	absOld := m.cleanPath(oldPath)
+	absNew := m.cleanPath(newPath)
 
-	return d.withReconnect(func() error {
-		return d.shareFS.Rename(absOld, absNew)
+	return m.withReconnect(func(client *smb2.Share) error {
+		return client.Rename(absOld, absNew)
 	})
+}
+
+// leasedFile retains the mount until the remote handle is closed.
+type leasedFile struct {
+	*smb2.File
+	release func()
+	once    sync.Once
+}
+
+func (f *leasedFile) Close() error {
+	defer f.once.Do(f.release)
+	return f.File.Close()
 }

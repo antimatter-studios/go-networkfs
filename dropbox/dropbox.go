@@ -12,10 +12,12 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/http"
 	"regexp"
 	"strings"
 
 	"github.com/antimatter-studios/go-networkfs/internal/bodylimit"
+	"github.com/antimatter-studios/go-networkfs/internal/mountslot"
 	"github.com/antimatter-studios/go-networkfs/internal/uploadbuffer"
 	"github.com/antimatter-studios/go-networkfs/pkg/api"
 	"github.com/antimatter-studios/go-networkfs/pkg/fsutil"
@@ -45,6 +47,8 @@ func init() {
 type DropboxDriver struct {
 	connected bool
 	client    files.Client
+	// pool holds the mount's connections, below everything in client.
+	pool *mountslot.Transport
 	// Per-mount transport counters fed by api.CountingTransport. The
 	// host-side IOStatsCollector polls a Snapshot() each tick.
 	stats *api.MountStats
@@ -110,6 +114,9 @@ func (d *DropboxDriver) Mount(mountID int, config map[string]string) error {
 	refreshToken := config["refresh_token"]
 	legacyToken := config["access_token"]
 
+	old, pool := d.pool, mountslot.NewTransport()
+	defer old.Retire()
+	d.pool = pool
 	d.stats = &api.MountStats{}
 
 	if appKey != "" && refreshToken != "" {
@@ -132,7 +139,7 @@ func (d *DropboxDriver) Mount(mountID int, config map[string]string) error {
 		// Wrap the OAuth-refreshing client so our CountingTransport
 		// sees every request (including the silent token-refresh POSTs
 		// the oauth2 transport issues).
-		httpClient := dropboxHTTPClient(oauthConf.Client(context.Background(), tok), d.stats)
+		httpClient := dropboxHTTPClient(oauthConf.Client(context.WithValue(context.Background(), oauth2.HTTPClient, &http.Client{Transport: pool}), tok), d.stats)
 		cfg := dbx.Config{
 			Client:   httpClient,
 			LogLevel: dbx.LogInfo,
@@ -148,7 +155,7 @@ func (d *DropboxDriver) Mount(mountID int, config map[string]string) error {
 	// the Bearer header from cfg.Token).
 	cfg := dbx.Config{
 		Token:    legacyToken,
-		Client:   dropboxHTTPClient(nil, d.stats),
+		Client:   dropboxHTTPClient(&http.Client{Transport: pool}, d.stats),
 		LogLevel: dbx.LogInfo,
 	}
 	applyAPIBase(&cfg, config["api_base_url"])
@@ -157,8 +164,11 @@ func (d *DropboxDriver) Mount(mountID int, config map[string]string) error {
 	return nil
 }
 
-// Unmount is a no-op for Dropbox (HTTP-based, no persistent connection)
+// Unmount closes the mount's idle connections, and the others as their
+// requests finish.
 func (d *DropboxDriver) Unmount(mountID int) error {
+	d.pool.Retire()
+	d.pool = nil
 	d.client = nil
 	d.connected = false
 	return nil
@@ -384,8 +394,10 @@ func (d *DropboxDriver) CreateFile(mountID int, path string) (io.WriteCloser, er
 		return nil, api.ErrNotConnected
 	}
 
+	// The upload stays with the mount it was begun on.
+	mounted := *d
 	return &dropboxWriter{
-		driver: d,
+		driver: &mounted,
 		path:   path,
 	}, nil
 }

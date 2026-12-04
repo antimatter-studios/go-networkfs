@@ -87,9 +87,9 @@ func TestToKey(t *testing.T) {
 
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			d := &S3Driver{prefix: c.prefix}
+			d := &s3Mount{prefix: c.prefix}
 			if got := d.toKey(c.path); got != c.want {
-				t.Errorf("(&S3Driver{prefix:%q}).toKey(%q) = %q, want %q",
+				t.Errorf("(&s3Mount{prefix:%q}).toKey(%q) = %q, want %q",
 					c.prefix, c.path, got, c.want)
 			}
 		})
@@ -219,12 +219,6 @@ func TestUnmountUnmounted(t *testing.T) {
 	d := &S3Driver{}
 	if err := d.Unmount(1); err != nil {
 		t.Fatalf("Unmount on fresh driver: %v", err)
-	}
-	if d.connected {
-		t.Error("connected should be false after Unmount on fresh driver")
-	}
-	if d.client != nil {
-		t.Error("client should be nil after Unmount on fresh driver")
 	}
 	if _, err := d.Stat(1, "/"); !errors.Is(err, api.ErrNotConnected) {
 		t.Errorf("Stat after Unmount: want ErrNotConnected, got %v", err)
