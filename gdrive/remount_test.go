@@ -33,3 +33,9 @@ var remountServer = streamtest.HTTPServer{
 }
 
 func TestRemountClosesConnections(t *testing.T) { streamtest.HTTPRemount(t, remountServer) }
+
+func TestRemountDuringCalls(t *testing.T) { streamtest.HTTPRemountRace(t, remountServer) }
+
+func TestRemountKeepsUploadOnItsServer(t *testing.T) {
+	streamtest.HTTPUpload(t, remountServer, func(r *http.Request) bool { return strings.HasPrefix(r.URL.Path, "/upload/") })
+}

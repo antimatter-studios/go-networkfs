@@ -3,7 +3,9 @@ package onedrive
 import (
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/antimatter-studios/go-networkfs/internal/streamtest"
@@ -17,7 +19,7 @@ var remountServer = streamtest.HTTPServer{
 	},
 	Serve: func(w http.ResponseWriter, r *http.Request) bool {
 		switch {
-		case strings.HasSuffix(r.URL.Path, "/content"):
+		case r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/content"):
 			return true
 		case r.URL.Path == "/token":
 			_, _ = io.WriteString(w, `{"access_token":"token","expires_in":3600}`)
@@ -29,3 +31,41 @@ var remountServer = streamtest.HTTPServer{
 }
 
 func TestRemountClosesConnections(t *testing.T) { streamtest.HTTPRemount(t, remountServer) }
+
+func TestRemountDuringCalls(t *testing.T) { streamtest.HTTPRemountRace(t, remountServer) }
+
+func TestRemountKeepsUploadOnItsServer(t *testing.T) {
+	streamtest.HTTPUpload(t, remountServer, func(r *http.Request) bool { return r.Method == http.MethodPut })
+}
+
+// A token near its end is renewed by every call, and each renewal replaces
+// the refresh token.
+func TestConcurrentTokenRefresh(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/token" {
+			_, _ = io.WriteString(w, `{"access_token":"token","refresh_token":"next","expires_in":1}`)
+			return
+		}
+		_, _ = io.WriteString(w, `{"value":[]}`)
+	}))
+	defer server.Close()
+	driver := remountServer.Driver()
+	if err := driver.Mount(1, remountServer.Config(server.URL)); err != nil {
+		t.Fatal(err)
+	}
+	defer driver.Unmount(1)
+	var calls sync.WaitGroup
+	for i := 0; i < 4; i++ {
+		calls.Add(1)
+		go func() {
+			defer calls.Done()
+			for range 20 {
+				if _, err := driver.ListDir(1, "/"); err != nil {
+					t.Error(err)
+					return
+				}
+			}
+		}()
+	}
+	calls.Wait()
+}
