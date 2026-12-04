@@ -67,7 +67,7 @@ func startSubsystem(t *testing.T, serve func(ssh.Channel)) *testSFTP {
 					_ = req.Reply(req.Type == "subsystem", nil)
 				}
 			}()
-			serve(ch)
+			go serve(ch)
 		}
 	}()
 	return &testSFTP{addr: lis.Addr().String(), rootDir: "/"}

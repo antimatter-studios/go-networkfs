@@ -51,6 +51,8 @@ type sftpMount struct {
 	useSSHAgent bool
 	sshConn     *ssh.Client
 	client      *sftp.Client
+	// lister lists directories on a channel of its own (list.go).
+	lister *dirReader
 	// Per-mount transport counters fed by api.CountingConn. The
 	// host-side IOStatsCollector polls a Snapshot() each tick. We
 	// wrap the conn before SSH negotiation so encrypted bytes (the
@@ -195,6 +197,10 @@ func (d *SFTPDriver) Unmount(mountID int) error {
 
 func (d *sftpMount) close() error {
 	var err error
+	if d.lister != nil {
+		_ = d.lister.close()
+		d.lister = nil
+	}
 	if d.sshConn != nil {
 		err = d.sshConn.Close()
 		if errors.Is(err, net.ErrClosed) {
