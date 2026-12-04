@@ -382,7 +382,7 @@ tasks:
       CI_GATE_NON_GATING: ci-ok-gate test-macos-gate test-macos
     cmds:
       - bash ../rust-fs-core/scripts/family-check.sh
-      - bash ../rust-fs-core/scripts/ci-gate.sh
+      - bash scripts/check-ready-ci-gate.sh
 
   vulncheck:
     desc: govulncheck, through the gate that fails on anything not consciously accepted
