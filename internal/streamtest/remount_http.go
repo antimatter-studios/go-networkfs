@@ -275,3 +275,87 @@ func HTTPUpload(t *testing.T, s HTTPServer, received func(*http.Request) bool) {
 	}
 	old.drained(t, "the replaced mount")
 }
+
+// HTTPRemountRace calls the driver while it is mounted again, for the race
+// detector to see. Each call that needs a working mount must find one.
+func HTTPRemountRace(t *testing.T, s HTTPServer) {
+	t.Helper()
+	first, second := s.start(t), s.start(t)
+	close(first.finish)
+	close(second.finish)
+	driver := s.Driver()
+	defer driver.Unmount(1)
+	if err := driver.Mount(1, s.Config(first.URL)); err != nil {
+		t.Fatal(err)
+	}
+	stop, done := make(chan struct{}), make(chan error, 1)
+	go func() {
+		for {
+			if err := callEverything(driver); err != nil {
+				done <- err
+				return
+			}
+			select {
+			case <-stop:
+				done <- nil
+				return
+			default:
+			}
+		}
+	}()
+	for i := 0; i < 20; i++ {
+		b := first
+		if i%2 == 0 {
+			b = second
+		}
+		if err := driver.Mount(1, s.Config(b.URL)); err != nil {
+			t.Errorf("remount: %v", err)
+			break
+		}
+		time.Sleep(time.Millisecond)
+	}
+	close(stop)
+	if err := <-done; err != nil {
+		t.Errorf("a call during a remount: %v", err)
+	}
+}
+
+// callEverything makes one of each call. The fake servers give no useful
+// answer to some of them, so only those every server answers are checked.
+func callEverything(driver api.Driver) error {
+	driver.(api.StatsProvider).Stats()
+	if _, err := driver.ListDir(1, "/"); err != nil {
+		return err
+	}
+	reader, err := driver.OpenFile(1, "/file.txt")
+	if err != nil {
+		return err
+	}
+	if _, err := io.Copy(io.Discard, reader); err != nil {
+		return err
+	}
+	_ = reader.Close()
+	writer, err := driver.CreateFile(1, "/upload.txt")
+	if err != nil {
+		return err
+	}
+	_, _ = io.WriteString(writer, "upload")
+	if err := writer.Close(); err != nil {
+		return err
+	}
+	_, _ = driver.Stat(1, "/file.txt")
+	_ = driver.Mkdir(1, "/directory")
+	_ = driver.Rename(1, "/file.txt", "/directory/file.txt")
+	_ = driver.Remove(1, "/file.txt")
+	if thumbnailer, ok := driver.(api.Thumbnailer); ok {
+		_, _ = thumbnailer.GetThumbnail(1, "/file.txt", 64)
+	}
+	if conditional, ok := driver.(api.ConditionalDriver); ok {
+		if writer, err := conditional.CreateFileIfMatch(1, "/upload.txt", `"tag"`); err == nil {
+			_ = writer.Close()
+		}
+		_ = conditional.RenameIfMatch(1, "/file.txt", "/other.txt", `"tag"`, "")
+		_ = conditional.RemoveIfMatch(1, "/file.txt", `"tag"`)
+	}
+	return nil
+}

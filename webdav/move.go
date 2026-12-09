@@ -86,9 +86,9 @@ func successfulMove(status int) bool {
 // client of its own whose transport bounds gowebdav's retry. That client
 // shares the mount's authorizer and counting transport, and is used by one
 // goroutine and then dropped.
-func (d *WebDAVDriver) rename(fullOld, fullNew string) error {
-	bounded := &boundedMoveTransport{base: d.transport}
-	client := gowebdav.NewAuthClient(d.clientRoot, d.auth)
+func (m *webdavMount) rename(fullOld, fullNew string) error {
+	bounded := &boundedMoveTransport{base: m.transport}
+	client := gowebdav.NewAuthClient(m.clientRoot, m.auth)
 	client.SetTransport(bounded)
 	err := client.Rename(fullOld, fullNew, true)
 	if err != nil && bounded.status == http.StatusConflict {
