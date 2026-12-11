@@ -232,6 +232,22 @@ when they should land, not by theme.
 
 ## Changelog
 
+### v0.3.0 — 2026-12-11
+
+- Files move through the C ABI as streams through the caller's buffer, and
+  a conditional save of any size streams the same way.
+- Directories are listed a page at a time, and WebDAV, FTP and SFTP
+  directories as the server's answer arrives.
+- Conditional write, remove and rename refuse a stale revision on WebDAV;
+  `FileInfo` carries the server's revision, and `SameRevision` compares two.
+- A remount or unmount closes the old mount's connections without mixing the
+  two mounts, and an upload stays with the account where it began.
+- WebDAV Digest auth answers MD5-sess, SHA-256 and SHA-512-256, and a
+  listing or answer cut short is an error.
+- S3 `ListDir` returns entries in key order.
+- go.mod requires go1.26.12 and golang.org/x/net v0.64.0, for GO-2026-7049,
+  GO-2026-7051 and GO-2026-7052.
+
 ### v0.2.0 — 2026-11-15
 
 - The module path is `github.com/antimatter-studios/go-networkfs`;
