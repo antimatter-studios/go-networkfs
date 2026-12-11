@@ -499,7 +499,7 @@ jobs:
   # and the one required check would never report.
   ci-ok-gate:
     needs: [changes-gate, changes, checks-gate, checks, test-macos-gate, test-macos, integration-gate, integration]
-    if: (github.event_name != 'pull_request' || !github.event.pull_request.draft) && always()
+    if: always()
     runs-on: antimatter-vps-gate
     timeout-minutes: 1
     outputs: { runner: "${{ steps.pick.outputs.runner }}" }
@@ -513,7 +513,7 @@ jobs:
     # red to point at. It runs no work of its own: it is a claim about the
     # other jobs, judged from `needs` as a whole, so a job added to `needs:`
     # is judged without editing this step.
-    if: (github.event_name != 'pull_request' || !github.event.pull_request.draft) && always()
+    if: always()
     needs: [changes-gate, changes, checks-gate, checks, test-macos-gate, test-macos, integration-gate, integration, ci-ok-gate]
     runs-on: ${{ needs.ci-ok-gate.outputs.runner || 'ubuntu-24.04' }}
     timeout-minutes: 5
