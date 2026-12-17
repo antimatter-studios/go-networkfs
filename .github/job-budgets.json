@@ -230,6 +230,12 @@
       },
       "test-macos-gate": {
         "gate": true
+      },
+      "run-pipeline": {
+        "provisional": true
+      },
+      "run-pipeline-gate": {
+        "gate": true
       }
     },
     "fuzz.yml": {

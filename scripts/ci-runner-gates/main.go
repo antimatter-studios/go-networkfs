@@ -158,7 +158,14 @@ func checkWorkflow(file string, content []byte) []string {
 			fail("gate %s needs %v, not the same needs as %s (%v)", gateName, got, name, rest)
 		}
 		if condition(g.If) != condition(j.If) {
-			fail("gate %s has if %q, not the same condition as %s (%q)", gateName, condition(g.If), name, condition(j.If))
+			// The aggregate keeps `if: always()` so its gate can be skipped
+			// when run-pipeline holds the run back, and ci-ok still reports
+			// red on the hosted fallback (#172).
+			aggregate := name == "ci-ok" && condition(j.If) == "always()" &&
+				condition(g.If) == "("+runPipelineGate+") && always()"
+			if !aggregate {
+				fail("gate %s has if %q, not the same condition as %s (%q)", gateName, condition(g.If), name, condition(j.If))
+			}
 		}
 		want := "${{ needs." + gateName + ".outputs.runner }}"
 		always := strings.Contains(condition(j.If), "always()")
@@ -230,7 +237,7 @@ func check(root string) (int, []string) {
 		}
 		checked++
 		fails = append(fails, checkWorkflow(filepath.Base(path), content)...)
-		fails = append(fails, checkDraftSwitch(filepath.Base(path), content)...)
+		fails = append(fails, checkRunPipeline(filepath.Base(path), content)...)
 	}
 	if checked == 0 {
 		fails = append(fails, "no workflows found")
