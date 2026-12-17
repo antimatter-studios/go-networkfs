@@ -64,7 +64,7 @@ ready comes before the setup|s/^      - name: install chore$/      - name: ready
 ready comes before Go|s/^      - uses: actions.setup-go@v5$/      - name: ready to check\n        id: ready\n        run: go version\n\n&/;/^      - name: ready to check$/,/^        run: go version$/d
 another job runs on the Mac|s/needs.integration-gate.outputs.runner/needs.test-macos-gate.outputs.runner/
 another job runs on the Mac, written otherwise|s/needs.integration-gate.outputs.runner/needs['test-macos-gate'].outputs.runner/
-another job may read the Mac gate|s/^    needs: .changes, integration-gate.$/    needs: [changes, integration-gate, test-macos-gate]/
+another job may read the Mac gate|s/^    needs: .run-pipeline, changes, integration-gate.$/    needs: [run-pipeline, changes, integration-gate, test-macos-gate]/
 ci-ok runs on the Mac|s/needs.ci-ok-gate.outputs.runner/needs.test-macos-gate.outputs.runner/
 a second job asks for a Mac|s/runner-gate pick linux-x64 /runner-gate pick macos-arm64 /
 BREAKS

@@ -31,9 +31,9 @@ fail() { fails=$((fails + 1)); printf '  FAIL  %s\n' "$1"; [ $# -gt 1 ] && print
 # --- 1. The platforms: Ubuntu alone for a merge group, both for the rest. ----
 #
 # Each platform is its own job with its own gate (a gate answers one runner
-# class, so a matrix over os cannot share one). The macOS jobs and their gates
-# carry a job-level `if:` that is false for a merge group; the Ubuntu job carries
-# none.
+# class, so a matrix over os cannot share one). Every pipeline job is gated on
+# run-pipeline's answer (#172); the macOS jobs and their gates also carry
+# `github.event_name != 'merge_group'`.
 
 # job_if <job>: the job-level `if:` of that job, or nothing.
 job_if() {
@@ -47,16 +47,17 @@ job_if() {
 has_job() { grep -Eq "^  $1:[[:space:]]*\$" "$WF"; }
 
 path_gate="needs.changes.outputs.code == 'true'"
-# The Linux checks are one job, `checks`, which runs for every event: its steps that
-# check code carry the changes job's answer (scripts/tests/short-checks-job.sh).
+run_gate="needs.run-pipeline.outputs.run == 'true'"
+# The Linux checks are one job, `checks`, gated only on run-pipeline's answer:
+# its steps that check code carry the changes job's answer (scripts/tests/short-checks-job.sh).
 for job in checks checks-gate; do
     if ! has_job "$job"; then
         fail "$WF has no job $job"
         continue
     fi
     got="$(job_if "$job")"
-    if [ -n "$got" ]; then
-        fail "$job must run on every event; its steps carry the changes job's answer" "if: $got"
+    if [ "$got" != "$run_gate" ]; then
+        fail "$job must be gated on run-pipeline's answer" "if: $got"
     fi
 done
 for job in test-macos test-macos-gate; do
@@ -65,8 +66,8 @@ for job in test-macos test-macos-gate; do
         continue
     fi
     got="$(job_if "$job")"
-    if [ "$got" != "$path_gate && github.event_name != 'merge_group'" ]; then
-        fail "$job must be skipped in a merge group, and otherwise run when the changes job asks" "if: $got"
+    if [ "$got" != "$run_gate && $path_gate && github.event_name != 'merge_group'" ]; then
+        fail "$job must be skipped in a merge group, and otherwise run when run-pipeline and the changes job ask" "if: $got"
     fi
 done
 
@@ -122,6 +123,7 @@ run_gate() {
         GITHUB_RUN_ATTEMPT=1 \
         NEEDS="$1" \
         CODE=true \
+        RUN="${4:-true}" \
         EVENT="${3:-pull_request}" \
         bash -c "$gate_script" >"$sandbox/out" 2>&1
 }
@@ -172,6 +174,15 @@ fi
 macos_failed='{"test-linux":{"result":"success"},"test-macos":{"result":"failure"}}'
 if run_gate "$macos_failed" 1 merge_group; then
     fail "ci-ok passed a merge group whose macOS job failed"
+fi
+
+# 2d. When run-pipeline held the run back, ci-ok is red and names the label.
+draft_run='{"run-pipeline":{"result":"success"},"changes":{"result":"skipped"}}'
+if run_gate "$draft_run" 1 pull_request false; then
+    fail "ci-ok passed when run-pipeline did not run the pipeline"
+fi
+if ! grep -q "run-pipeline:true" "$sandbox/out"; then
+    fail "ci-ok did not name the run-pipeline:true label" "$(tail -3 "$sandbox/out")"
 fi
 
 exit "$fails"

@@ -47,7 +47,7 @@ on:
   push:
     branches: [main]
   pull_request:
-    types: [opened, synchronize, reopened, ready_for_review]
+    types: [opened, synchronize, reopened, ready_for_review, converted_to_draft, labeled, unlabeled]
   # The merge queue's run: main plus the queued pull requests, the run that
   # decides whether they land. The queue reads ci-ok only from a workflow
   # that triggers here.
@@ -78,17 +78,51 @@ jobs:
   # and the release archives run only when the answer is true, and ci-ok
   # accepts their skip when, and only when, it is false.
   #
+  # The run-pipeline gate (#172, the owner's decision of 2026-12-17): one
+  # job decides once whether this run does the work, and every other job reads
+  # that answer. A draft without the label `run-pipeline:true` runs only this
+  # decision and ci-ok, and ci-ok FAILS, naming why: a skipped required check
+  # reads as passing. The label runs a draft's whole pipeline; marking it ready
+  # runs everything.
+  run-pipeline-gate:
+    runs-on: antimatter-vps-gate
+    timeout-minutes: 1
+    outputs: { runner: "${{ steps.pick.outputs.runner }}" }
+    steps: [{ id: pick, run: runner-gate pick linux-x64 }]
+
+  run-pipeline:
+    needs: run-pipeline-gate
+    runs-on: ${{ needs.run-pipeline-gate.outputs.runner }}
+    timeout-minutes: 5
+    outputs:
+      run: ${{ steps.decide.outputs.run }}
+    steps:
+      - id: decide
+        env:
+          EVENT: ${{ github.event_name }}
+          DRAFT: ${{ github.event.pull_request.draft }}
+          LABELLED: ${{ contains(github.event.pull_request.labels.*.name, 'run-pipeline:true') }}
+        run: |
+          # Default: run. Only a draft without the label is held back.
+          run=true
+          if [ "$EVENT" = pull_request ] && [ "$DRAFT" = true ] && [ "$LABELLED" != true ]; then
+            run=false
+          fi
+          echo "run=$run" >> "$GITHUB_OUTPUT"
+          echo "run-pipeline=$run (event=$EVENT draft=$DRAFT label=$LABELLED)" >> "$GITHUB_STEP_SUMMARY"
+
   changes-gate:
-    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
+    needs: run-pipeline
+    if: needs.run-pipeline.outputs.run == 'true'
     runs-on: antimatter-vps-gate
     timeout-minutes: 1
     outputs: { runner: "${{ steps.pick.outputs.runner }}" }
     steps: [{ id: pick, run: runner-gate pick linux-x64 }]
 
   changes:
-    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
+    if: needs.run-pipeline.outputs.run == 'true'
     name: changes (does this need the full pipeline?)
-    needs: changes-gate
+    needs: [run-pipeline, changes-gate]
     runs-on: ${{ needs.changes-gate.outputs.runner }}
     timeout-minutes: 5
     outputs:
@@ -162,8 +196,8 @@ jobs:
   # scripts/tests/runner-gate-jobs.sh holds every job to this shape, and
   # scripts/tests/merge-group-macos-legs.sh holds the merge-group rule.
   test-macos-gate:
-    needs: changes
-    if: needs.changes.outputs.code == 'true' && github.event_name != 'merge_group'
+    needs: [run-pipeline, changes]
+    if: needs.run-pipeline.outputs.run == 'true' && needs.changes.outputs.code == 'true' && github.event_name != 'merge_group'
     runs-on: antimatter-vps-gate
     timeout-minutes: 1
     outputs: { runner: "${{ steps.pick.outputs.runner }}" }
@@ -174,8 +208,8 @@ jobs:
     # so the c-archive builds are steps of this one. A check runs whatever
     # happened to the one before it; scripts/tests/one-mac-job.sh holds the list.
     name: test (macos-latest)
-    needs: [changes, test-macos-gate]
-    if: needs.changes.outputs.code == 'true' && github.event_name != 'merge_group'
+    needs: [run-pipeline, changes, test-macos-gate]
+    if: needs.run-pipeline.outputs.run == 'true' && needs.changes.outputs.code == 'true' && github.event_name != 'merge_group'
     runs-on: ${{ needs.test-macos-gate.outputs.runner }}
     timeout-minutes: 5
     steps:
@@ -265,7 +299,8 @@ jobs:
   # (scripts/tests/short-checks-job.sh). Checks of code run only when the change
   # is not documentation alone, as their own jobs did.
   checks-gate:
-    needs: changes
+    needs: [run-pipeline, changes]
+    if: needs.run-pipeline.outputs.run == 'true'
     runs-on: antimatter-vps-gate
     timeout-minutes: 1
     outputs: { runner: "${{ steps.pick.outputs.runner }}" }
@@ -273,7 +308,8 @@ jobs:
 
   checks:
     name: checks (lint, govulncheck, c-archive, test)
-    needs: [changes, checks-gate]
+    needs: [run-pipeline, changes, checks-gate]
+    if: needs.run-pipeline.outputs.run == 'true'
     runs-on: ${{ needs.checks-gate.outputs.runner }}
     # From .github/job-budgets.json: the slowest run's four old jobs added, 847 s.
     timeout-minutes: 22
@@ -386,8 +422,8 @@ jobs:
           [ -z "$bad" ] || { echo "failed:$bad"; exit 1; }
 
   integration-gate:
-    needs: changes
-    if: needs.changes.outputs.code == 'true'
+    needs: [run-pipeline, changes]
+    if: needs.run-pipeline.outputs.run == 'true' && needs.changes.outputs.code == 'true'
     runs-on: antimatter-vps-gate
     timeout-minutes: 1
     outputs: { runner: "${{ steps.pick.outputs.runner }}" }
@@ -395,8 +431,8 @@ jobs:
 
   integration:
     name: integration (containerised)
-    needs: [changes, integration-gate]
-    if: needs.changes.outputs.code == 'true'
+    needs: [run-pipeline, changes, integration-gate]
+    if: needs.run-pipeline.outputs.run == 'true' && needs.changes.outputs.code == 'true'
     runs-on: ${{ needs.integration-gate.outputs.runner }}
     # TEMPORARY, to measure one whole busy run: 7 minutes cut a healthy run at 6.5
     # minutes of server start. Its removal is named in .github/job-budgets.json.
@@ -498,8 +534,8 @@ jobs:
   # ubuntu-24.04 when the gate gave no answer: an empty runs-on never starts,
   # and the one required check would never report.
   ci-ok-gate:
-    needs: [changes-gate, changes, checks-gate, checks, test-macos-gate, test-macos, integration-gate, integration]
-    if: (github.event_name != 'pull_request' || !github.event.pull_request.draft) && always()
+    needs: [run-pipeline, run-pipeline-gate, changes-gate, changes, checks-gate, checks, test-macos-gate, test-macos, integration-gate, integration]
+    if: (needs.run-pipeline.outputs.run == 'true') && always()
     runs-on: antimatter-vps-gate
     timeout-minutes: 1
     outputs: { runner: "${{ steps.pick.outputs.runner }}" }
@@ -513,8 +549,8 @@ jobs:
     # red to point at. It runs no work of its own: it is a claim about the
     # other jobs, judged from `needs` as a whole, so a job added to `needs:`
     # is judged without editing this step.
-    if: (github.event_name != 'pull_request' || !github.event.pull_request.draft) && always()
-    needs: [changes-gate, changes, checks-gate, checks, test-macos-gate, test-macos, integration-gate, integration, ci-ok-gate]
+    if: always()
+    needs: [run-pipeline, run-pipeline-gate, changes-gate, changes, checks-gate, checks, test-macos-gate, test-macos, integration-gate, integration, ci-ok-gate]
     runs-on: ${{ needs.ci-ok-gate.outputs.runner || 'ubuntu-24.04' }}
     timeout-minutes: 5
     # actions: read lists this run's jobs, so a failed gate can say which of
@@ -530,11 +566,19 @@ jobs:
           # false only for a change to documentation alone: then, and only
           # then, a skipped job is not a failed one.
           CODE: ${{ needs.changes.outputs.code }}
+          # run-pipeline's answer (#172). Not true means the pipeline did
+          # not run -- a draft without the label -- and that is a failure,
+          # never a skip: a skipped required check reads as passing.
+          RUN: ${{ needs.run-pipeline.outputs.run }}
           # A merge group skips the macOS jobs and their gates (#120), and
           # that skip, there and nowhere else, is not a failed job either.
           EVENT: ${{ github.event_name }}
         run: |
           set -euo pipefail
+          if [ "$RUN" != true ]; then
+            echo "::error::the pipeline did not run (a draft without the run-pipeline:true label); add the label to run it, or mark the pull request ready for review"
+            exit 1
+          fi
           echo "$NEEDS" | jq -r 'to_entries[] | "\(.key): \(.value.result)"'
           echo "code changed: $CODE"
           bad="$(echo "$NEEDS" | jq -r --arg code "$CODE" --arg event "$EVENT" '
