@@ -14,6 +14,7 @@ import (
 	"io"
 	"net"
 	"os"
+	"path"
 	"strconv"
 	"strings"
 	"sync"
@@ -354,9 +355,10 @@ func (d *FTPDriver) reconnect(failed *pool) (*pool, error) {
 // Stat retrieves file/directory info.
 //
 // The FTP client handles the MLST/LIST distinction itself — servers that
-// answer 502 to MLST are retried with LIST inside it — so this no longer
-// carries its own fallback. That fallback, and the 502 detection that
-// drove it, were removed rather than left as code nothing reaches.
+// answer 502 to MLST are retried with LIST inside it. Its LIST -d fast path
+// trusts a single entry whose name matches, which a lenient server can answer
+// with a directory entry for a file. A directory answer is checked against the
+// parent listing, which names the entry's real type and size.
 func (d *FTPDriver) Stat(mountID int, path string) (api.FileInfo, error) {
 	client, rootPath := d.current()
 	if client == nil {
@@ -378,11 +380,44 @@ func (d *FTPDriver) Stat(mountID int, path string) (api.FileInfo, error) {
 		if err != nil {
 			return err
 		}
+		if fi.IsDir() {
+			entry, err := statViaParent(client, absPath)
+			switch {
+			case err == nil:
+				fi = entry
+			case errors.Is(err, os.ErrNotExist):
+				return err
+			}
+		}
 		info = fileInfoFrom(fi, path)
 		return nil
 	})
 
 	return info, err
+}
+
+// statViaParent lists absPath's parent and returns the entry whose name
+// matches its basename. Listing the parent is what works on every server
+// that does not implement MLST, including one whose LIST -d answer
+// describes a file as a directory.
+func statViaParent(client *pool, absPath string) (os.FileInfo, error) {
+	trimmed := strings.TrimRight(absPath, "/")
+	parent := path.Dir(trimmed)
+	name := path.Base(trimmed)
+	if trimmed == "" || trimmed == "/" || name == "" || name == "." || name == "/" || parent == trimmed {
+		return nil, fmt.Errorf("ftp: stat %s: %w", absPath, os.ErrNotExist)
+	}
+
+	entries, err := client.ReadDir(parent)
+	if err != nil {
+		return nil, err
+	}
+	for _, entry := range entries {
+		if entry.Name() == name {
+			return entry, nil
+		}
+	}
+	return nil, fmt.Errorf("ftp: stat %s: %w", absPath, os.ErrNotExist)
 }
 
 // fileInfoFrom converts what the FTP client reports into this package's
