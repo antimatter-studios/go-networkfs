@@ -449,6 +449,10 @@ func (d *FTPDriver) ListDir(mountID int, path string) ([]api.FileInfo, error) {
 			return err
 		}
 
+		prefix := path
+		if !strings.HasSuffix(prefix, "/") {
+			prefix += "/"
+		}
 		var out []api.FileInfo
 		for _, e := range entries {
 			// Kept even though the client filters them: a server that
@@ -456,7 +460,7 @@ func (d *FTPDriver) ListDir(mountID int, path string) ([]api.FileInfo, error) {
 			if e.Name() == "." || e.Name() == ".." {
 				continue
 			}
-			out = append(out, fileInfoFrom(e, path+"/"+e.Name()))
+			out = append(out, fileInfoFrom(e, prefix+e.Name()))
 		}
 		result = out
 		return nil
