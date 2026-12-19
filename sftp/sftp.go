@@ -307,6 +307,10 @@ func (d *SFTPDriver) ListDir(mountID int, path string) ([]api.FileInfo, error) {
 			return err
 		}
 
+		prefix := path
+		if !strings.HasSuffix(prefix, "/") {
+			prefix += "/"
+		}
 		var out []api.FileInfo
 		for _, f := range files {
 			if f.Name() == "." || f.Name() == ".." {
@@ -314,7 +318,7 @@ func (d *SFTPDriver) ListDir(mountID int, path string) ([]api.FileInfo, error) {
 			}
 			out = append(out, api.FileInfo{
 				Name:    f.Name(),
-				Path:    path + "/" + f.Name(),
+				Path:    prefix + f.Name(),
 				IsDir:   f.IsDir(),
 				Size:    f.Size(),
 				ModTime: f.ModTime().Unix(),
