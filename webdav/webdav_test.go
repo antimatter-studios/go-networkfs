@@ -1,6 +1,7 @@
 package webdav
 
 import (
+	"context"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -43,35 +44,35 @@ func TestRegisteredInGlobalRegistry(t *testing.T) {
 
 func TestNotConnectedOperations(t *testing.T) {
 	d := &WebDAVDriver{}
-	if _, err := d.Stat(1, "/"); err == nil {
+	if _, err := d.Stat(context.Background(), 1, "/"); err == nil {
 		t.Error("Stat should fail on unconnected driver")
 	}
-	if _, err := d.ListDir(1, "/"); err == nil {
+	if _, err := d.ListDir(context.Background(), 1, "/"); err == nil {
 		t.Error("ListDir should fail on unconnected driver")
 	}
-	if _, err := d.OpenFile(1, "/x"); err == nil {
+	if _, err := d.OpenFile(context.Background(), 1, "/x"); err == nil {
 		t.Error("OpenFile should fail on unconnected driver")
 	}
-	if _, err := d.CreateFile(1, "/x"); err == nil {
+	if _, err := d.CreateFile(context.Background(), 1, "/x"); err == nil {
 		t.Error("CreateFile should fail on unconnected driver")
 	}
-	if err := d.Mkdir(1, "/x"); err == nil {
+	if err := d.Mkdir(context.Background(), 1, "/x"); err == nil {
 		t.Error("Mkdir should fail on unconnected driver")
 	}
-	if err := d.Remove(1, "/x"); err == nil {
+	if err := d.Remove(context.Background(), 1, "/x"); err == nil {
 		t.Error("Remove should fail on unconnected driver")
 	}
-	if err := d.Rename(1, "/a", "/b"); err == nil {
+	if err := d.Rename(context.Background(), 1, "/a", "/b"); err == nil {
 		t.Error("Rename should fail on unconnected driver")
 	}
 }
 
 func TestMountMissingHostAndURL(t *testing.T) {
 	d := &WebDAVDriver{}
-	if err := d.Mount(1, map[string]string{}); err == nil {
+	if err := d.Mount(context.Background(), 1, map[string]string{}); err == nil {
 		t.Error("empty config should error (neither url nor host set)")
 	}
-	if err := d.Mount(1, nil); err == nil {
+	if err := d.Mount(context.Background(), 1, nil); err == nil {
 		t.Error("nil config should error")
 	}
 }
@@ -96,17 +97,17 @@ func startWebDAVServer(tb testing.TB) (baseURL, rootDir string) {
 func mount(tb testing.TB, url string) *WebDAVDriver {
 	tb.Helper()
 	d := &WebDAVDriver{}
-	if err := d.Mount(1, map[string]string{"url": url}); err != nil {
+	if err := d.Mount(context.Background(), 1, map[string]string{"url": url}); err != nil {
 		tb.Fatalf("mount: %v", err)
 	}
-	tb.Cleanup(func() { _ = d.Unmount(1) })
+	tb.Cleanup(func() { _ = d.Unmount(context.Background(), 1) })
 	return d
 }
 
 func TestIntegrationListEmpty(t *testing.T) {
 	url, _ := startWebDAVServer(t)
 	d := mount(t, url)
-	entries, err := d.ListDir(1, "/")
+	entries, err := d.ListDir(context.Background(), 1, "/")
 	if err != nil {
 		t.Fatalf("ListDir: %v", err)
 	}
@@ -120,7 +121,7 @@ func TestIntegrationCreateReadStatRemove(t *testing.T) {
 	d := mount(t, url)
 
 	// Create a file via writer.
-	w, err := d.CreateFile(1, "/hello.txt")
+	w, err := d.CreateFile(context.Background(), 1, "/hello.txt")
 	if err != nil {
 		t.Fatalf("CreateFile: %v", err)
 	}
@@ -137,7 +138,7 @@ func TestIntegrationCreateReadStatRemove(t *testing.T) {
 	}
 
 	// Stat correctly classifies the file.
-	fi, err := d.Stat(1, "/hello.txt")
+	fi, err := d.Stat(context.Background(), 1, "/hello.txt")
 	if err != nil {
 		t.Fatalf("Stat: %v", err)
 	}
@@ -149,7 +150,7 @@ func TestIntegrationCreateReadStatRemove(t *testing.T) {
 	}
 
 	// ListDir sees it.
-	entries, err := d.ListDir(1, "/")
+	entries, err := d.ListDir(context.Background(), 1, "/")
 	if err != nil {
 		t.Fatalf("ListDir: %v", err)
 	}
@@ -158,7 +159,7 @@ func TestIntegrationCreateReadStatRemove(t *testing.T) {
 	}
 
 	// OpenFile reads the content.
-	r, err := d.OpenFile(1, "/hello.txt")
+	r, err := d.OpenFile(context.Background(), 1, "/hello.txt")
 	if err != nil {
 		t.Fatalf("OpenFile: %v", err)
 	}
@@ -172,7 +173,7 @@ func TestIntegrationCreateReadStatRemove(t *testing.T) {
 	}
 
 	// Remove it.
-	if err := d.Remove(1, "/hello.txt"); err != nil {
+	if err := d.Remove(context.Background(), 1, "/hello.txt"); err != nil {
 		t.Fatalf("Remove: %v", err)
 	}
 	if _, err := os.Stat(filepath.Join(root, "hello.txt")); !os.IsNotExist(err) {
@@ -201,7 +202,7 @@ func TestIntegrationMkdirAndRename(t *testing.T) {
 	url, root := startWebDAVServer(t)
 	d := mount(t, url)
 
-	if err := d.Mkdir(1, "/sub"); err != nil {
+	if err := d.Mkdir(context.Background(), 1, "/sub"); err != nil {
 		t.Fatalf("Mkdir: %v", err)
 	}
 	fi, err := os.Stat(filepath.Join(root, "sub"))
@@ -209,7 +210,7 @@ func TestIntegrationMkdirAndRename(t *testing.T) {
 		t.Fatalf("backing dir missing or not dir: %v", err)
 	}
 
-	w, err := d.CreateFile(1, "/sub/a.txt")
+	w, err := d.CreateFile(context.Background(), 1, "/sub/a.txt")
 	if err != nil {
 		t.Fatalf("CreateFile: %v", err)
 	}
@@ -220,7 +221,7 @@ func TestIntegrationMkdirAndRename(t *testing.T) {
 		t.Fatalf("close: %v", err)
 	}
 
-	if err := d.Rename(1, "/sub/a.txt", "/sub/b.txt"); err != nil {
+	if err := d.Rename(context.Background(), 1, "/sub/a.txt", "/sub/b.txt"); err != nil {
 		t.Fatalf("Rename: %v", err)
 	}
 	if _, err := os.Stat(filepath.Join(root, "sub", "b.txt")); err != nil {
@@ -228,7 +229,7 @@ func TestIntegrationMkdirAndRename(t *testing.T) {
 	}
 
 	// Stat correctly classifies the directory as a dir.
-	di, err := d.Stat(1, "/sub")
+	di, err := d.Stat(context.Background(), 1, "/sub")
 	if err != nil {
 		t.Fatalf("Stat dir: %v", err)
 	}
@@ -240,16 +241,16 @@ func TestIntegrationMkdirAndRename(t *testing.T) {
 func TestIntegrationStatMissing(t *testing.T) {
 	url, _ := startWebDAVServer(t)
 	d := mount(t, url)
-	if _, err := d.Stat(1, "/nope.txt"); err == nil {
+	if _, err := d.Stat(context.Background(), 1, "/nope.txt"); err == nil {
 		t.Fatal("expected error for missing file")
 	}
 }
 
 func TestIntegrationMountBadURL(t *testing.T) {
 	d := &WebDAVDriver{}
-	err := d.Mount(1, map[string]string{"url": "http://127.0.0.1:1/notreal"})
+	err := d.Mount(context.Background(), 1, map[string]string{"url": "http://127.0.0.1:1/notreal"})
 	if err == nil {
-		_ = d.Unmount(1)
+		_ = d.Unmount(context.Background(), 1)
 		t.Fatal("expected connect error against unreachable url")
 	}
 }
@@ -258,7 +259,7 @@ func TestIntegrationStreamingWrite(t *testing.T) {
 	url, _ := startWebDAVServer(t)
 	d := mount(t, url)
 
-	w, err := d.CreateFile(1, "/stream.bin")
+	w, err := d.CreateFile(context.Background(), 1, "/stream.bin")
 	if err != nil {
 		t.Fatalf("CreateFile: %v", err)
 	}
@@ -276,7 +277,7 @@ func TestIntegrationStreamingWrite(t *testing.T) {
 		t.Fatalf("close: %v", err)
 	}
 
-	r, err := d.OpenFile(1, "/stream.bin")
+	r, err := d.OpenFile(context.Background(), 1, "/stream.bin")
 	if err != nil {
 		t.Fatalf("OpenFile: %v", err)
 	}

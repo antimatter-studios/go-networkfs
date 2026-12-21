@@ -1,6 +1,7 @@
 package streamtest
 
 import (
+	"context"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -28,8 +29,11 @@ func (c *connection) change(to int) {
 	c.busy.Add(-1)
 }
 
-func (c *connection) Mount(id int, _ map[string]string) error { c.change(id); return nil }
-func (c *connection) Unmount(int) error                       { c.change(0); return nil }
+func (c *connection) Mount(_ context.Context, id int, _ map[string]string) error {
+	c.change(id)
+	return nil
+}
+func (c *connection) Unmount(context.Context, int) error { c.change(0); return nil }
 
 // ConcurrentMounts checks that mounts and unmounts of an archive take turns,
 // so that the only mount ID its transfers open on is the one its connection

@@ -2,6 +2,7 @@ package webdav
 
 import (
 	"bytes"
+	"context"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -31,7 +32,7 @@ func TestSaveReplacesExistingFile(t *testing.T) {
 	t.Cleanup(server.Close)
 	driver := mount(t, server.URL)
 	for _, expected := range [][]byte{bytes.Repeat([]byte("complete-save"), 50000), []byte("shorter-save"), {}} {
-		writer, err := driver.CreateFile(1, "/save.bin")
+		writer, err := driver.CreateFile(context.Background(), 1, "/save.bin")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -41,7 +42,7 @@ func TestSaveReplacesExistingFile(t *testing.T) {
 		if err := writer.Close(); err != nil {
 			t.Fatal(err)
 		}
-		reader, err := driver.OpenFile(1, "/save.bin")
+		reader, err := driver.OpenFile(context.Background(), 1, "/save.bin")
 		if err != nil {
 			t.Fatal(err)
 		}

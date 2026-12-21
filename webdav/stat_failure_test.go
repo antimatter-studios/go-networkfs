@@ -1,6 +1,7 @@
 package webdav
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -67,7 +68,7 @@ func ordinary(t *testing.T, err error) {
 func TestStatOfABrokenAnswerFailsWithoutPanicking(t *testing.T) {
 	for name, answer := range brokenAnswers() {
 		t.Run(name, func(t *testing.T) {
-			info, err := listingServer(t, answer).Stat(1, "/a")
+			info, err := listingServer(t, answer).Stat(context.Background(), 1, "/a")
 			ordinary(t, err)
 			if info != (api.FileInfo{}) {
 				t.Errorf("a failed Stat returned %+v", info)
@@ -89,7 +90,7 @@ func TestMkdirConfirmedByABrokenAnswerFailsWithoutPanicking(t *testing.T) {
 				}
 			}))
 			defer server.Close()
-			ordinary(t, mount(t, server.URL).Mkdir(1, "/a"))
+			ordinary(t, mount(t, server.URL).Mkdir(context.Background(), 1, "/a"))
 		})
 	}
 }

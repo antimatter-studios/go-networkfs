@@ -116,7 +116,7 @@ func (d *OneDriveDriver) CheckConfig(config map[string]string) error {
 //	client_id      - Azure app registration client ID (required)
 //	client_secret  - client secret; empty for PKCE public clients (optional)
 //	refresh_token  - long-lived refresh token from offline_access scope (required)
-func (d *OneDriveDriver) Mount(mountID int, config map[string]string) error {
+func (d *OneDriveDriver) mount(mountID int, config map[string]string) error {
 	if err := d.CheckConfig(config); err != nil {
 		return err
 	}
@@ -153,11 +153,11 @@ func (d *OneDriveDriver) Mount(mountID int, config map[string]string) error {
 
 // Unmount closes the mount's idle connections, and the others as their
 // requests finish.
-func (d *OneDriveDriver) Unmount(mountID int) error {
+func (d *OneDriveDriver) unmount(mountID int) error {
 	return d.mounts.Clear()
 }
 
-func (d *OneDriveDriver) Stat(mountID int, path string) (api.FileInfo, error) {
+func (d *OneDriveDriver) stat(mountID int, path string) (api.FileInfo, error) {
 	m, release := d.mounts.Acquire()
 	if m == nil {
 		return api.FileInfo{}, api.ErrNotConnected
@@ -176,7 +176,7 @@ func (d *OneDriveDriver) Stat(mountID int, path string) (api.FileInfo, error) {
 	return item.toFileInfo(p), nil
 }
 
-func (d *OneDriveDriver) ListDir(mountID int, path string) ([]api.FileInfo, error) {
+func (d *OneDriveDriver) listdir(mountID int, path string) ([]api.FileInfo, error) {
 	return api.CollectDir(func(yield func(api.FileInfo) error) error {
 		return d.ListDirFunc(context.Background(), mountID, path, yield)
 	})
@@ -230,7 +230,7 @@ func (d *OneDriveDriver) ListDirFunc(ctx context.Context, mountID int, path stri
 // OpenFile streams the file contents. The Graph /content endpoint responds
 // with a 302 redirect to a pre-signed download URL; http.Client follows it
 // automatically. The returned body belongs to the caller.
-func (d *OneDriveDriver) OpenFile(mountID int, path string) (io.ReadCloser, error) {
+func (d *OneDriveDriver) openfile(mountID int, path string) (io.ReadCloser, error) {
 	m, release := d.mounts.Acquire()
 	if m == nil {
 		return nil, api.ErrNotConnected
@@ -243,7 +243,7 @@ func (d *OneDriveDriver) OpenFile(mountID int, path string) (io.ReadCloser, erro
 	return resp.Body, nil
 }
 
-func (d *OneDriveDriver) CreateFile(mountID int, path string) (io.WriteCloser, error) {
+func (d *OneDriveDriver) createfile(mountID int, path string) (io.WriteCloser, error) {
 	m, release := d.mounts.Acquire()
 	if m == nil {
 		return nil, api.ErrNotConnected
@@ -252,7 +252,7 @@ func (d *OneDriveDriver) CreateFile(mountID int, path string) (io.WriteCloser, e
 	return &uploadWriter{mount: m, path: fsutil.NormPath(path)}, nil
 }
 
-func (d *OneDriveDriver) Mkdir(mountID int, path string) error {
+func (d *OneDriveDriver) mkdir(mountID int, path string) error {
 	m, release := d.mounts.Acquire()
 	if m == nil {
 		return api.ErrNotConnected
@@ -274,7 +274,7 @@ func (d *OneDriveDriver) Mkdir(mountID int, path string) error {
 	return nil
 }
 
-func (d *OneDriveDriver) Remove(mountID int, path string) error {
+func (d *OneDriveDriver) remove(mountID int, path string) error {
 	m, release := d.mounts.Acquire()
 	if m == nil {
 		return api.ErrNotConnected
@@ -290,7 +290,7 @@ func (d *OneDriveDriver) Remove(mountID int, path string) error {
 
 // Rename handles both in-place renames and cross-folder moves via a single
 // PATCH. When the parent folder changes, parentReference.path is included.
-func (d *OneDriveDriver) Rename(mountID int, oldPath, newPath string) error {
+func (d *OneDriveDriver) rename(mountID int, oldPath, newPath string) error {
 	m, release := d.mounts.Acquire()
 	if m == nil {
 		return api.ErrNotConnected
@@ -328,7 +328,7 @@ func (d *OneDriveDriver) Rename(mountID int, oldPath, newPath string) error {
 // We pick the standard bucket (small ~96, medium ~176, large ~800)
 // closest to but >= sizePx. Returns a clear error when the item has no
 // thumbnails (folder, freshly uploaded, or non-previewable type).
-func (d *OneDriveDriver) GetThumbnail(mountID int, path string, sizePx int) ([]byte, error) {
+func (d *OneDriveDriver) getthumbnail(mountID int, path string, sizePx int) ([]byte, error) {
 	m, release := d.mounts.Acquire()
 	if m == nil {
 		return nil, api.ErrNotConnected
@@ -922,4 +922,47 @@ func splitParent(path string) (parent, name string) {
 		return "/", p[1:]
 	}
 	return p[:idx], p[idx+1:]
+}
+
+// Context-aware api.Driver methods; each delegates the blocking call and
+// returns as soon as the context is cancelled.
+
+func (d *OneDriveDriver) Mount(ctx context.Context, mountID int, config map[string]string) error {
+	return api.AwaitErr(ctx, func() error { return d.mount(mountID, config) })
+}
+
+func (d *OneDriveDriver) Unmount(ctx context.Context, mountID int) error {
+	return api.AwaitErr(ctx, func() error { return d.unmount(mountID) })
+}
+
+func (d *OneDriveDriver) Stat(ctx context.Context, mountID int, path string) (api.FileInfo, error) {
+	return api.Await(ctx, func() (api.FileInfo, error) { return d.stat(mountID, path) })
+}
+
+func (d *OneDriveDriver) ListDir(ctx context.Context, mountID int, path string) ([]api.FileInfo, error) {
+	return api.Await(ctx, func() ([]api.FileInfo, error) { return d.listdir(mountID, path) })
+}
+
+func (d *OneDriveDriver) OpenFile(ctx context.Context, mountID int, path string) (io.ReadCloser, error) {
+	return api.Await(ctx, func() (io.ReadCloser, error) { return d.openfile(mountID, path) })
+}
+
+func (d *OneDriveDriver) CreateFile(ctx context.Context, mountID int, path string) (io.WriteCloser, error) {
+	return api.Await(ctx, func() (io.WriteCloser, error) { return d.createfile(mountID, path) })
+}
+
+func (d *OneDriveDriver) Mkdir(ctx context.Context, mountID int, path string) error {
+	return api.AwaitErr(ctx, func() error { return d.mkdir(mountID, path) })
+}
+
+func (d *OneDriveDriver) Remove(ctx context.Context, mountID int, path string) error {
+	return api.AwaitErr(ctx, func() error { return d.remove(mountID, path) })
+}
+
+func (d *OneDriveDriver) Rename(ctx context.Context, mountID int, oldPath, newPath string) error {
+	return api.AwaitErr(ctx, func() error { return d.rename(mountID, oldPath, newPath) })
+}
+
+func (d *OneDriveDriver) GetThumbnail(ctx context.Context, mountID int, path string, sizePx int) ([]byte, error) {
+	return api.Await(ctx, func() ([]byte, error) { return d.getthumbnail(mountID, path, sizePx) })
 }

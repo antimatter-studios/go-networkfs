@@ -1,6 +1,7 @@
 package sftp
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"testing"
@@ -30,7 +31,7 @@ func TestListDirChildPathsHaveOneSeparator(t *testing.T) {
 		{"/sub", "b.txt", "/sub/b.txt"},
 		{"/sub/", "b.txt", "/sub/b.txt"},
 	} {
-		entries, err := d.ListDir(1, tt.dir)
+		entries, err := d.ListDir(context.Background(), 1, tt.dir)
 		if err != nil {
 			t.Fatalf("ListDir %q: %v", tt.dir, err)
 		}

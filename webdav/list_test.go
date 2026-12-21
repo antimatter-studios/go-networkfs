@@ -94,12 +94,12 @@ func TestStatMatchesGowebdav(t *testing.T) {
 		if err != nil {
 			t.Fatalf("gowebdav %q: %v", path, err)
 		}
-		if got, err := d.Stat(1, path); err != nil || got != want {
+		if got, err := d.Stat(context.Background(), 1, path); err != nil || got != want {
 			t.Errorf("%q: %+v, %v\ngowebdav %+v", path, got, err, want)
 		}
 	}
 	_, want := statGowebdav(d, "/missing")
-	_, got := d.Stat(1, "/missing")
+	_, got := d.Stat(context.Background(), 1, "/missing")
 	if want == nil || got == nil || got.Error() != want.Error() {
 		t.Errorf("missing: %v, gowebdav %v", got, want)
 	}
@@ -125,14 +125,14 @@ func TestListingMatchesGowebdav(t *testing.T) {
 		if err != nil {
 			t.Fatalf("gowebdav %q: %v", path, err)
 		}
-		got, err := d.ListDir(1, path)
+		got, err := d.ListDir(context.Background(), 1, path)
 		if err != nil || !slices.Equal(got, want) {
 			t.Errorf("%q: listed %+v, %v\ngowebdav %+v", path, got, err, want)
 		}
 	}
 	for _, path := range []string{"/a.txt", "/missing"} {
 		_, want := readDir(d, path)
-		_, got := d.ListDir(1, path)
+		_, got := d.ListDir(context.Background(), 1, path)
 		if want == nil || got == nil || got.Error() != want.Error() {
 			t.Errorf("%q: listed with %v, gowebdav %v", path, got, want)
 		}
@@ -192,10 +192,10 @@ func serveCollection(t *testing.T, g *generatedCollection) *WebDAVDriver {
 	server := httptest.NewServer(g)
 	t.Cleanup(server.Close)
 	d := &WebDAVDriver{}
-	if err := d.Mount(1, map[string]string{"url": server.URL, "user": "u", "pass": g.password}); err != nil {
+	if err := d.Mount(context.Background(), 1, map[string]string{"url": server.URL, "user": "u", "pass": g.password}); err != nil {
 		t.Fatalf("mount: %v", err)
 	}
-	t.Cleanup(func() { _ = d.Unmount(1) })
+	t.Cleanup(func() { _ = d.Unmount(context.Background(), 1) })
 	return d
 }
 
@@ -234,7 +234,7 @@ func TestStreamedListingCutShortFails(t *testing.T) {
 
 func TestStreamedListingAuthenticates(t *testing.T) {
 	d := serveCollection(t, &generatedCollection{entries: 3, password: "secret"})
-	entries, err := d.ListDir(1, "/")
+	entries, err := d.ListDir(context.Background(), 1, "/")
 	if err != nil || len(entries) != 3 || entries[2].Path != "/entry-000000002" || entries[2].Size != 7 {
 		t.Errorf("%+v, %v", entries, err)
 	}

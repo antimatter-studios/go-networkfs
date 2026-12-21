@@ -23,7 +23,7 @@ type pagedDriver struct {
 	busyAtEnd   atomic.Bool
 }
 
-func (d *pagedDriver) Unmount(int) error {
+func (d *pagedDriver) Unmount(context.Context, int) error {
 	d.unmounted.Store(true)
 	d.busyAtEnd.Store(d.running.Load() != 0)
 	return nil
@@ -84,7 +84,7 @@ func TestStoppingEarlyAsksForNoFurtherPage(t *testing.T) {
 	if driver.pages.Load() != 1 || driver.running.Load() != 0 {
 		t.Errorf("%d pages asked for, %d listings still running", driver.pages.Load(), driver.running.Load())
 	}
-	if err := m.Unmount(1); err != nil {
+	if err := m.Unmount(context.Background(), 1); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -150,7 +150,7 @@ func TestListingFailurePartWay(t *testing.T) {
 
 type panicking struct{ statsDriver }
 
-func (panicking) ListDir(int, string) ([]FileInfo, error) { panic("bad reply") }
+func (panicking) ListDir(context.Context, int, string) ([]FileInfo, error) { panic("bad reply") }
 
 func TestListingSurvivesADriverPanic(t *testing.T) {
 	_, handles := mounted(&panicking{})
@@ -168,7 +168,7 @@ func TestUnmountEndsAnOpenListing(t *testing.T) {
 	if _, status, err := handles.ListNext(h, 3); status != TransferOK {
 		t.Fatal(err)
 	}
-	if err := m.Unmount(1); err != nil {
+	if err := m.Unmount(context.Background(), 1); err != nil {
 		t.Fatal(err)
 	}
 	if driver.busyAtEnd.Load() || driver.pages.Load() != 1 {
@@ -209,7 +209,9 @@ type sliceDriver struct {
 	err     error
 }
 
-func (d *sliceDriver) ListDir(int, string) ([]FileInfo, error) { return d.entries, d.err }
+func (d *sliceDriver) ListDir(context.Context, int, string) ([]FileInfo, error) {
+	return d.entries, d.err
+}
 
 // A driver that cannot stream is listed whole and yielded.
 func TestListDirFuncOverListDir(t *testing.T) {

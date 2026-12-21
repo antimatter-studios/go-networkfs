@@ -1,6 +1,7 @@
 package sftp
 
 import (
+	"context"
 	"errors"
 	"io"
 	"net"
@@ -120,7 +121,7 @@ func TestUnmountClosesSSHBeforeWaitingForSFTP(t *testing.T) {
 	driver := mount(t, server)
 	defer close(release)
 	done := make(chan error, 1)
-	go func() { done <- driver.Unmount(1) }()
+	go func() { done <- driver.Unmount(context.Background(), 1) }()
 	select {
 	case err := <-done:
 		if err != nil {

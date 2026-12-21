@@ -30,7 +30,7 @@ func pagedChildren(t *testing.T, second string) (*OneDriveDriver, func() int) {
 
 func TestListingFollowsPagesAndStopsEarly(t *testing.T) {
 	d, requests := pagedChildren(t, `{"value":[{"name":"c"}],"unused":%q}`)
-	entries, err := d.ListDir(1, "/")
+	entries, err := d.ListDir(context.Background(), 1, "/")
 	if err != nil || len(entries) != 3 || entries[2].Path != "/c" || requests() != 2 {
 		t.Fatalf("%v, %v after %d requests", entries, err, requests())
 	}
@@ -46,7 +46,7 @@ func TestListingFollowsPagesAndStopsEarly(t *testing.T) {
 
 func TestListingRefusesARepeatedNextLink(t *testing.T) {
 	d, requests := pagedChildren(t, `{"value":[],"@odata.nextLink":%q}`)
-	if entries, err := d.ListDir(1, "/"); err == nil || entries != nil || requests() != 2 {
+	if entries, err := d.ListDir(context.Background(), 1, "/"); err == nil || entries != nil || requests() != 2 {
 		t.Errorf("%v, %v after %d requests", entries, err, requests())
 	}
 }

@@ -2,6 +2,7 @@ package ftp
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"io"
 	"net"
@@ -51,11 +52,11 @@ func TestIsConnError(t *testing.T) {
 func TestMountValidation(t *testing.T) {
 	d := &FTPDriver{}
 	// Missing host.
-	if err := d.Mount(1, map[string]string{}); err == nil {
+	if err := d.Mount(context.Background(), 1, map[string]string{}); err == nil {
 		t.Error("expected error when host is missing")
 	}
 	// Invalid port.
-	err := d.Mount(1, map[string]string{"host": "x", "port": "notanum"})
+	err := d.Mount(context.Background(), 1, map[string]string{"host": "x", "port": "notanum"})
 	if err == nil {
 		t.Error("expected error for invalid port")
 	}
@@ -63,25 +64,25 @@ func TestMountValidation(t *testing.T) {
 
 func TestNotConnectedOperations(t *testing.T) {
 	d := &FTPDriver{}
-	if _, err := d.Stat(1, "/"); err == nil {
+	if _, err := d.Stat(context.Background(), 1, "/"); err == nil {
 		t.Error("Stat on unconnected driver should fail")
 	}
-	if _, err := d.ListDir(1, "/"); err == nil {
+	if _, err := d.ListDir(context.Background(), 1, "/"); err == nil {
 		t.Error("ListDir on unconnected driver should fail")
 	}
-	if _, err := d.OpenFile(1, "/x"); err == nil {
+	if _, err := d.OpenFile(context.Background(), 1, "/x"); err == nil {
 		t.Error("OpenFile on unconnected driver should fail")
 	}
-	if _, err := d.CreateFile(1, "/x"); err == nil {
+	if _, err := d.CreateFile(context.Background(), 1, "/x"); err == nil {
 		t.Error("CreateFile on unconnected driver should fail")
 	}
-	if err := d.Mkdir(1, "/x"); err == nil {
+	if err := d.Mkdir(context.Background(), 1, "/x"); err == nil {
 		t.Error("Mkdir on unconnected driver should fail")
 	}
-	if err := d.Remove(1, "/x"); err == nil {
+	if err := d.Remove(context.Background(), 1, "/x"); err == nil {
 		t.Error("Remove on unconnected driver should fail")
 	}
-	if err := d.Rename(1, "/a", "/b"); err == nil {
+	if err := d.Rename(context.Background(), 1, "/a", "/b"); err == nil {
 		t.Error("Rename on unconnected driver should fail")
 	}
 }
@@ -236,7 +237,7 @@ func mount(tb testing.TB, ft *testFTP) *FTPDriver {
 		tb.Fatalf("bad port %q", port)
 	}
 	d := &FTPDriver{}
-	if err := d.Mount(7, map[string]string{
+	if err := d.Mount(context.Background(), 7, map[string]string{
 		"host": host,
 		"port": port,
 		"user": "admin",
@@ -245,7 +246,7 @@ func mount(tb testing.TB, ft *testFTP) *FTPDriver {
 	}); err != nil {
 		tb.Fatalf("mount: %v", err)
 	}
-	tb.Cleanup(func() { _ = d.Unmount(7) })
+	tb.Cleanup(func() { _ = d.Unmount(context.Background(), 7) })
 	return d
 }
 
@@ -255,7 +256,7 @@ func TestIntegrationAbortedUpload(t *testing.T) {
 	ft := startFTPServer(t)
 	d := mount(t, ft)
 
-	writer, err := d.CreateFile(7, "/aborted.bin")
+	writer, err := d.CreateFile(context.Background(), 7, "/aborted.bin")
 	if err != nil {
 		t.Fatalf("CreateFile: %v", err)
 	}
@@ -268,7 +269,7 @@ func TestIntegrationAbortedUpload(t *testing.T) {
 	if err := writer.Close(); err == nil {
 		t.Error("Close after an abort reported success")
 	}
-	if _, err := d.ListDir(7, "/"); err != nil {
+	if _, err := d.ListDir(context.Background(), 7, "/"); err != nil {
 		t.Errorf("the mount after an abort: %v", err)
 	}
 }
@@ -277,7 +278,7 @@ func TestIntegrationListDirEmpty(t *testing.T) {
 	ft := startFTPServer(t)
 	d := mount(t, ft)
 
-	entries, err := d.ListDir(7, "/")
+	entries, err := d.ListDir(context.Background(), 7, "/")
 	if err != nil {
 		t.Fatalf("ListDir: %v", err)
 	}
@@ -290,7 +291,7 @@ func TestIntegrationCreateListStatReadRemove(t *testing.T) {
 	ft := startFTPServer(t)
 	d := mount(t, ft)
 
-	w, err := d.CreateFile(7, "/hello.txt")
+	w, err := d.CreateFile(context.Background(), 7, "/hello.txt")
 	if err != nil {
 		t.Fatalf("CreateFile: %v", err)
 	}
@@ -305,7 +306,7 @@ func TestIntegrationCreateListStatReadRemove(t *testing.T) {
 		t.Fatalf("file not written to backing dir: %v", err)
 	}
 
-	entries, err := d.ListDir(7, "/")
+	entries, err := d.ListDir(context.Background(), 7, "/")
 	if err != nil {
 		t.Fatalf("ListDir: %v", err)
 	}
@@ -323,7 +324,7 @@ func TestIntegrationCreateListStatReadRemove(t *testing.T) {
 	// fixed was the old List-probe fallback marking every "unknown
 	// entry" as a directory; upstream's MLST-with-LIST-parent fallback
 	// should handle this correctly.
-	info, err := d.Stat(7, "/hello.txt")
+	info, err := d.Stat(context.Background(), 7, "/hello.txt")
 	if err != nil {
 		t.Fatalf("Stat: %v", err)
 	}
@@ -334,7 +335,7 @@ func TestIntegrationCreateListStatReadRemove(t *testing.T) {
 		t.Errorf("Stat size = %d, want %d", info.Size, len("hello world"))
 	}
 
-	r, err := d.OpenFile(7, "/hello.txt")
+	r, err := d.OpenFile(context.Background(), 7, "/hello.txt")
 	if err != nil {
 		t.Fatalf("OpenFile: %v", err)
 	}
@@ -347,7 +348,7 @@ func TestIntegrationCreateListStatReadRemove(t *testing.T) {
 		t.Fatalf("read %q, want %q", data, "hello world")
 	}
 
-	if err := d.Remove(7, "/hello.txt"); err != nil {
+	if err := d.Remove(context.Background(), 7, "/hello.txt"); err != nil {
 		t.Fatalf("Remove: %v", err)
 	}
 	if _, err := os.Stat(filepath.Join(ft.rootDir, "hello.txt")); !os.IsNotExist(err) {
@@ -359,7 +360,7 @@ func TestIntegrationMkdirAndRename(t *testing.T) {
 	ft := startFTPServer(t)
 	d := mount(t, ft)
 
-	if err := d.Mkdir(7, "/sub"); err != nil {
+	if err := d.Mkdir(context.Background(), 7, "/sub"); err != nil {
 		t.Fatalf("Mkdir: %v", err)
 	}
 	info, err := os.Stat(filepath.Join(ft.rootDir, "sub"))
@@ -370,7 +371,7 @@ func TestIntegrationMkdirAndRename(t *testing.T) {
 		t.Fatal("backing 'sub' is not a directory")
 	}
 
-	w, err := d.CreateFile(7, "/sub/a.txt")
+	w, err := d.CreateFile(context.Background(), 7, "/sub/a.txt")
 	if err != nil {
 		t.Fatalf("CreateFile: %v", err)
 	}
@@ -381,14 +382,14 @@ func TestIntegrationMkdirAndRename(t *testing.T) {
 		t.Fatalf("close: %v", err)
 	}
 
-	if err := d.Rename(7, "/sub/a.txt", "/sub/b.txt"); err != nil {
+	if err := d.Rename(context.Background(), 7, "/sub/a.txt", "/sub/b.txt"); err != nil {
 		t.Fatalf("Rename: %v", err)
 	}
 	if _, err := os.Stat(filepath.Join(ft.rootDir, "sub", "b.txt")); err != nil {
 		t.Fatalf("rename target missing: %v", err)
 	}
 
-	entries, err := d.ListDir(7, "/sub")
+	entries, err := d.ListDir(context.Background(), 7, "/sub")
 	if err != nil {
 		t.Fatalf("ListDir /sub: %v", err)
 	}
@@ -401,10 +402,10 @@ func TestIntegrationMkdirAndRename(t *testing.T) {
 		t.Fatalf("entries=%v, want [b.txt]", names)
 	}
 
-	if err := d.Remove(7, "/sub/b.txt"); err != nil {
+	if err := d.Remove(context.Background(), 7, "/sub/b.txt"); err != nil {
 		t.Fatalf("remove file: %v", err)
 	}
-	if err := d.Remove(7, "/sub"); err != nil {
+	if err := d.Remove(context.Background(), 7, "/sub"); err != nil {
 		t.Fatalf("remove dir: %v", err)
 	}
 }
@@ -413,10 +414,10 @@ func TestIntegrationStatDirectoryVsFile(t *testing.T) {
 	ft := startFTPServer(t)
 	d := mount(t, ft)
 
-	if err := d.Mkdir(7, "/mixed"); err != nil {
+	if err := d.Mkdir(context.Background(), 7, "/mixed"); err != nil {
 		t.Fatalf("Mkdir: %v", err)
 	}
-	w, err := d.CreateFile(7, "/mixed/a.txt")
+	w, err := d.CreateFile(context.Background(), 7, "/mixed/a.txt")
 	if err != nil {
 		t.Fatalf("CreateFile: %v", err)
 	}
@@ -427,7 +428,7 @@ func TestIntegrationStatDirectoryVsFile(t *testing.T) {
 		t.Fatalf("close: %v", err)
 	}
 
-	fi, err := d.Stat(7, "/mixed/a.txt")
+	fi, err := d.Stat(context.Background(), 7, "/mixed/a.txt")
 	if err != nil {
 		t.Fatalf("Stat file: %v", err)
 	}
@@ -438,7 +439,7 @@ func TestIntegrationStatDirectoryVsFile(t *testing.T) {
 		t.Errorf("Stat: size = %d, want 5", fi.Size)
 	}
 
-	di, err := d.Stat(7, "/mixed")
+	di, err := d.Stat(context.Background(), 7, "/mixed")
 	if err != nil {
 		t.Fatalf("Stat dir: %v", err)
 	}
@@ -451,7 +452,7 @@ func TestIntegrationStatRoot(t *testing.T) {
 	ft := startFTPServer(t)
 	d := mount(t, ft)
 
-	info, err := d.Stat(7, "/")
+	info, err := d.Stat(context.Background(), 7, "/")
 	if err != nil {
 		t.Fatalf("Stat /: %v", err)
 	}
@@ -464,7 +465,7 @@ func TestIntegrationStatMissing(t *testing.T) {
 	ft := startFTPServer(t)
 	d := mount(t, ft)
 
-	if _, err := d.Stat(7, "/nope-not-here.txt"); err == nil {
+	if _, err := d.Stat(context.Background(), 7, "/nope-not-here.txt"); err == nil {
 		t.Fatal("expected error for missing path")
 	}
 }
@@ -479,7 +480,7 @@ func TestIntegrationStreamingWrite(t *testing.T) {
 	ft := startFTPServer(t)
 	d := mount(t, ft)
 
-	w, err := d.CreateFile(7, "/stream.bin")
+	w, err := d.CreateFile(context.Background(), 7, "/stream.bin")
 	if err != nil {
 		t.Fatalf("CreateFile: %v", err)
 	}
@@ -501,7 +502,7 @@ func TestIntegrationStreamingWrite(t *testing.T) {
 		t.Fatalf("Close: %v", err)
 	}
 
-	r, err := d.OpenFile(7, "/stream.bin")
+	r, err := d.OpenFile(context.Background(), 7, "/stream.bin")
 	if err != nil {
 		t.Fatalf("OpenFile: %v", err)
 	}
@@ -530,7 +531,7 @@ func TestIntegrationReconnectAfterDrop(t *testing.T) {
 		t.Fatalf("force quit: %v", err)
 	}
 
-	if _, err := d.ListDir(7, "/"); err != nil {
+	if _, err := d.ListDir(context.Background(), 7, "/"); err != nil {
 		t.Fatalf("expected reconnect to succeed, got: %v", err)
 	}
 }
@@ -539,13 +540,13 @@ func TestIntegrationMountDefaultRootFillsSlash(t *testing.T) {
 	ft := startFTPServer(t)
 	host, port, _ := net.SplitHostPort(ft.addr)
 	d := &FTPDriver{}
-	if err := d.Mount(1, map[string]string{
+	if err := d.Mount(context.Background(), 1, map[string]string{
 		"host": host, "port": port, "user": "admin", "pass": "admin",
 		// intentionally no "root"
 	}); err != nil {
 		t.Fatalf("mount: %v", err)
 	}
-	defer d.Unmount(1)
+	defer d.Unmount(context.Background(), 1)
 	if d.rootPath != "/" {
 		t.Errorf("rootPath = %q, want /", d.rootPath)
 	}
@@ -559,10 +560,10 @@ func TestIntegrationStatsCounted(t *testing.T) {
 	ft := startFTPServer(t)
 	d := mount(t, ft)
 
-	if _, err := d.ListDir(7, "/"); err != nil {
+	if _, err := d.ListDir(context.Background(), 7, "/"); err != nil {
 		t.Fatalf("ListDir: %v", err)
 	}
-	if _, err := d.Stat(7, "/"); err != nil {
+	if _, err := d.Stat(context.Background(), 7, "/"); err != nil {
 		t.Fatalf("Stat: %v", err)
 	}
 
@@ -589,14 +590,14 @@ func TestIntegrationMountWrongPassword(t *testing.T) {
 	ft := startFTPServer(t)
 	host, port, _ := net.SplitHostPort(ft.addr)
 	d := &FTPDriver{}
-	err := d.Mount(1, map[string]string{
+	err := d.Mount(context.Background(), 1, map[string]string{
 		"host": host,
 		"port": port,
 		"user": "admin",
 		"pass": "wrong",
 	})
 	if err == nil {
-		_ = d.Unmount(1)
+		_ = d.Unmount(context.Background(), 1)
 		t.Fatal("expected mount failure with wrong password")
 	}
 }
@@ -747,7 +748,7 @@ func TestIntegrationUnmountEndsWaits(t *testing.T) {
 			return func() error {
 				_, release, _ := mounts.Acquire(7)
 				defer release()
-				_, err := d.Stat(7, "/held0")
+				_, err := d.Stat(context.Background(), 7, "/held0")
 				return err
 			}
 		},
@@ -755,13 +756,13 @@ func TestIntegrationUnmountEndsWaits(t *testing.T) {
 			return func() error {
 				_, release, _ := mounts.Acquire(7)
 				defer release()
-				_, err := d.ListDir(7, "/")
+				_, err := d.ListDir(context.Background(), 7, "/")
 				return err
 			}
 		},
 	}
 	ends := map[string]func(*api.MountManager){
-		"unmount": func(m *api.MountManager) { _ = m.Unmount(7) },
+		"unmount": func(m *api.MountManager) { _ = m.Unmount(context.Background(), 7) },
 		"detach":  (*api.MountManager).DetachAll,
 	}
 	for name, prepare := range cases {
@@ -804,13 +805,13 @@ func TestIntegrationAnEndedMountStaysEnded(t *testing.T) {
 			}
 		})
 	}
-	if err := d.Mount(7, map[string]string{}); err == nil {
+	if err := d.Mount(context.Background(), 7, map[string]string{}); err == nil {
 		t.Fatal("a mount without a host succeeded")
 	}
 	late("a refused mount")
 
 	// DetachAll abandons transfers. The fixture owns the driver lifetime.
-	if err := d.Unmount(7); err != nil {
+	if err := d.Unmount(context.Background(), 7); err != nil {
 		t.Fatalf("unmounting the ended mount: %v", err)
 	}
 
@@ -818,14 +819,14 @@ func TestIntegrationAnEndedMountStaysEnded(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := d.Mount(7, map[string]string{"host": host, "port": port, "user": "admin", "pass": "admin"}); err != nil {
+	if err := d.Mount(context.Background(), 7, map[string]string{"host": host, "port": port, "user": "admin", "pass": "admin"}); err != nil {
 		t.Fatalf("mounting again: %v", err)
 	}
 	late("a new mount")
 	if got, err := os.ReadFile(filepath.Join(ft.rootDir, "late")); err != nil || string(got) != "precious" {
 		t.Errorf("the file is %q, %v: a late upload reached the server", got, err)
 	}
-	if _, err := d.ListDir(7, "/"); err != nil {
+	if _, err := d.ListDir(context.Background(), 7, "/"); err != nil {
 		t.Errorf("ListDir on the new mount: %v", err)
 	}
 }
@@ -833,10 +834,10 @@ func TestIntegrationAnEndedMountStaysEnded(t *testing.T) {
 // A refused mount leaves a live one as it was.
 func TestIntegrationRefusedMountKeepsTheOld(t *testing.T) {
 	d := mount(t, startFTPServer(t))
-	if err := d.Mount(7, map[string]string{}); err == nil {
+	if err := d.Mount(context.Background(), 7, map[string]string{}); err == nil {
 		t.Fatal("a mount without a host succeeded")
 	}
-	if _, err := d.ListDir(7, "/"); err != nil {
+	if _, err := d.ListDir(context.Background(), 7, "/"); err != nil {
 		t.Errorf("ListDir after a refused mount: %v", err)
 	}
 }
@@ -852,7 +853,7 @@ func TestIntegrationMountEndsTheOldWaits(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := d.Mount(7, map[string]string{"host": host, "port": port, "user": "admin", "pass": "admin"}); err != nil {
+	if err := d.Mount(context.Background(), 7, map[string]string{"host": host, "port": port, "user": "admin", "pass": "admin"}); err != nil {
 		t.Fatalf("mounting again: %v", err)
 	}
 	within(t, "the waiting operation", func() {
@@ -869,7 +870,7 @@ func TestIntegrationRemountDrainsConnections(t *testing.T) {
 
 	startUpload := func(path string) io.WriteCloser {
 		t.Helper()
-		w, err := d.CreateFile(7, path)
+		w, err := d.CreateFile(context.Background(), 7, path)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -904,7 +905,7 @@ func TestIntegrationRemountDrainsConnections(t *testing.T) {
 		t.Fatal(err)
 	}
 	within(t, "remounting while an upload is in progress", func() {
-		if err := d.Mount(7, map[string]string{"host": host, "port": port, "user": "admin", "pass": "admin"}); err != nil {
+		if err := d.Mount(context.Background(), 7, map[string]string{"host": host, "port": port, "user": "admin", "pass": "admin"}); err != nil {
 			t.Errorf("remount: %v", err)
 		}
 	})
@@ -940,7 +941,7 @@ func TestIntegrationRefusedLoginThenUnmountDrains(t *testing.T) {
 		}
 	}
 	waitForSessions(ft, 1)
-	busy, err := d.CreateFile(7, "/busy")
+	busy, err := d.CreateFile(context.Background(), 7, "/busy")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -948,7 +949,7 @@ func TestIntegrationRefusedLoginThenUnmountDrains(t *testing.T) {
 	if _, err := io.WriteString(busy, "before"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := d.ListDir(7, "/"); err != nil {
+	if _, err := d.ListDir(context.Background(), 7, "/"); err != nil {
 		t.Fatal(err)
 	}
 	waitForSessions(ft, 2)
@@ -957,20 +958,20 @@ func TestIntegrationRefusedLoginThenUnmountDrains(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := d.Mount(7, map[string]string{"host": host, "port": port, "user": "admin", "pass": "wrong"}); err == nil {
+	if err := d.Mount(context.Background(), 7, map[string]string{"host": host, "port": port, "user": "admin", "pass": "wrong"}); err == nil {
 		t.Fatal("a mount with the wrong password succeeded")
 	}
 	waitForSessions(refusing, 0)
 	if d.Stats() != stats {
 		t.Error("a refused mount replaced the counters")
 	}
-	if _, err := d.ListDir(7, "/"); err != nil {
+	if _, err := d.ListDir(context.Background(), 7, "/"); err != nil {
 		t.Errorf("ListDir after a refused mount: %v", err)
 	}
 	waitForSessions(ft, 2)
 
 	for range 2 {
-		if err := d.Unmount(7); err != nil {
+		if err := d.Unmount(context.Background(), 7); err != nil {
 			t.Fatal(err)
 		}
 	}

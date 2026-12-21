@@ -24,6 +24,7 @@ package webdav
 
 import (
 	"bytes"
+	"context"
 	"crypto/rand"
 	"errors"
 	"io"
@@ -115,20 +116,20 @@ func integrationClients(t *testing.T, server integrationServer) (a, b *WebDAVDri
 	t.Helper()
 	cfg := integrationConfig(t, server)
 	a, b = &WebDAVDriver{}, &WebDAVDriver{}
-	if err := a.Mount(1, cfg); err != nil {
+	if err := a.Mount(context.Background(), 1, cfg); err != nil {
 		t.Fatalf("mount client A: %v", err)
 	}
-	if err := b.Mount(2, cfg); err != nil {
+	if err := b.Mount(context.Background(), 2, cfg); err != nil {
 		t.Fatalf("mount client B: %v", err)
 	}
 	dir = "/conditional-" + strings.ToLower(rand.Text()[:10])
-	if err := a.Mkdir(1, dir); err != nil {
+	if err := a.Mkdir(context.Background(), 1, dir); err != nil {
 		t.Fatalf("mkdir %s: %v", dir, err)
 	}
 	t.Cleanup(func() {
-		_ = a.Remove(1, dir)
-		_ = a.Unmount(1)
-		_ = b.Unmount(2)
+		_ = a.Remove(context.Background(), 1, dir)
+		_ = a.Unmount(context.Background(), 1)
+		_ = b.Unmount(context.Background(), 2)
 	})
 	return a, b, dir
 }
@@ -142,7 +143,7 @@ func save(t *testing.T, d *WebDAVDriver, id int, path string, data []byte) {
 
 func contents(t *testing.T, d *WebDAVDriver, id int, path string) []byte {
 	t.Helper()
-	r, err := d.OpenFile(id, path)
+	r, err := d.OpenFile(context.Background(), id, path)
 	if err != nil {
 		t.Fatalf("open %s: %v", path, err)
 	}
@@ -165,7 +166,7 @@ func observe(t *testing.T, d *WebDAVDriver, id int, path string) api.FileInfo {
 
 func stat(t *testing.T, d *WebDAVDriver, id int, path string) api.FileInfo {
 	t.Helper()
-	info, err := d.Stat(id, path)
+	info, err := d.Stat(context.Background(), id, path)
 	if err != nil {
 		t.Fatalf("stat %s: %v", path, err)
 	}
@@ -174,7 +175,7 @@ func stat(t *testing.T, d *WebDAVDriver, id int, path string) api.FileInfo {
 
 func absent(t *testing.T, d *WebDAVDriver, id int, path string) {
 	t.Helper()
-	if _, err := d.Stat(id, path); err == nil {
+	if _, err := d.Stat(context.Background(), id, path); err == nil {
 		t.Fatalf("%s exists; want it absent", path)
 	}
 }
@@ -183,7 +184,7 @@ func absent(t *testing.T, d *WebDAVDriver, id int, path string) {
 // save left behind.
 func listing(t *testing.T, d *WebDAVDriver, id int, dir string) []string {
 	t.Helper()
-	entries, err := d.ListDir(id, dir)
+	entries, err := d.ListDir(context.Background(), id, dir)
 	if err != nil {
 		t.Fatalf("list %s: %v", dir, err)
 	}
@@ -303,7 +304,7 @@ func TestIntegrationConditionalSave(t *testing.T) {
 		// B removes the file; A's save at the revision it held does not bring
 		// it back.
 		observed = observe(t, a, 1, path)
-		if err := b.Remove(2, path); err != nil {
+		if err := b.Remove(context.Background(), 2, path); err != nil {
 			t.Fatal(err)
 		}
 		wantConflict(t, "save over B's removal", api.WriteFileIfMatch(a, 1, path, observed.Revision, []byte("resurrected")))
@@ -356,7 +357,7 @@ func TestIntegrationConditionalRemove(t *testing.T) {
 		// observed is not there to remove.
 		save(t, a, 1, path, []byte("again"))
 		observed = observe(t, a, 1, path)
-		if err := b.Remove(2, path); err != nil {
+		if err := b.Remove(context.Background(), 2, path); err != nil {
 			t.Fatal(err)
 		}
 		wantConflict(t, "remove after B's removal", a.RemoveIfMatch(1, path, observed.Revision))
@@ -366,7 +367,7 @@ func TestIntegrationConditionalRemove(t *testing.T) {
 		// to remove it at, and a conditional remove without one is refused
 		// before anything is sent.
 		sub := dir + "/sub"
-		if err := a.Mkdir(1, sub); err != nil {
+		if err := a.Mkdir(context.Background(), 1, sub); err != nil {
 			t.Fatal(err)
 		}
 		if !server.collectionRevisions {
@@ -464,13 +465,13 @@ func TestIntegrationConditionalRenameIntoARemovedDirectory(t *testing.T) {
 		a, b, dir := integrationClients(t, server)
 		from, target := dir+"/draft.txt", dir+"/target"
 		save(t, a, 1, from, []byte("draft"))
-		if err := a.Mkdir(1, target); err != nil {
+		if err := a.Mkdir(context.Background(), 1, target); err != nil {
 			t.Fatal(err)
 		}
 
 		observed := observe(t, a, 1, from)
 		stat(t, a, 1, target)
-		if err := b.Remove(2, target); err != nil {
+		if err := b.Remove(context.Background(), 2, target); err != nil {
 			t.Fatal(err)
 		}
 		err := a.RenameIfMatch(1, from, target+"/final.txt", observed.Revision, "")
@@ -559,12 +560,12 @@ func TestIntegrationConditionalSaveIntoARemovedDirectory(t *testing.T) {
 		a, b, dir := integrationClients(t, server)
 		sub := dir + "/sub"
 		path := sub + "/notes.txt"
-		if err := a.Mkdir(1, sub); err != nil {
+		if err := a.Mkdir(context.Background(), 1, sub); err != nil {
 			t.Fatal(err)
 		}
 		save(t, a, 1, path, []byte("saved by A"))
 		observed := observe(t, a, 1, path)
-		if err := b.Remove(2, sub); err != nil {
+		if err := b.Remove(context.Background(), 2, sub); err != nil {
 			t.Fatal(err)
 		}
 
@@ -593,7 +594,7 @@ func TestIntegrationStaleDirectoryRevisionConflicts(t *testing.T) {
 	eachServer(t, func(t *testing.T, server integrationServer) {
 		a, b, dir := integrationClients(t, server)
 		sub := dir + "/sub"
-		if err := a.Mkdir(1, sub); err != nil {
+		if err := a.Mkdir(context.Background(), 1, sub); err != nil {
 			t.Fatal(err)
 		}
 		if !server.collectionRevisions {

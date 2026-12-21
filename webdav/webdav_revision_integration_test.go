@@ -15,6 +15,7 @@
 package webdav
 
 import (
+	"context"
 	"crypto/rand"
 	"strings"
 	"testing"
@@ -40,17 +41,17 @@ func revisionClients(t *testing.T) (a, b *WebDAVDriver, name string) {
 	t.Helper()
 	cfg := integrationConfig(t, apacheServer)
 	a, b = &WebDAVDriver{}, &WebDAVDriver{}
-	if err := a.Mount(1, cfg); err != nil {
+	if err := a.Mount(context.Background(), 1, cfg); err != nil {
 		t.Fatalf("mount client A: %v", err)
 	}
-	if err := b.Mount(2, cfg); err != nil {
+	if err := b.Mount(context.Background(), 2, cfg); err != nil {
 		t.Fatalf("mount client B: %v", err)
 	}
 	name = "revision-" + strings.ToLower(rand.Text()[:10]) + ".txt"
 	t.Cleanup(func() {
-		_ = a.Remove(1, "/"+name)
-		_ = a.Unmount(1)
-		_ = b.Unmount(2)
+		_ = a.Remove(context.Background(), 1, "/"+name)
+		_ = a.Unmount(context.Background(), 1)
+		_ = b.Unmount(context.Background(), 2)
 	})
 	return a, b, name
 }
@@ -58,7 +59,7 @@ func revisionClients(t *testing.T) (a, b *WebDAVDriver, name string) {
 // listedRevision is the revision ListDir reports for name in dir.
 func listedRevision(t *testing.T, d *WebDAVDriver, id int, dir, name string) string {
 	t.Helper()
-	entries, err := d.ListDir(id, dir)
+	entries, err := d.ListDir(context.Background(), id, dir)
 	if err != nil {
 		t.Fatalf("list %s: %v", dir, err)
 	}

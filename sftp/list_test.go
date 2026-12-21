@@ -94,7 +94,7 @@ func TestStreamedListingNests(t *testing.T) {
 	walk = func(dir string) error {
 		return d.ListDirFunc(context.Background(), 1, dir, func(e api.FileInfo) error {
 			paths = append(paths, e.Path)
-			if _, err := d.Stat(1, e.Path); err != nil {
+			if _, err := d.Stat(context.Background(), 1, e.Path); err != nil {
 				return err
 			}
 			return walk(e.Path)

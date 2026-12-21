@@ -26,6 +26,7 @@
 package webdav
 
 import (
+	"context"
 	"crypto/rand"
 	"io"
 	"net/http"
@@ -137,16 +138,16 @@ func requireThroughProxy(t *testing.T, root string) {
 func digestMountThroughProxy(t *testing.T, root string) {
 	cfg := map[string]string{"url": root, "user": os.Getenv("WEBDAV_USER"), "pass": os.Getenv("WEBDAV_PASS")}
 	top := &WebDAVDriver{}
-	if err := top.Mount(1, cfg); err != nil {
+	if err := top.Mount(context.Background(), 1, cfg); err != nil {
 		t.Fatalf("mount %s: %v", root, err)
 	}
 	dir := "/proxied-" + strings.ToLower(rand.Text()[:10])
-	if err := top.Mkdir(1, dir+"/"); err != nil {
+	if err := top.Mkdir(context.Background(), 1, dir+"/"); err != nil {
 		t.Fatalf("mkdir %s: %v", dir, err)
 	}
 	t.Cleanup(func() {
-		_ = top.Remove(1, dir+"/")
-		_ = top.Unmount(1)
+		_ = top.Remove(context.Background(), 1, dir+"/")
+		_ = top.Unmount(context.Background(), 1)
 	})
 
 	save(t, top, 1, dir+"/top.txt", []byte("through the proxy"))
@@ -156,12 +157,12 @@ func digestMountThroughProxy(t *testing.T, root string) {
 
 	cfg["url"] = strings.TrimSuffix(root, "/") + dir
 	d := &WebDAVDriver{}
-	if err := d.Mount(1, cfg); err != nil {
+	if err := d.Mount(context.Background(), 1, cfg); err != nil {
 		t.Fatalf("mount %s: %v", cfg["url"], err)
 	}
-	t.Cleanup(func() { _ = d.Unmount(1) })
+	t.Cleanup(func() { _ = d.Unmount(context.Background(), 1) })
 
-	if err := d.Mkdir(1, "/from/"); err != nil {
+	if err := d.Mkdir(context.Background(), 1, "/from/"); err != nil {
 		t.Fatalf("mkdir /from under %s: %v", cfg["url"], err)
 	}
 	for _, name := range []string{"/from/file.txt", "/from/with space.txt"} {
@@ -173,27 +174,27 @@ func digestMountThroughProxy(t *testing.T, root string) {
 			t.Errorf("read %s: %q", name, got)
 		}
 	}
-	if err := d.Remove(1, "/from/with space.txt"); err != nil {
+	if err := d.Remove(context.Background(), 1, "/from/with space.txt"); err != nil {
 		t.Fatalf("remove /from/with space.txt: %v", err)
 	}
 	absent(t, d, 1, "/from/with space.txt")
 
 	// Named without the trailing slash, so the server redirects each request.
-	info, err := d.Stat(1, "/from")
+	info, err := d.Stat(context.Background(), 1, "/from")
 	if err != nil {
 		t.Fatalf("stat /from: %v", err)
 	}
 	if !info.IsDir {
 		t.Fatalf("stat /from reported a file")
 	}
-	if err := d.Rename(1, "/from", "/to"); err != nil {
+	if err := d.Rename(context.Background(), 1, "/from", "/to"); err != nil {
 		t.Fatalf("rename /from to /to: %v", err)
 	}
 	absent(t, d, 1, "/from")
 	if got := contents(t, top, 1, dir+"/to/file.txt"); string(got) != "proxied" {
 		t.Errorf("the root mount read %q after the rename", got)
 	}
-	if err := d.Remove(1, "/to"); err != nil {
+	if err := d.Remove(context.Background(), 1, "/to"); err != nil {
 		t.Fatalf("remove /to: %v", err)
 	}
 	absent(t, d, 1, "/to")

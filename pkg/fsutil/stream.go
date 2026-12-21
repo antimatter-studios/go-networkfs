@@ -61,7 +61,7 @@ func WalkStream(ctx context.Context, d api.Driver, mountID int, root string, fn 
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	info, err := d.Stat(mountID, root)
+	info, err := d.Stat(context.Background(), mountID, root)
 	if err != nil {
 		return fn(root, api.FileInfo{Path: root}, err)
 	}

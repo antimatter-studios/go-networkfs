@@ -2,6 +2,7 @@ package api
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"io"
 	"runtime"
@@ -92,15 +93,15 @@ type transferDriver struct {
 	observeAtUnmount func() int
 }
 
-func (d *transferDriver) OpenFile(int, string) (io.ReadCloser, error) {
+func (d *transferDriver) OpenFile(context.Context, int, string) (io.ReadCloser, error) {
 	return d.reader, d.openErr
 }
 
-func (d *transferDriver) CreateFile(int, string) (io.WriteCloser, error) {
+func (d *transferDriver) CreateFile(context.Context, int, string) (io.WriteCloser, error) {
 	return d.writer, d.openErr
 }
 
-func (d *transferDriver) Unmount(int) error {
+func (d *transferDriver) Unmount(context.Context, int) error {
 	d.unmounts++
 	if d.observeAtUnmount != nil {
 		d.closedAtUnmount = d.observeAtUnmount()
@@ -352,7 +353,7 @@ func TestOpenFailures(t *testing.T) {
 // why.
 func TestEndingAMountAbandonsItsTransfers(t *testing.T) {
 	for name, end := range map[string]func(*MountManager){
-		"unmount": func(m *MountManager) { _ = m.Unmount(1) },
+		"unmount": func(m *MountManager) { _ = m.Unmount(context.Background(), 1) },
 		"attach":  func(m *MountManager) { m.Attach(1, &transferDriver{}) },
 		"detach":  func(m *MountManager) { m.DetachAll() },
 	} {
@@ -395,7 +396,7 @@ func TestEndingAMountAbandonsItsTransfers(t *testing.T) {
 func TestAbortAfterUnmountReportsAPartialWrite(t *testing.T) {
 	m, handles := mounted(&transferDriver{writer: &sink{}})
 	h, _ := handles.OpenWrite(1, "/g")
-	if err := m.Unmount(1); err != nil {
+	if err := m.Unmount(context.Background(), 1); err != nil {
 		t.Fatal(err)
 	}
 	if status, err := handles.Abort(h); status != TransferPartial {
@@ -415,7 +416,7 @@ func TestUnmountWaitsForAWriteInProgress(t *testing.T) {
 	}()
 	<-target.writing
 	unmounted := make(chan error, 1)
-	go func() { unmounted <- m.Unmount(1) }()
+	go func() { unmounted <- m.Unmount(context.Background(), 1) }()
 	select {
 	case <-unmounted:
 		t.Fatal("unmounted under a write")

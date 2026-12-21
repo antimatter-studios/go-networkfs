@@ -6,6 +6,7 @@
 package main
 
 import (
+	"context"
 	"flag"
 	"fmt"
 	"log"
@@ -41,10 +42,10 @@ func main() {
 		log.Fatalf("no driver for type %d", *driverType)
 	}
 
-	if err := drv.Mount(1, parseCSV(*cfgStr)); err != nil {
+	if err := drv.Mount(context.Background(), 1, parseCSV(*cfgStr)); err != nil {
 		log.Fatalf("mount: %v", err)
 	}
-	defer drv.Unmount(1)
+	defer drv.Unmount(context.Background(), 1)
 
 	err := fsutil.Walk(drv, 1, *root, func(path string, info api.FileInfo, err error) error {
 		if err != nil {

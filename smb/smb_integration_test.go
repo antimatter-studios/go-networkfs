@@ -21,6 +21,7 @@
 package smb
 
 import (
+	"context"
 	"io"
 	"os"
 	"strings"
@@ -61,10 +62,10 @@ func mountIntegration(t *testing.T) *SMBDriver {
 	t.Helper()
 	cfg := requireEnv(t)
 	d := &SMBDriver{}
-	if err := d.Mount(1, cfg); err != nil {
+	if err := d.Mount(context.Background(), 1, cfg); err != nil {
 		t.Fatalf("mount: %v", err)
 	}
-	t.Cleanup(func() { _ = d.Unmount(1) })
+	t.Cleanup(func() { _ = d.Unmount(context.Background(), 1) })
 	return d
 }
 
@@ -76,7 +77,7 @@ func uniquePath(t *testing.T) string {
 
 func TestIntegrationListRoot(t *testing.T) {
 	d := mountIntegration(t)
-	if _, err := d.ListDir(1, "/"); err != nil {
+	if _, err := d.ListDir(context.Background(), 1, "/"); err != nil {
 		t.Fatalf("ListDir: %v", err)
 	}
 }
@@ -85,7 +86,7 @@ func TestIntegrationCreateReadRemove(t *testing.T) {
 	d := mountIntegration(t)
 	path := uniquePath(t) + ".txt"
 
-	w, err := d.CreateFile(1, path)
+	w, err := d.CreateFile(context.Background(), 1, path)
 	if err != nil {
 		t.Fatalf("CreateFile: %v", err)
 	}
@@ -95,9 +96,9 @@ func TestIntegrationCreateReadRemove(t *testing.T) {
 	if err := w.Close(); err != nil {
 		t.Fatalf("close: %v", err)
 	}
-	t.Cleanup(func() { _ = d.Remove(1, path) })
+	t.Cleanup(func() { _ = d.Remove(context.Background(), 1, path) })
 
-	fi, err := d.Stat(1, path)
+	fi, err := d.Stat(context.Background(), 1, path)
 	if err != nil {
 		t.Fatalf("Stat: %v", err)
 	}
@@ -108,7 +109,7 @@ func TestIntegrationCreateReadRemove(t *testing.T) {
 		t.Errorf("size = %d", fi.Size)
 	}
 
-	r, err := d.OpenFile(1, path)
+	r, err := d.OpenFile(context.Background(), 1, path)
 	if err != nil {
 		t.Fatalf("OpenFile: %v", err)
 	}
@@ -121,10 +122,10 @@ func TestIntegrationCreateReadRemove(t *testing.T) {
 		t.Fatalf("got %q", got)
 	}
 
-	if err := d.Remove(1, path); err != nil {
+	if err := d.Remove(context.Background(), 1, path); err != nil {
 		t.Fatalf("Remove: %v", err)
 	}
-	if _, err := d.Stat(1, path); err == nil {
+	if _, err := d.Stat(context.Background(), 1, path); err == nil {
 		t.Fatal("file should be gone")
 	}
 }
@@ -133,13 +134,13 @@ func TestIntegrationMkdirRename(t *testing.T) {
 	d := mountIntegration(t)
 	dir := uniquePath(t) + "-dir"
 
-	if err := d.Mkdir(1, dir); err != nil {
+	if err := d.Mkdir(context.Background(), 1, dir); err != nil {
 		t.Fatalf("Mkdir: %v", err)
 	}
-	t.Cleanup(func() { _ = d.Remove(1, dir) })
-	t.Cleanup(func() { _ = d.Remove(1, dir+"/b.txt") })
+	t.Cleanup(func() { _ = d.Remove(context.Background(), 1, dir) })
+	t.Cleanup(func() { _ = d.Remove(context.Background(), 1, dir+"/b.txt") })
 
-	w, _ := d.CreateFile(1, dir+"/a.txt")
+	w, _ := d.CreateFile(context.Background(), 1, dir+"/a.txt")
 	if _, err := io.WriteString(w, "x"); err != nil {
 		t.Fatalf("write: %v", err)
 	}
@@ -147,14 +148,14 @@ func TestIntegrationMkdirRename(t *testing.T) {
 		t.Fatalf("close: %v", err)
 	}
 
-	if err := d.Rename(1, dir+"/a.txt", dir+"/b.txt"); err != nil {
+	if err := d.Rename(context.Background(), 1, dir+"/a.txt", dir+"/b.txt"); err != nil {
 		t.Fatalf("Rename: %v", err)
 	}
-	if _, err := d.Stat(1, dir+"/b.txt"); err != nil {
+	if _, err := d.Stat(context.Background(), 1, dir+"/b.txt"); err != nil {
 		t.Fatalf("renamed file missing: %v", err)
 	}
 
-	fi, err := d.Stat(1, dir)
+	fi, err := d.Stat(context.Background(), 1, dir)
 	if err != nil {
 		t.Fatalf("Stat dir: %v", err)
 	}
@@ -169,7 +170,7 @@ func TestIntegrationMkdirRename(t *testing.T) {
 // non-zero.
 func TestIntegrationStatsCounted(t *testing.T) {
 	d := mountIntegration(t)
-	if _, err := d.ListDir(1, "/"); err != nil {
+	if _, err := d.ListDir(context.Background(), 1, "/"); err != nil {
 		t.Fatalf("ListDir: %v", err)
 	}
 
@@ -196,8 +197,8 @@ func TestIntegrationWrongPassword(t *testing.T) {
 	cfg := requireEnv(t)
 	cfg["pass"] = "definitely-not-the-right-password"
 	d := &SMBDriver{}
-	if err := d.Mount(1, cfg); err == nil {
-		_ = d.Unmount(1)
+	if err := d.Mount(context.Background(), 1, cfg); err == nil {
+		_ = d.Unmount(context.Background(), 1)
 		t.Fatal("wrong password should fail")
 	}
 }

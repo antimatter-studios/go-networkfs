@@ -143,10 +143,14 @@ func readResponses(answer io.Reader, take func(*listedResponse) error) (taken bo
 // be empty. An answer that ends early, cannot be decoded or describes no
 // resource is an error. Path is left for the caller.
 func (m *webdavMount) stat(full string) (api.FileInfo, error) {
+	return m.statContext(context.Background(), full)
+}
+
+func (m *webdavMount) statContext(ctx context.Context, full string) (api.FileInfo, error) {
 	failed := func(err error) (api.FileInfo, error) {
 		return api.FileInfo{}, gowebdav.NewPathErrorErr("ReadDir", full, err)
 	}
-	response, err := m.propfind(context.Background(), full, "0")
+	response, err := m.propfind(ctx, full, "0")
 	if err != nil {
 		return failed(err)
 	}
@@ -228,12 +232,45 @@ func (d *WebDAVDriver) ListDirFunc(ctx context.Context, mountID int, path string
 	return nil
 }
 
+// get sends a GET of the full server path with ctx and returns the body.
+func (m *webdavMount) get(ctx context.Context, full string) (io.ReadCloser, error) {
+	client := &http.Client{Transport: m.transport}
+	uri := gowebdav.PathEscape(gowebdav.Join(gowebdav.FixSlash(m.clientRoot), full))
+	authenticator, body := m.auth.NewAuthenticator(nil)
+	defer authenticator.Close()
+	request, err := http.NewRequestWithContext(ctx, "GET", uri, body)
+	if err != nil {
+		return nil, err
+	}
+	if err := authenticator.Authorize(client, request, full); err != nil {
+		return nil, err
+	}
+	response, err := client.Do(request)
+	if err != nil {
+		return nil, err
+	}
+	if response.StatusCode >= 400 {
+		response.Body.Close()
+		return nil, gowebdav.NewPathError("GET", full, response.StatusCode)
+	}
+	return response.Body, nil
+}
+
 // propfind sends a PROPFIND of the full server path to the given depth,
 // authenticating as gowebdav's own requests do.
 func (m *webdavMount) propfind(ctx context.Context, full, depth string) (*http.Response, error) {
 	client := &http.Client{Transport: m.transport}
 	uri := gowebdav.PathEscape(gowebdav.Join(gowebdav.FixSlash(m.clientRoot), full))
-	authenticator, body := m.auth.NewAuthenticator(strings.NewReader(propfindBody))
+	var requestBody io.Reader
+	if ctx.Done() != nil {
+		// A cancellable request carries no body, so the server starts
+		// background-reading and cancels the handler's context when the
+		// client goes away. An absent PROPFIND body means allprop.
+		requestBody = nil
+	} else {
+		requestBody = strings.NewReader(propfindBody)
+	}
+	authenticator, body := m.auth.NewAuthenticator(requestBody)
 	defer authenticator.Close()
 	for {
 		request, err := http.NewRequestWithContext(ctx, "PROPFIND", uri, body)

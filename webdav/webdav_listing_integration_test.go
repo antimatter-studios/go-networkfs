@@ -7,6 +7,7 @@
 package webdav
 
 import (
+	"context"
 	"slices"
 	"strings"
 	"testing"
@@ -17,7 +18,7 @@ import (
 func TestIntegrationListingMatchesGowebdav(t *testing.T) {
 	eachServer(t, func(t *testing.T, server integrationServer) {
 		a, _, dir := integrationClients(t, server)
-		if err := a.Mkdir(1, dir+"/sub dir"); err != nil {
+		if err := a.Mkdir(context.Background(), 1, dir+"/sub dir"); err != nil {
 			t.Fatalf("mkdir: %v", err)
 		}
 		save(t, a, 1, dir+"/plain.txt", []byte("plain"))
@@ -33,7 +34,7 @@ func TestIntegrationListingMatchesGowebdav(t *testing.T) {
 			if err != nil {
 				t.Fatalf("gowebdav %s: %v", path, err)
 			}
-			got, err := a.ListDir(1, path)
+			got, err := a.ListDir(context.Background(), 1, path)
 			if err != nil || !slices.Equal(byPath(got), byPath(want)) {
 				t.Errorf("%s: listed %+v, %v\ngowebdav %+v", path, got, err, want)
 			}
@@ -44,7 +45,7 @@ func TestIntegrationListingMatchesGowebdav(t *testing.T) {
 				t.Fatalf("gowebdav stat %s: %v", path, err)
 			}
 			// A weak tag may have turned strong between the two requests.
-			got, err := a.Stat(1, path)
+			got, err := a.Stat(context.Background(), 1, path)
 			if got.Revision != want.Revision && api.SameRevision(got.Revision, want.Revision) {
 				got.Revision = want.Revision
 			}
@@ -52,13 +53,13 @@ func TestIntegrationListingMatchesGowebdav(t *testing.T) {
 				t.Errorf("%s: stat %+v, %v\ngowebdav %+v", path, got, err, want)
 			}
 		}
-		if _, err := a.Stat(1, dir+"/missing"); err == nil {
+		if _, err := a.Stat(context.Background(), 1, dir+"/missing"); err == nil {
 			t.Error("a missing file was described")
 		}
-		if _, err := a.ListDir(1, dir+"/missing"); err == nil {
+		if _, err := a.ListDir(context.Background(), 1, dir+"/missing"); err == nil {
 			t.Error("a missing directory listed")
 		}
-		if err := a.Remove(1, dir); err != nil {
+		if err := a.Remove(context.Background(), 1, dir); err != nil {
 			t.Fatalf("remove: %v", err)
 		}
 	})

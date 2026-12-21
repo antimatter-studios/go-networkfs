@@ -1,6 +1,7 @@
 package webdav
 
 import (
+	"context"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -77,7 +78,7 @@ func TestStatOfDirectoryWithoutTrailingSlashBehindRedirect(t *testing.T) {
 	server.mkdirAll(t, "dir")
 	driver := mount(t, server.URL)
 
-	info, err := driver.Stat(1, "/dir")
+	info, err := driver.Stat(context.Background(), 1, "/dir")
 	if err != nil {
 		t.Fatalf("Stat(/dir): %v", err)
 	}
@@ -95,13 +96,13 @@ func TestMkdirBehindRedirect(t *testing.T) {
 	server.mkdirAll(t, "existing")
 	driver := mount(t, server.URL)
 
-	if err := driver.Mkdir(1, "/fresh"); err != nil {
+	if err := driver.Mkdir(context.Background(), 1, "/fresh"); err != nil {
 		t.Fatalf("Mkdir of a new directory: %v", err)
 	}
 	if info, err := os.Stat(filepath.Join(server.root, "fresh")); err != nil || !info.IsDir() {
 		t.Fatalf("Mkdir did not create /fresh: %v", err)
 	}
-	if err := driver.Mkdir(1, "/existing"); err != nil {
+	if err := driver.Mkdir(context.Background(), 1, "/existing"); err != nil {
 		t.Fatalf("Mkdir of an existing directory: %v", err)
 	}
 	server.noGetsReached(t)
@@ -112,7 +113,7 @@ func TestRemoveOfDirectoryBehindRedirect(t *testing.T) {
 	server.mkdirAll(t, "dir/child")
 	driver := mount(t, server.URL)
 
-	if err := driver.Remove(1, "/dir"); err != nil {
+	if err := driver.Remove(context.Background(), 1, "/dir"); err != nil {
 		t.Fatalf("Remove(/dir): %v", err)
 	}
 	if _, err := os.Stat(filepath.Join(server.root, "dir")); !os.IsNotExist(err) {
@@ -126,7 +127,7 @@ func TestRenameOfDirectoryBehindRedirect(t *testing.T) {
 	server.mkdirAll(t, "from/child")
 	driver := mount(t, server.URL)
 
-	if err := driver.Rename(1, "/from", "/to"); err != nil {
+	if err := driver.Rename(context.Background(), 1, "/from", "/to"); err != nil {
 		t.Fatalf("Rename(/from, /to): %v", err)
 	}
 	if _, err := os.Stat(filepath.Join(server.root, "from")); !os.IsNotExist(err) {

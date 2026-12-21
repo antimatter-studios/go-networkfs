@@ -1,6 +1,7 @@
 package webdav
 
 import (
+	"context"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -23,7 +24,7 @@ func TestMkdirOverRegularFileFails(t *testing.T) {
 	}
 	driver := mount(t, baseURL)
 
-	if err := driver.Mkdir(1, "/collision"); err == nil {
+	if err := driver.Mkdir(context.Background(), 1, "/collision"); err == nil {
 		t.Fatal("Mkdir over a regular file reported success")
 	}
 	info, err := os.Stat(file)
@@ -51,13 +52,13 @@ func TestMkdirOverExistingDirectorySucceeds(t *testing.T) {
 	}
 	driver := mount(t, baseURL)
 
-	if err := driver.Mkdir(1, "/existing"); err != nil {
+	if err := driver.Mkdir(context.Background(), 1, "/existing"); err != nil {
 		t.Fatalf("Mkdir over an existing directory: %v", err)
 	}
 	if _, err := os.Stat(filepath.Join(root, "existing", "child")); err != nil {
 		t.Fatalf("Mkdir disturbed the existing directory: %v", err)
 	}
-	if err := driver.Mkdir(1, "/fresh"); err != nil {
+	if err := driver.Mkdir(context.Background(), 1, "/fresh"); err != nil {
 		t.Fatalf("Mkdir of a new directory: %v", err)
 	}
 	if info, err := os.Stat(filepath.Join(root, "fresh")); err != nil || !info.IsDir() {
@@ -84,7 +85,7 @@ func TestMkdirPermissionFailureIsReported(t *testing.T) {
 	driver := mount(t, server.URL)
 
 	for _, path := range []string{"/denied", "/existing"} {
-		if err := driver.Mkdir(1, path); err == nil {
+		if err := driver.Mkdir(context.Background(), 1, path); err == nil {
 			t.Errorf("Mkdir(%s) succeeded although the server refused MKCOL", path)
 		}
 	}

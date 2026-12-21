@@ -31,11 +31,16 @@ typedef struct {
 import "C"
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"math"
+	"os"
+	"strconv"
+	"sync"
+	"time"
 	"unsafe"
 
 	"github.com/antimatter-studios/go-networkfs/pkg/api"
@@ -52,6 +57,46 @@ import (
 )
 
 var manager = api.NewMountManager()
+
+var (
+	deadlineMu        sync.RWMutex
+	mountDeadlines    = map[int]int{}
+	defaultDeadlineMs int64
+)
+
+func callContext(mountID int) (context.Context, context.CancelFunc) {
+	deadlineMu.RLock()
+	ms := mountDeadlines[mountID]
+	if ms == 0 {
+		ms = int(defaultDeadlineMs)
+	}
+	deadlineMu.RUnlock()
+	if ms == 0 {
+		if v := os.Getenv("NETWORKFS_CALL_TIMEOUT_MS"); v != "" {
+			if n, err := strconv.Atoi(v); err == nil && n > 0 {
+				ms = n
+			}
+		}
+	}
+	if ms > 0 {
+		return context.WithTimeout(context.Background(), time.Duration(ms)*time.Millisecond)
+	}
+	return context.Background(), func() {}
+}
+
+//export networkfs_set_deadline_ms
+func networkfs_set_deadline_ms(ms C.int) {
+	deadlineMu.Lock()
+	defaultDeadlineMs = int64(ms)
+	deadlineMu.Unlock()
+}
+
+func contextStatus(err error) C.int {
+	if api.IsContextError(err) {
+		return 4
+	}
+	return 1
+}
 
 // --- local cgo marshaling helpers ------------------------------------------
 
@@ -141,7 +186,16 @@ func networkfs_mount(mountID C.int, driverType C.int, configJSON *C.char, outErr
 		setOutString(outErr, "invalid config JSON: "+err.Error())
 		return -1
 	}
-	if err := manager.Mount(int(mountID), int(driverType), config); err != nil {
+	if v := config["deadline_ms"]; v != "" {
+		if ms, err := strconv.Atoi(v); err == nil && ms >= 0 {
+			deadlineMu.Lock()
+			mountDeadlines[int(mountID)] = ms
+			deadlineMu.Unlock()
+		}
+	}
+	ctx, cancel := callContext(int(mountID))
+	defer cancel()
+	if err := manager.Mount(ctx, int(mountID), int(driverType), config); err != nil {
 		if err == api.ErrUnknownDriverType {
 			setOutString(outErr, fmt.Sprintf("unknown driver type: %d", int(driverType)))
 			return 1
@@ -154,9 +208,14 @@ func networkfs_mount(mountID C.int, driverType C.int, configJSON *C.char, outErr
 
 //export networkfs_unmount
 func networkfs_unmount(mountID C.int) C.int {
-	if err := manager.Unmount(int(mountID)); err != nil {
-		return 1
+	ctx, cancel := callContext(int(mountID))
+	defer cancel()
+	if err := manager.Unmount(ctx, int(mountID)); err != nil {
+		return contextStatus(err)
 	}
+	deadlineMu.Lock()
+	delete(mountDeadlines, int(mountID))
+	deadlineMu.Unlock()
 	return 0
 }
 
@@ -172,10 +231,12 @@ func networkfs_stat(mountID C.int, path *C.char, outJSON **C.char) C.int {
 		return 1
 	}
 	defer release()
-	info, err := driver.Stat(int(mountID), stringFromC(path))
+	ctx, cancel := callContext(int(mountID))
+	defer cancel()
+	info, err := driver.Stat(ctx, int(mountID), stringFromC(path))
 	if err != nil {
 		setOutString(outJSON, C.GoString(errorToC(err)))
-		return 1
+		return contextStatus(err)
 	}
 	*outJSON = jsonToC(info)
 	return 0
@@ -191,10 +252,12 @@ func networkfs_listdir(mountID C.int, path *C.char, outJSON **C.char) C.int {
 		return 1
 	}
 	defer release()
-	entries, err := driver.ListDir(int(mountID), stringFromC(path))
+	ctx, cancel := callContext(int(mountID))
+	defer cancel()
+	entries, err := driver.ListDir(ctx, int(mountID), stringFromC(path))
 	if err != nil {
 		setOutString(outJSON, C.GoString(errorToC(err)))
-		return 1
+		return contextStatus(err)
 	}
 	// Empty directories: drivers that return a nil slice (OneDrive,
 	// possibly others) would otherwise marshal to JSON `null`, which
@@ -225,9 +288,11 @@ func networkfs_openfile(mountID C.int, path *C.char, out *C.ByteSlice) C.int {
 		return 1
 	}
 	defer release()
-	reader, err := driver.OpenFile(int(mountID), stringFromC(path))
+	ctx, cancel := callContext(int(mountID))
+	defer cancel()
+	reader, err := driver.OpenFile(ctx, int(mountID), stringFromC(path))
 	if err != nil {
-		return 1
+		return contextStatus(err)
 	}
 	// Only io.EOF ends a read cleanly; io.ReadAll does not report it. Any
 	// other error, io.ErrUnexpectedEOF from a body cut short of its
@@ -260,7 +325,9 @@ func networkfs_writefile(mountID C.int, path *C.char, data C.ByteSlice) C.int {
 		return 1
 	}
 	defer release()
-	if err := api.WriteFile(driver, int(mountID), stringFromC(path), goData); err != nil {
+	ctx, cancel := callContext(int(mountID))
+	defer cancel()
+	if err := api.WriteFileContext(ctx, driver, int(mountID), stringFromC(path), goData); err != nil {
 		return 1
 	}
 	return 0
@@ -273,8 +340,10 @@ func networkfs_mkdir(mountID C.int, path *C.char) C.int {
 		return 1
 	}
 	defer release()
-	if err := driver.Mkdir(int(mountID), stringFromC(path)); err != nil {
-		return 1
+	ctx, cancel := callContext(int(mountID))
+	defer cancel()
+	if err := driver.Mkdir(ctx, int(mountID), stringFromC(path)); err != nil {
+		return contextStatus(err)
 	}
 	return 0
 }
@@ -286,8 +355,10 @@ func networkfs_remove(mountID C.int, path *C.char) C.int {
 		return 1
 	}
 	defer release()
-	if err := driver.Remove(int(mountID), stringFromC(path)); err != nil {
-		return 1
+	ctx, cancel := callContext(int(mountID))
+	defer cancel()
+	if err := driver.Remove(ctx, int(mountID), stringFromC(path)); err != nil {
+		return contextStatus(err)
 	}
 	return 0
 }
@@ -299,8 +370,10 @@ func networkfs_rename(mountID C.int, oldPath *C.char, newPath *C.char) C.int {
 		return 1
 	}
 	defer release()
-	if err := driver.Rename(int(mountID), stringFromC(oldPath), stringFromC(newPath)); err != nil {
-		return 1
+	ctx, cancel := callContext(int(mountID))
+	defer cancel()
+	if err := driver.Rename(ctx, int(mountID), stringFromC(oldPath), stringFromC(newPath)); err != nil {
+		return contextStatus(err)
 	}
 	return 0
 }
@@ -451,12 +524,14 @@ func networkfs_get_thumbnail(mountID C.int, path *C.char, sizePx C.int,
 		return 1
 	}
 	defer release()
+	ctx, cancel := callContext(int(mountID))
+	defer cancel()
 	t, ok := driver.(api.Thumbnailer)
 	if !ok {
 		setOutString(outErr, "driver does not support thumbnails")
 		return 2
 	}
-	data, err := t.GetThumbnail(int(mountID), stringFromC(path), int(sizePx))
+	data, err := t.GetThumbnail(ctx, int(mountID), stringFromC(path), int(sizePx))
 	if err != nil {
 		setOutString(outErr, err.Error())
 		return 3

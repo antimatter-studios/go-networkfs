@@ -10,6 +10,7 @@
 package webdav
 
 import (
+	"context"
 	"crypto/rand"
 	"os"
 	"strings"
@@ -32,26 +33,26 @@ func TestIntegrationDigestMountWithPathInURL(t *testing.T) {
 	// redirect is #95, not this.
 	cfg["url"] = root
 	top := &WebDAVDriver{}
-	if err := top.Mount(1, cfg); err != nil {
+	if err := top.Mount(context.Background(), 1, cfg); err != nil {
 		t.Fatalf("mount %s: %v", cfg["url"], err)
 	}
 	dir := "/digest-path-" + strings.ToLower(rand.Text()[:10])
-	if err := top.Mkdir(1, dir+"/"); err != nil {
+	if err := top.Mkdir(context.Background(), 1, dir+"/"); err != nil {
 		t.Fatalf("mkdir %s: %v", dir, err)
 	}
 	t.Cleanup(func() {
-		_ = top.Remove(1, dir+"/")
-		_ = top.Unmount(1)
+		_ = top.Remove(context.Background(), 1, dir+"/")
+		_ = top.Unmount(context.Background(), 1)
 	})
 
 	cfg["url"] = strings.TrimSuffix(root, "/") + dir
 	d := &WebDAVDriver{}
-	if err := d.Mount(1, cfg); err != nil {
+	if err := d.Mount(context.Background(), 1, cfg); err != nil {
 		t.Fatalf("mount %s: %v", cfg["url"], err)
 	}
-	t.Cleanup(func() { _ = d.Unmount(1) })
+	t.Cleanup(func() { _ = d.Unmount(context.Background(), 1) })
 
-	if err := d.Mkdir(1, "/sub/"); err != nil {
+	if err := d.Mkdir(context.Background(), 1, "/sub/"); err != nil {
 		t.Fatalf("mkdir /sub under %s: %v", cfg["url"], err)
 	}
 	for _, name := range []string{"/sub/file.txt", "/sub/with space.txt"} {
@@ -62,7 +63,7 @@ func TestIntegrationDigestMountWithPathInURL(t *testing.T) {
 		if got := contents(t, d, 1, name); string(got) != "digest" {
 			t.Errorf("read %s: %q", name, got)
 		}
-		if err := d.Remove(1, name); err != nil {
+		if err := d.Remove(context.Background(), 1, name); err != nil {
 			t.Fatalf("remove %s: %v", name, err)
 		}
 		absent(t, d, 1, name)

@@ -1,6 +1,7 @@
 package webdav
 
 import (
+	"context"
 	"errors"
 	"net/http"
 	"net/http/httptest"
@@ -96,7 +97,7 @@ func sameMethods(got []recordedRequest, want []string) bool {
 // conditional MOVE's 409 does.
 func TestUnconditionalMoveAnswered409IsBounded(t *testing.T) {
 	rename := func(to string) func(d *WebDAVDriver) error {
-		return func(d *WebDAVDriver) error { return d.Rename(1, "/a.txt", to) }
+		return func(d *WebDAVDriver) error { return d.Rename(context.Background(), 1, "/a.txt", to) }
 	}
 	save := func(to string) func(d *WebDAVDriver) error {
 		return func(d *WebDAVDriver) error { return api.WriteFile(d, 1, to, []byte("x")) }
@@ -134,7 +135,7 @@ func TestUnconditionalMoveAnswered409IsBounded(t *testing.T) {
 func TestUnconditionalMoveCreatesAMissingParent(t *testing.T) {
 	url, requests := conflictServer(t)
 	d := mount(t, url)
-	if err := d.Rename(1, "/a.txt", "/gone/b.txt"); err != nil {
+	if err := d.Rename(context.Background(), 1, "/a.txt", "/gone/b.txt"); err != nil {
 		t.Fatalf("rename into a missing parent: %v", err)
 	}
 	if got := requests(); !sameMethods(got, []string{"MOVE", "MKCOL", "MOVE"}) {

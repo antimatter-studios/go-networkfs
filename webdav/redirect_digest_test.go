@@ -1,6 +1,7 @@
 package webdav
 
 import (
+	"context"
 	"crypto/md5"
 	"encoding/hex"
 	"fmt"
@@ -67,12 +68,12 @@ func TestDigestCollectionRedirect(t *testing.T) {
 	defer server.Close()
 
 	d := &WebDAVDriver{}
-	if err := d.Mount(1, map[string]string{"url": server.URL, "user": user, "pass": password}); err != nil {
+	if err := d.Mount(context.Background(), 1, map[string]string{"url": server.URL, "user": user, "pass": password}); err != nil {
 		t.Fatalf("mount: %v", err)
 	}
-	defer func() { _ = d.Unmount(1) }()
+	defer func() { _ = d.Unmount(context.Background(), 1) }()
 
-	info, err := d.Stat(1, "/dir")
+	info, err := d.Stat(context.Background(), 1, "/dir")
 	mu.Lock()
 	defer mu.Unlock()
 	if err != nil || !info.IsDir {

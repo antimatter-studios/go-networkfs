@@ -1,6 +1,7 @@
 package webdav
 
 import (
+	"context"
 	"net/http"
 	"net/http/httptest"
 	"sync"
@@ -81,7 +82,7 @@ func TestConditionOnTheRequestURIIsAlsoSentAsIfMatch(t *testing.T) {
 func TestMoveAnsweredOKSucceeds(t *testing.T) {
 	url, _ := answeringServer(t, http.StatusOK)
 	d := mount(t, url)
-	if err := d.Rename(1, "/dir", "/moved"); err != nil {
+	if err := d.Rename(context.Background(), 1, "/dir", "/moved"); err != nil {
 		t.Errorf("Rename answered 200: %v", err)
 	}
 	if err := d.RenameIfMatch(1, "/dir", "/moved", `"r1"`, ""); err != nil {

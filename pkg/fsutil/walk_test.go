@@ -1,6 +1,7 @@
 package fsutil
 
 import (
+	"context"
 	"errors"
 	"io"
 	"strings"
@@ -20,20 +21,20 @@ type memDriver struct {
 	listErr map[string]error // path -> error to return from ListDir
 }
 
-func (m *memDriver) Name() string                       { return "mem" }
-func (m *memDriver) Mount(int, map[string]string) error { return nil }
-func (m *memDriver) Unmount(int) error                  { return nil }
-func (m *memDriver) OpenFile(int, string) (io.ReadCloser, error) {
+func (m *memDriver) Name() string                                        { return "mem" }
+func (m *memDriver) Mount(context.Context, int, map[string]string) error { return nil }
+func (m *memDriver) Unmount(context.Context, int) error                  { return nil }
+func (m *memDriver) OpenFile(context.Context, int, string) (io.ReadCloser, error) {
 	return nil, errors.New("unsupported")
 }
-func (m *memDriver) CreateFile(int, string) (io.WriteCloser, error) {
+func (m *memDriver) CreateFile(context.Context, int, string) (io.WriteCloser, error) {
 	return nil, errors.New("unsupported")
 }
-func (m *memDriver) Mkdir(int, string) error          { return nil }
-func (m *memDriver) Remove(int, string) error         { return nil }
-func (m *memDriver) Rename(int, string, string) error { return nil }
+func (m *memDriver) Mkdir(context.Context, int, string) error          { return nil }
+func (m *memDriver) Remove(context.Context, int, string) error         { return nil }
+func (m *memDriver) Rename(context.Context, int, string, string) error { return nil }
 
-func (m *memDriver) Stat(_ int, path string) (api.FileInfo, error) {
+func (m *memDriver) Stat(_ context.Context, _ int, path string) (api.FileInfo, error) {
 	if err, ok := m.statErr[path]; ok {
 		return api.FileInfo{}, err
 	}
@@ -51,7 +52,7 @@ func (m *memDriver) Stat(_ int, path string) (api.FileInfo, error) {
 	return api.FileInfo{}, errors.New("not found: " + path)
 }
 
-func (m *memDriver) ListDir(_ int, path string) ([]api.FileInfo, error) {
+func (m *memDriver) ListDir(_ context.Context, _ int, path string) ([]api.FileInfo, error) {
 	if err, ok := m.listErr[path]; ok {
 		return nil, err
 	}

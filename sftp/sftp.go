@@ -9,6 +9,7 @@
 package sftp
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -92,7 +93,7 @@ func (d *SFTPDriver) CheckConfig(config map[string]string) error {
 
 // Mount establishes SFTP connection
 // Config expects: host, port, user, pass, root, use_ssh_agent
-func (d *SFTPDriver) Mount(mountID int, config map[string]string) error {
+func (d *SFTPDriver) mount(mountID int, config map[string]string) error {
 	if err := d.CheckConfig(config); err != nil {
 		return err
 	}
@@ -191,7 +192,7 @@ func (d *sftpMount) connect() error {
 }
 
 // Unmount closes SFTP connection
-func (d *SFTPDriver) Unmount(mountID int) error {
+func (d *SFTPDriver) unmount(mountID int) error {
 	return d.mounts.Clear()
 }
 
@@ -261,7 +262,7 @@ func (d *sftpMount) withReconnect(op func(*sftp.Client) error) error {
 }
 
 // Stat retrieves file/directory info
-func (d *SFTPDriver) Stat(mountID int, path string) (api.FileInfo, error) {
+func (d *SFTPDriver) stat(mountID int, path string) (api.FileInfo, error) {
 	m, release := d.mounts.Acquire()
 	if m == nil {
 		return api.FileInfo{}, api.ErrNotConnected
@@ -291,7 +292,7 @@ func (d *SFTPDriver) Stat(mountID int, path string) (api.FileInfo, error) {
 }
 
 // ListDir returns directory entries
-func (d *SFTPDriver) ListDir(mountID int, path string) ([]api.FileInfo, error) {
+func (d *SFTPDriver) listdir(mountID int, path string) ([]api.FileInfo, error) {
 	m, release := d.mounts.Acquire()
 	if m == nil {
 		return nil, api.ErrNotConnected
@@ -333,7 +334,7 @@ func (d *SFTPDriver) ListDir(mountID int, path string) ([]api.FileInfo, error) {
 }
 
 // OpenFile returns a reader for file contents
-func (d *SFTPDriver) OpenFile(mountID int, path string) (io.ReadCloser, error) {
+func (d *SFTPDriver) openfile(mountID int, path string) (io.ReadCloser, error) {
 	m, release := d.mounts.Acquire()
 	if m == nil {
 		return nil, api.ErrNotConnected
@@ -359,7 +360,7 @@ func (d *SFTPDriver) OpenFile(mountID int, path string) (io.ReadCloser, error) {
 }
 
 // CreateFile returns a writer for file creation
-func (d *SFTPDriver) CreateFile(mountID int, path string) (io.WriteCloser, error) {
+func (d *SFTPDriver) createfile(mountID int, path string) (io.WriteCloser, error) {
 	m, release := d.mounts.Acquire()
 	if m == nil {
 		return nil, api.ErrNotConnected
@@ -385,7 +386,7 @@ func (d *SFTPDriver) CreateFile(mountID int, path string) (io.WriteCloser, error
 }
 
 // Mkdir creates a directory
-func (d *SFTPDriver) Mkdir(mountID int, path string) error {
+func (d *SFTPDriver) mkdir(mountID int, path string) error {
 	m, release := d.mounts.Acquire()
 	if m == nil {
 		return api.ErrNotConnected
@@ -399,7 +400,7 @@ func (d *SFTPDriver) Mkdir(mountID int, path string) error {
 }
 
 // Remove deletes a file or directory
-func (d *SFTPDriver) Remove(mountID int, path string) error {
+func (d *SFTPDriver) remove(mountID int, path string) error {
 	m, release := d.mounts.Acquire()
 	if m == nil {
 		return api.ErrNotConnected
@@ -423,7 +424,7 @@ func (d *SFTPDriver) Remove(mountID int, path string) error {
 }
 
 // Rename moves/renames a file
-func (d *SFTPDriver) Rename(mountID int, oldPath, newPath string) error {
+func (d *SFTPDriver) rename(mountID int, oldPath, newPath string) error {
 	m, release := d.mounts.Acquire()
 	if m == nil {
 		return api.ErrNotConnected
@@ -448,4 +449,43 @@ type leasedFile struct {
 func (f *leasedFile) Close() error {
 	defer f.once.Do(f.release)
 	return f.File.Close()
+}
+
+// Context-aware api.Driver methods; each delegates the blocking call and
+// returns as soon as the context is cancelled.
+
+func (d *SFTPDriver) Mount(ctx context.Context, mountID int, config map[string]string) error {
+	return api.AwaitErr(ctx, func() error { return d.mount(mountID, config) })
+}
+
+func (d *SFTPDriver) Unmount(ctx context.Context, mountID int) error {
+	return api.AwaitErr(ctx, func() error { return d.unmount(mountID) })
+}
+
+func (d *SFTPDriver) Stat(ctx context.Context, mountID int, path string) (api.FileInfo, error) {
+	return api.Await(ctx, func() (api.FileInfo, error) { return d.stat(mountID, path) })
+}
+
+func (d *SFTPDriver) ListDir(ctx context.Context, mountID int, path string) ([]api.FileInfo, error) {
+	return api.Await(ctx, func() ([]api.FileInfo, error) { return d.listdir(mountID, path) })
+}
+
+func (d *SFTPDriver) OpenFile(ctx context.Context, mountID int, path string) (io.ReadCloser, error) {
+	return api.Await(ctx, func() (io.ReadCloser, error) { return d.openfile(mountID, path) })
+}
+
+func (d *SFTPDriver) CreateFile(ctx context.Context, mountID int, path string) (io.WriteCloser, error) {
+	return api.Await(ctx, func() (io.WriteCloser, error) { return d.createfile(mountID, path) })
+}
+
+func (d *SFTPDriver) Mkdir(ctx context.Context, mountID int, path string) error {
+	return api.AwaitErr(ctx, func() error { return d.mkdir(mountID, path) })
+}
+
+func (d *SFTPDriver) Remove(ctx context.Context, mountID int, path string) error {
+	return api.AwaitErr(ctx, func() error { return d.remove(mountID, path) })
+}
+
+func (d *SFTPDriver) Rename(ctx context.Context, mountID int, oldPath, newPath string) error {
+	return api.AwaitErr(ctx, func() error { return d.rename(mountID, oldPath, newPath) })
 }

@@ -23,6 +23,7 @@ package ftp
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"io"
 	"net"
 	"os"
@@ -59,14 +60,14 @@ func requireEnv(t *testing.T) map[string]string {
 func session(t *testing.T, cfg map[string]string, n int) {
 	t.Helper()
 	d := &FTPDriver{}
-	if err := d.Mount(1, cfg); err != nil {
+	if err := d.Mount(context.Background(), 1, cfg); err != nil {
 		t.Fatalf("session %d: mount: %v", n, err)
 	}
-	defer func() { _ = d.Unmount(1) }()
+	defer func() { _ = d.Unmount(context.Background(), 1) }()
 
 	path := "/gonfs-sessions-" + time.Now().Format("150405.000000") + ".txt"
 	body := []byte("session body\n")
-	w, err := d.CreateFile(1, path)
+	w, err := d.CreateFile(context.Background(), 1, path)
 	if err != nil {
 		t.Fatalf("session %d: CreateFile: %v", n, err)
 	}
@@ -76,7 +77,7 @@ func session(t *testing.T, cfg map[string]string, n int) {
 	if err := w.Close(); err != nil {
 		t.Fatalf("session %d: close: %v", n, err)
 	}
-	r, err := d.OpenFile(1, path)
+	r, err := d.OpenFile(context.Background(), 1, path)
 	if err != nil {
 		t.Fatalf("session %d: OpenFile: %v", n, err)
 	}
@@ -88,7 +89,7 @@ func session(t *testing.T, cfg map[string]string, n int) {
 	if !bytes.Equal(got, body) {
 		t.Fatalf("session %d: read %q, wrote %q", n, got, body)
 	}
-	if err := d.Remove(1, path); err != nil {
+	if err := d.Remove(context.Background(), 1, path); err != nil {
 		t.Fatalf("session %d: Remove: %v", n, err)
 	}
 }

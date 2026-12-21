@@ -8,6 +8,7 @@
 package api
 
 import (
+	"context"
 	"io"
 	"reflect"
 	"sync"
@@ -34,31 +35,31 @@ type Driver interface {
 
 	// Mount establishes a connection to the remote filesystem
 	// config contains driver-specific connection parameters
-	Mount(mountID int, config map[string]string) error
+	Mount(ctx context.Context, mountID int, config map[string]string) error
 
 	// Unmount closes the connection and cleans up resources
-	Unmount(mountID int) error
+	Unmount(ctx context.Context, mountID int) error
 
 	// Stat retrieves file/directory metadata
-	Stat(mountID int, path string) (FileInfo, error)
+	Stat(ctx context.Context, mountID int, path string) (FileInfo, error)
 
 	// ListDir returns entries in a directory
-	ListDir(mountID int, path string) ([]FileInfo, error)
+	ListDir(ctx context.Context, mountID int, path string) ([]FileInfo, error)
 
 	// OpenFile returns a ReadCloser for file contents
-	OpenFile(mountID int, path string) (io.ReadCloser, error)
+	OpenFile(ctx context.Context, mountID int, path string) (io.ReadCloser, error)
 
 	// CreateFile creates/truncates a file for writing
-	CreateFile(mountID int, path string) (io.WriteCloser, error)
+	CreateFile(ctx context.Context, mountID int, path string) (io.WriteCloser, error)
 
 	// Mkdir creates a directory
-	Mkdir(mountID int, path string) error
+	Mkdir(ctx context.Context, mountID int, path string) error
 
 	// Remove deletes a file or directory
-	Remove(mountID int, path string) error
+	Remove(ctx context.Context, mountID int, path string) error
 
 	// Rename moves/renames a file or directory
-	Rename(mountID int, oldPath, newPath string) error
+	Rename(ctx context.Context, mountID int, oldPath, newPath string) error
 }
 
 // Thumbnailer is an optional capability — drivers that can produce
@@ -72,7 +73,7 @@ type Thumbnailer interface {
 	// Implementations should pick the smallest provider-supported
 	// bucket >= sizePx (e.g. Dropbox's 32/64/128/256/480/640/960
 	// /1024/2048 buckets).
-	GetThumbnail(mountID int, path string, sizePx int) ([]byte, error)
+	GetThumbnail(ctx context.Context, mountID int, path string, sizePx int) ([]byte, error)
 }
 
 // DriverFactory creates new Driver instances
@@ -171,12 +172,12 @@ func (e *mountEntry) cancelWaits() {
 // retire cancels the driver's waits, waits for every lease on the entry to be
 // released, abandons its transfers, then unmounts its driver. The entry is
 // already out of the table, so no lease can follow.
-func (e *mountEntry) retire() error {
+func (e *mountEntry) retire(ctx context.Context) error {
 	e.cancelWaits()
 	e.inUse.Lock()
 	defer e.inUse.Unlock()
 	e.transfers.end()
-	return e.driver.Unmount(e.mountID)
+	return e.driver.Unmount(ctx, e.mountID)
 }
 
 func NewMountManager() *MountManager {
@@ -188,12 +189,12 @@ func NewMountManager() *MountManager {
 // Mount creates a driver of driverType, mounts it, and records it under
 // mountID. A mount already recorded under mountID is replaced, and then
 // unmounted once its in-flight operations finish.
-func (m *MountManager) Mount(mountID, driverType int, config map[string]string) error {
+func (m *MountManager) Mount(ctx context.Context, mountID, driverType int, config map[string]string) error {
 	driver, ok := GetDriver(driverType)
 	if !ok {
 		return ErrUnknownDriverType
 	}
-	if err := driver.Mount(mountID, config); err != nil {
+	if err := driver.Mount(ctx, mountID, config); err != nil {
 		return err
 	}
 	m.mu.Lock()
@@ -201,7 +202,7 @@ func (m *MountManager) Mount(mountID, driverType int, config map[string]string) 
 	m.mounts[mountID] = &mountEntry{mountID: mountID, driver: driver}
 	m.mu.Unlock()
 	if old != nil {
-		_ = old.retire()
+		_ = old.retire(context.Background())
 	}
 	return nil
 }
@@ -253,7 +254,7 @@ func (e *mountEntry) abandon() {
 // Unmount removes mountID, waits for its in-flight operations to finish,
 // abandons its open transfers, and unmounts its driver. Other mounts are not
 // affected.
-func (m *MountManager) Unmount(mountID int) error {
+func (m *MountManager) Unmount(ctx context.Context, mountID int) error {
 	m.mu.Lock()
 	entry, ok := m.mounts[mountID]
 	delete(m.mounts, mountID)
@@ -261,7 +262,7 @@ func (m *MountManager) Unmount(mountID int) error {
 	if !ok {
 		return ErrMountNotFound
 	}
-	return entry.retire()
+	return entry.retire(ctx)
 }
 
 // Acquire leases the driver mounted under mountID for one operation. The

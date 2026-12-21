@@ -159,7 +159,7 @@ type bigDriver struct {
 	dirs, per, page, pages int
 }
 
-func (d *bigDriver) Stat(_ int, p string) (api.FileInfo, error) {
+func (d *bigDriver) Stat(_ context.Context, _ int, p string) (api.FileInfo, error) {
 	return api.FileInfo{Path: p, IsDir: true}, nil
 }
 

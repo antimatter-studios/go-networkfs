@@ -4,6 +4,7 @@
 package fsutil
 
 import (
+	"context"
 	"errors"
 
 	"github.com/antimatter-studios/go-networkfs/pkg/api"
@@ -30,7 +31,7 @@ type WalkFunc func(path string, info api.FileInfo, err error) error
 // returns SkipDir the subtree is skipped; any other non-nil return
 // aborts the whole walk and propagates up.
 func Walk(d api.Driver, mountID int, root string, fn WalkFunc) error {
-	info, err := d.Stat(mountID, root)
+	info, err := d.Stat(context.Background(), mountID, root)
 	if err != nil {
 		// Surface the stat failure to the caller via fn, same as
 		// filepath.WalkDir does. fn decides whether to continue.
@@ -51,7 +52,7 @@ func walk(d api.Driver, mountID int, info api.FileInfo, fn WalkFunc) error {
 		return nil
 	}
 
-	entries, err := d.ListDir(mountID, info.Path)
+	entries, err := d.ListDir(context.Background(), mountID, info.Path)
 	if err != nil {
 		// Give fn a chance to swallow the error and keep walking peers.
 		if cbErr := fn(info.Path, info, err); cbErr != nil {
