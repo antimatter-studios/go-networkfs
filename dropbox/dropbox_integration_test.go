@@ -23,6 +23,7 @@ package dropbox
 import (
 	"io"
 	"os"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -37,6 +38,11 @@ import (
 // told about, and a skip would report it as a pass. Issue #33.
 func mountLive(t *testing.T) (*DropboxDriver, string) {
 	t.Helper()
+	return mountLiveConfig(t, nil)
+}
+
+func mountLiveConfig(t *testing.T, extra map[string]string) (*DropboxDriver, string) {
+	t.Helper()
 	token := os.Getenv("DROPBOX_TOKEN")
 	if token == "" {
 		t.Fatal("Dropbox integration cannot run: DROPBOX_TOKEN unset. These tests " +
@@ -50,8 +56,12 @@ func mountLive(t *testing.T) (*DropboxDriver, string) {
 		root = "/" + root
 	}
 
+	config := map[string]string{"access_token": token}
+	for k, v := range extra {
+		config[k] = v
+	}
 	d := &DropboxDriver{}
-	if err := d.Mount(1, map[string]string{"access_token": token}); err != nil {
+	if err := d.Mount(1, config); err != nil {
 		t.Fatalf("Mount: %v", err)
 	}
 	t.Cleanup(func() { _ = d.Unmount(1) })
@@ -191,6 +201,58 @@ func TestIntegrationLargeUploadRoundTrip(t *testing.T) {
 		t.Fatalf("close: %v", err)
 	}
 
+	r, err := d.OpenFile(1, path)
+	if err != nil {
+		t.Fatalf("OpenFile: %v", err)
+	}
+	got, err := io.ReadAll(r)
+	_ = r.Close()
+	if err != nil {
+		t.Fatalf("read: %v", err)
+	}
+	if len(got) != len(payload) {
+		t.Fatalf("got %d bytes, want %d", len(got), len(payload))
+	}
+	for i := range got {
+		if got[i] != payload[i] {
+			t.Fatalf("byte %d mismatch: got %d, want %d", i, got[i], payload[i])
+		}
+	}
+}
+
+// A live multi-chunk upload at a lowered threshold: 4 MiB start chunk, 4 MiB
+// append, and a 1 MiB finishing chunk.
+func TestIntegrationMultiChunkUploadSession(t *testing.T) {
+	d, root := mountLiveConfig(t, map[string]string{
+		"upload_threshold":  "1",
+		"upload_chunk_size": strconv.Itoa(4 << 20),
+	})
+	path := uniquePath(root, "multi-chunk.bin")
+	t.Cleanup(func() { _ = d.Remove(1, path) })
+
+	w, err := d.CreateFile(1, path)
+	if err != nil {
+		t.Fatalf("CreateFile: %v", err)
+	}
+	payload := make([]byte, 9<<20)
+	for i := range payload {
+		payload[i] = byte(i*31 + i>>8)
+	}
+	if _, err := w.Write(payload); err != nil {
+		_ = w.Close()
+		t.Fatalf("write: %v", err)
+	}
+	if err := w.Close(); err != nil {
+		t.Fatalf("close: %v", err)
+	}
+
+	fi, err := d.Stat(1, path)
+	if err != nil {
+		t.Fatalf("Stat: %v", err)
+	}
+	if fi.Size != int64(len(payload)) {
+		t.Fatalf("Size = %d, want %d", fi.Size, len(payload))
+	}
 	r, err := d.OpenFile(1, path)
 	if err != nil {
 		t.Fatalf("OpenFile: %v", err)
