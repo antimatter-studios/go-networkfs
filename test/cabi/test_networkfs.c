@@ -183,6 +183,11 @@ static void test_operations_on_unknown_mount(void) {
     check(networkfs_symlink(4242, "/a", "/b", &err) != 0, "symlink on an unknown mount fails");
     if (err) { networkfs_free(err); err = NULL; }
 
+    char *stats = NULL;
+    check(networkfs_statfs(4242, "/p", &stats) != 0, "statfs on an unknown mount fails");
+    check(stats != NULL && strstr(stats, "mount") != NULL, "statfs names the missing mount");
+    if (stats) { networkfs_free(stats); stats = NULL; }
+
     check(networkfs_unmount(4242) != 0, "unmount of an unknown mount fails");
 }
 
@@ -485,6 +490,24 @@ static void test_symlink_unsupported(void) {
     check(networkfs_stat(id, "/cabi-symlink", &info) != 0,
           "the refused symlink created nothing");
     if (info) networkfs_free(info);
+    networkfs_unmount(id);
+}
+
+// A driver whose server cannot report free space refuses the query and
+// names the missing capability. SMB is such a driver.
+static void test_statfs_unsupported(void) {
+    const int id = 13;
+    if (mount_smb(id) != 0) {
+        check(0, "mount SMB for the statfs export");
+        return;
+    }
+    check(1, "mount SMB for the statfs export");
+
+    char *stats = NULL;
+    check(networkfs_statfs(id, "/", &stats) == 2, "statfs on SMB returns 2");
+    check(stats != NULL && strstr(stats, "not supported") != NULL,
+          "unsupported statfs names the capability");
+    if (stats) networkfs_free(stats);
     networkfs_unmount(id);
 }
 
@@ -794,6 +817,7 @@ int main(void) {
         test_empty_file_round_trip();
         test_mkdir_and_rename();
         test_symlink_unsupported();
+        test_statfs_unsupported();
         test_conditional_unsupported();
         test_conditional_webdav();
         test_streams();

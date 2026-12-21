@@ -22,6 +22,7 @@ import (
 var (
 	_ api.Readlinker = (*SFTPDriver)(nil)
 	_ api.Symlinker  = (*SFTPDriver)(nil)
+	_ api.StatFSer   = (*SFTPDriver)(nil)
 )
 
 func TestName(t *testing.T) {
@@ -72,6 +73,9 @@ func TestNotConnectedOperations(t *testing.T) {
 	}
 	if err := d.Symlink(context.Background(), "target", "/link"); err != api.ErrNotConnected {
 		t.Errorf("Symlink: got %v, want ErrNotConnected", err)
+	}
+	if _, err := d.StatFS(context.Background(), "/"); err != api.ErrNotConnected {
+		t.Errorf("StatFS: got %v, want ErrNotConnected", err)
 	}
 }
 
@@ -489,5 +493,36 @@ func TestIntegrationSymlink(t *testing.T) {
 	}
 	if _, err := os.Lstat(filepath.Join(srv.rootDir, "link")); !os.IsNotExist(err) {
 		t.Errorf("symlink still exists after remove: %v", err)
+	}
+}
+
+func TestIntegrationStatFS(t *testing.T) {
+	srv := startSFTPServer(t)
+	d := mount(t, srv)
+
+	info, err := d.StatFS(context.Background(), "/")
+	if err != nil {
+		t.Fatalf("StatFS: %v", err)
+	}
+
+	// The OS reads the same filesystem independently of the driver.
+	total, free, avail, used, err := hostStatFS(srv.rootDir)
+	if err != nil {
+		t.Fatalf("host statfs: %v", err)
+	}
+	if info.Total == 0 {
+		t.Error("Total = 0, want a positive filesystem size")
+	}
+	if info.Total != total {
+		t.Errorf("Total = %d, want %d", info.Total, total)
+	}
+	if info.Free != free {
+		t.Errorf("Free = %d, want %d", info.Free, free)
+	}
+	if info.Available != avail {
+		t.Errorf("Available = %d, want %d", info.Available, avail)
+	}
+	if info.Used != used {
+		t.Errorf("Used = %d, want %d", info.Used, used)
 	}
 }

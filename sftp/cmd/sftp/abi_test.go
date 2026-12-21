@@ -233,6 +233,19 @@ func TestOperationsOnUnmountedDriver(t *testing.T) {
 		}
 	})
 
+	t.Run("statfs", func(t *testing.T) {
+		out := stringToC("")
+		sftp_free(out)
+		if rc := sftp_statfs(99, path, &out); int(rc) == 0 {
+			t.Error("statfs succeeded while unmounted")
+		}
+		if out == nil {
+			t.Error("failed statfs wrote no error message")
+		} else {
+			sftp_free(out)
+		}
+	})
+
 	// Unmount is idempotent by design, so unlike the others it succeeds:
 	// tearing down what was never set up is not an error.
 	t.Run("unmount is idempotent", func(t *testing.T) {
