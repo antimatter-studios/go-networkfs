@@ -11,6 +11,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -118,6 +119,28 @@ type testFTPSessions struct {
 	ftpserver.DiscardLogger
 	active atomic.Int64
 	ended  chan struct{}
+
+	mu       sync.Mutex
+	commands map[string]int
+}
+
+func (s *testFTPSessions) PrintCommand(_ string, command string, _ string) {
+	s.mu.Lock()
+	if s.commands == nil {
+		s.commands = make(map[string]int)
+	}
+	s.commands[command]++
+	s.mu.Unlock()
+}
+
+func (s *testFTPSessions) commandCount(commands ...string) int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	total := 0
+	for _, command := range commands {
+		total += s.commands[command]
+	}
+	return total
 }
 
 func (s *testFTPSessions) Accept() (net.Conn, error) {
@@ -142,6 +165,11 @@ func (s *testFTPSessions) Print(_ string, message interface{}) {
 
 func startFTPServer(tb testing.TB) *testFTP {
 	tb.Helper()
+	return startFTPServerWith(tb, nil)
+}
+
+func startFTPServerWith(tb testing.TB, commands map[string]ftpserver.Command) *testFTP {
+	tb.Helper()
 	dir := tb.TempDir()
 
 	drv, err := file.NewDriver(dir)
@@ -162,7 +190,8 @@ func startFTPServer(tb testing.TB) *testFTP {
 			Name:     "admin",
 			Password: "admin",
 		},
-		Logger: sessions,
+		Logger:   sessions,
+		Commands: commands,
 	})
 	if err != nil {
 		lis.Close()
@@ -229,6 +258,11 @@ func waitForFTP(tb testing.TB, addr string) {
 
 func mount(tb testing.TB, ft *testFTP) *FTPDriver {
 	tb.Helper()
+	return mountWith(tb, ft, nil)
+}
+
+func mountWith(tb testing.TB, ft *testFTP, extra map[string]string) *FTPDriver {
+	tb.Helper()
 	host, port, err := net.SplitHostPort(ft.addr)
 	if err != nil {
 		tb.Fatalf("split addr: %v", err)
@@ -236,14 +270,18 @@ func mount(tb testing.TB, ft *testFTP) *FTPDriver {
 	if _, err := strconv.Atoi(port); err != nil {
 		tb.Fatalf("bad port %q", port)
 	}
-	d := &FTPDriver{}
-	if err := d.Mount(context.Background(), map[string]string{
+	config := map[string]string{
 		"host": host,
 		"port": port,
 		"user": "admin",
 		"pass": "admin",
 		"root": "/",
-	}); err != nil {
+	}
+	for key, value := range extra {
+		config[key] = value
+	}
+	d := &FTPDriver{}
+	if err := d.Mount(context.Background(), config); err != nil {
 		tb.Fatalf("mount: %v", err)
 	}
 	tb.Cleanup(func() { _ = d.Unmount(context.Background()) })
