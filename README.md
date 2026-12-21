@@ -50,7 +50,7 @@ Passed to `Mount` as `map[string]string` (Go) or a JSON object (C ABI).
 
 | Driver | Keys |
 |---|---|
-| FTP | `host`, `port`, `user`, `pass`; optional `ftps`, `ftps_insecure`, `ftps_ca_file` |
+| FTP | `host`, `port`, `user`, `pass`; optional `ftps`, `ftps_insecure`, `ftps_ca_file`, `pool_size` (connections, default 5), `keepalive_interval` (duration, default 30s) |
 | SFTP | `host`, `port`, `user`, `pass` or `private_key`; optional `use_ssh_agent`, `insecure_host_key`, `known_hosts` |
 | SMB | `host`, `share`, `user`, `pass`; optional `port`, `domain` |
 | WebDAV | `url` (or `host`+`port`+`path`), `user`, `pass`; optional `insecure` |
@@ -148,8 +148,9 @@ mount stays usable for later calls. The C ABI creates a context per call: set
 - **`ReadAt` / `Range` reads** — every protocol supports it natively
   (FTP `REST`, SFTP offsets, WebDAV `Range:`, SMB offsets, S3/Dropbox
   `Range:`); the interface just doesn't expose it yet.
-- **Connection pooling** — drivers serialise on a single connection per
-  mount. Fine for the TUI; pathological for parallel walks. ROADMAP §12.
+- **Connection pooling outside FTP** — FTP has a configurable per-mount
+  pool; the other drivers still serialise on a single connection per
+  mount. ROADMAP §12.
 - **GDrive integration tests** against a fake — only unit tests on pure
   helpers. ROADMAP §11.
 - **Symlinks, free-space queries, checksums, atomic
@@ -218,7 +219,7 @@ when they should land, not by theme.
 - [ ] Auth-flow docs in `docs/DRIVERS.md` for GDrive / S3 / OneDrive
 
 **P2 — performance**
-- [ ] Per-mount connection pooling (configurable size + NOOP keepalive)
+- [x] Per-mount connection pooling (configurable size + keepalive)
 - [ ] Opt-in LRU stat/listdir cache with TTL + mutating-op bust
 - [ ] `fs_read_into(buf)` zero-copy variant on the C ABI
 
@@ -421,10 +422,14 @@ call sets it to a message to free with `networkfs_free`.
 - A handle runs one call at a time. `abort` and `close` wait for a call
   already running on it, so they cannot cut short a read or write that is
   stuck on the network.
-- An FTP mount uses at most five connections in total, even when the server's
-  name has several addresses. Every open transfer that has started holds one,
-  and other calls on the mount wait for one to come free. Unmounting fails
-  those waiting calls, and an upload that was still waiting is never started.
+- An FTP mount uses at most `pool_size` connections in total (default five),
+  even when the server's name has several addresses. Every open transfer that
+  has started holds one, and other calls on the mount wait for one to come
+  free. Idle pooled connections are kept alive every `keepalive_interval`
+  (default 30s) with `PWD`, the equivalent of `NOOP` the client library
+  exposes; a connection whose keepalive is rejected is closed and dropped.
+  Unmounting fails those waiting calls, and an upload that was still waiting
+  is never started.
 - Unmounting a mount, or mounting its ID again, waits for the call in
   progress on its transfers and then abandons them: nothing is committed, and
   later calls say the mount was unmounted. Still release the handle, with

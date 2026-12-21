@@ -10,50 +10,138 @@ import (
 	"os"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	"github.com/antimatter-studios/goftp"
 )
 
-// maxConnections limits a mount to five concurrent operations.
-const maxConnections = 5
+// defaultPoolSize is the number of connections a mount uses when pool_size
+// is absent.
+const defaultPoolSize = 5
+
+// defaultKeepaliveInterval is how often idle pooled connections are sent a
+// keepalive when keepalive_interval is absent.
+const defaultKeepaliveInterval = 30 * time.Second
 
 // Each operation borrows a goftp client exclusively. goftp closes all
 // connections in a client at once, so separate clients let us close idle
 // sessions without interrupting active transfers.
 type pool struct {
-	config goftp.Config
-	addr   string
-	hosts  []string
-	next   atomic.Uint64
-	slots  chan struct{}
-	waits  *waits
-	closed chan struct{}
+	config    goftp.Config
+	addr      string
+	hosts     []string
+	next      atomic.Uint64
+	slots     chan struct{}
+	size      int
+	keepalive time.Duration
+	waits     *waits
+	closed    chan struct{}
 	// noMLSD is set once the server refuses MLSD, so listings use LIST.
 	noMLSD atomic.Bool
 
-	mu   sync.Mutex
-	idle []*goftp.Client
+	mu       sync.Mutex
+	idle     []*goftp.Client
+	checking map[*goftp.Client]struct{}
 }
 
-func newPool(config goftp.Config, addr string, waits *waits) (*pool, error) {
+func newPool(config goftp.Config, addr string, waits *waits, size int, keepalive time.Duration) (*pool, error) {
 	hosts, err := resolveHosts(addr)
 	if err != nil {
 		return nil, err
 	}
 	p := &pool{
-		config: config,
-		addr:   addr,
-		hosts:  hosts,
-		slots:  make(chan struct{}, maxConnections),
-		waits:  waits,
-		closed: make(chan struct{}),
+		config:    config,
+		addr:      addr,
+		hosts:     hosts,
+		slots:     make(chan struct{}, size),
+		size:      size,
+		keepalive: keepalive,
+		waits:     waits,
+		closed:    make(chan struct{}),
+		checking:  make(map[*goftp.Client]struct{}),
 	}
 	client, err := p.dial()
 	if err != nil {
 		return nil, err
 	}
 	p.idle = append(p.idle, client)
+	if keepalive > 0 {
+		go p.keepaliveLoop(keepalive)
+	}
 	return p, nil
+}
+
+// keepaliveLoop sends one cheap command on each idle connection every
+// interval. goftp has no public NOOP, so PWD is the equivalent no-op
+// command; a connection that fails it is closed and dropped from the pool.
+func (p *pool) keepaliveLoop(interval time.Duration) {
+	ticker := time.NewTicker(interval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-p.closed:
+			return
+		case <-p.waits.ended:
+			return
+		case <-ticker.C:
+			for p.keepaliveOne() {
+			}
+		}
+	}
+}
+
+// keepaliveOne takes one idle connection, keeps it alive, and reports
+// whether another idle connection may be checked in this tick. A keepalive
+// holds a slot so it never opens a connection beyond the pool's size.
+func (p *pool) keepaliveOne() bool {
+	select {
+	case p.slots <- struct{}{}:
+	case <-p.closed:
+		return false
+	case <-p.waits.ended:
+		return false
+	default:
+		return false
+	}
+	p.mu.Lock()
+	select {
+	case <-p.closed:
+		p.mu.Unlock()
+		<-p.slots
+		return false
+	default:
+	}
+	if len(p.idle) == 0 {
+		p.mu.Unlock()
+		<-p.slots
+		return false
+	}
+	n := len(p.idle) - 1
+	client := p.idle[n]
+	p.idle[n] = nil
+	p.idle = p.idle[:n]
+	p.checking[client] = struct{}{}
+	p.mu.Unlock()
+
+	_, err := client.Getwd()
+
+	p.mu.Lock()
+	delete(p.checking, client)
+	closed := false
+	select {
+	case <-p.closed:
+		closed = true
+	default:
+	}
+	if err == nil && !closed {
+		p.idle = append(p.idle, client)
+	}
+	p.mu.Unlock()
+	<-p.slots
+	if err != nil || closed {
+		_ = client.Close()
+	}
+	return !closed
 }
 
 // Match goftp's IPv4 preference and keep its round-robin choice of resolved
@@ -224,6 +312,10 @@ func (p *pool) Close() error {
 	}
 	idle := p.idle
 	p.idle = nil
+	for client := range p.checking {
+		idle = append(idle, client)
+	}
+	p.checking = make(map[*goftp.Client]struct{})
 	p.mu.Unlock()
 	for _, client := range idle {
 		_ = client.Close()

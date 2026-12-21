@@ -137,12 +137,17 @@ covers them alongside the original five. Remaining work:
 
 ## P2 — performance
 
-### 12. Connection pooling and keep-alive · M
+### 12. Connection pooling and keep-alive · M — DONE
 Every operation on the FTP driver reuses one `ServerConn`. That's fine
 for the TUI but pathological for parallel workloads: a recursive walk
-serialises on one command channel. Add a per-mount pool (sized by
-config) and a `NOOP` keep-alive goroutine so connections survive idle
-timeouts.
+serialises on one command channel. The FTP driver now has a per-mount
+pool sized by `pool_size` (default 5, positive integer; invalid values
+are a config error) and keeps idle pooled connections alive every
+`keepalive_interval` (default 30s, positive Go duration; invalid values
+are a config error). The keepalive sends `PWD` — the equivalent no-op
+command the client library exposes — and closes and drops a connection
+whose keepalive is rejected. Pool limits, reuse, keepalive and closing
+while a transfer is active are covered by unit/integration tests.
 
 ### 13. Stat / ListDir cache · M
 For a file-browser UI, walking the same tree repeatedly is common. Add
