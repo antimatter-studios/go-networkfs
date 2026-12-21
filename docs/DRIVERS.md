@@ -56,7 +56,7 @@ signatures. Practical notes beyond the types:
 - **Paths** are "/-rooted logical paths like `/foo/bar.txt`. The driver
   is responsible for joining them to the mount's `root` config before
   sending them upstream.
-- **`Mount(mountID, config)`** is the only place to read config. Missing
+- **`Mount(config)`** is the only place to read config. Missing
   required keys return `&api.DriverError{Code: 1x, Message: "..."}`.
   Don't panic on bad input.
 - **`Stat` and `ListDir`** must correctly classify files vs. directories

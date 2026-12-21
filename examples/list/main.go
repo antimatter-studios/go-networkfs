@@ -49,12 +49,12 @@ func main() {
 
 	cfg := parseCSV(*cfgStr)
 
-	if err := drv.Mount(context.Background(), 1, cfg); err != nil {
+	if err := drv.Mount(context.Background(), cfg); err != nil {
 		log.Fatalf("mount: %v", err)
 	}
-	defer drv.Unmount(context.Background(), 1)
+	defer drv.Unmount(context.Background())
 
-	entries, err := drv.ListDir(context.Background(), 1, *path)
+	entries, err := drv.ListDir(context.Background(), *path)
 	if err != nil {
 		log.Fatalf("list: %v", err)
 	}

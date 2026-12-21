@@ -366,7 +366,7 @@ func (m *sftpMount) dirReader() (*dirReader, error) {
 // ListDirFunc implements api.DirStreamer: the directory is read one READDIR
 // answer at a time. A connection lost before the directory is open is made
 // again; one lost later fails the listing, which cannot resume where it was.
-func (d *SFTPDriver) ListDirFunc(ctx context.Context, mountID int, dir string, yield func(api.FileInfo) error) error {
+func (d *SFTPDriver) ListDirFunc(ctx context.Context, dir string, yield func(api.FileInfo) error) error {
 	m, release := d.mounts.Acquire()
 	if m == nil {
 		return api.ErrNotConnected

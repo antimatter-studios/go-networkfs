@@ -70,19 +70,17 @@ with a deadline configured by `deadline_ms` in the mount config,
 code `4` when it expires. Tests cancel blocked `Stat`, `ListDir` and
 `OpenFile` calls against an httptest server.
 
-### 5. Reconcile "one driver per mount" vs. the interface signature · S
-`ftpDriver` stores `client`, `host`, `rootPath` as instance fields, so it
-can only serve one mount. But every method still takes `mountID`. The
-`MountManager` already picks one driver per mount, so `mountID` is dead
-weight.
+### 5. Reconcile "one driver per mount" vs. the interface signature · S — DONE
+`mountID` is dropped from the driver boundary: `api.Driver`, the eight
+drivers, their optional capabilities (`Thumbnailer`, `ConditionalDriver`,
+`DirStreamer`), the Go helpers and the cgo dispatcher use the driver
+instance selected by `MountManager`, which owns the ID-to-driver table.
+Each driver instance still serves one mount; the C ABI entrypoints keep
+their public `mount_id` signatures.
 
-**Pick one:**
-- Drop `mountID` from the interface and let `MountManager` own the map
-  (cleanest — removes the parameter everywhere).
-- Keep `mountID` and make drivers hold `map[int]*session` internally
-  (better if we ever want connection sharing across mounts).
-
-I'd drop it.
+**Decision:** drop `mountID` from the interface and let `MountManager` own
+the map (the roadmap recommendation), rather than making drivers hold
+`map[int]*session` internally.
 
 ### 6. The `DriverError` value-vs-pointer trap · S
 `Error()` has a pointer receiver, so `return api.DriverError{…}` silently

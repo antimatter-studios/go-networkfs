@@ -177,7 +177,7 @@ func (m *webdavMount) statContext(ctx context.Context, full string) (api.FileInf
 // ListDirFunc implements api.DirStreamer. The request stays open while yield
 // runs, so a server that gives up on a slow reader ends the listing with an
 // error.
-func (d *WebDAVDriver) ListDirFunc(ctx context.Context, mountID int, path string, yield func(api.FileInfo) error) error {
+func (d *WebDAVDriver) ListDirFunc(ctx context.Context, path string, yield func(api.FileInfo) error) error {
 	m, release := d.mounts.Acquire()
 	if m == nil {
 		return api.ErrNotConnected

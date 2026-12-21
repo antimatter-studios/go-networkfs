@@ -46,7 +46,7 @@ func open(data string, end, closeErr error) (io.ReadCloser, error) {
 
 // OpenFile serves /whole and /empty; /cut-short and /broken fail after three
 // bytes, /bad-close fails when closed, and anything else cannot be opened.
-func (d *Driver) OpenFile(_ context.Context, _ int, path string) (io.ReadCloser, error) {
+func (d *Driver) OpenFile(_ context.Context, path string) (io.ReadCloser, error) {
 	switch path {
 	case "/whole":
 		return open(Contents, io.EOF, nil)
@@ -84,7 +84,7 @@ func (w *writer) Close() error { return w.closeErr }
 // CreateFile accepts /whole; /bad-write fails the write, /short-write takes
 // half of it, /bad-close fails when closed -- where a staged upload is
 // rejected -- and anything else cannot be created.
-func (d *Driver) CreateFile(_ context.Context, _ int, path string) (io.WriteCloser, error) {
+func (d *Driver) CreateFile(_ context.Context, path string) (io.WriteCloser, error) {
 	switch path {
 	case "/whole":
 		return &writer{driver: d}, nil

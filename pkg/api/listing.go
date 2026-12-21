@@ -30,20 +30,20 @@ import (
 //
 // yield may use the driver, the same directory's children included.
 type DirStreamer interface {
-	ListDirFunc(ctx context.Context, mountID int, path string, yield func(FileInfo) error) error
+	ListDirFunc(ctx context.Context, path string, yield func(FileInfo) error) error
 }
 
 // ListDirFunc lists the directory at path to yield, under DirStreamer's
 // contract. A driver that is not a DirStreamer is listed whole with ListDir
 // and then yielded: the same entries, but all of them in memory.
-func ListDirFunc(ctx context.Context, driver Driver, mountID int, path string, yield func(FileInfo) error) error {
+func ListDirFunc(ctx context.Context, driver Driver, path string, yield func(FileInfo) error) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
 	if streamer, ok := driver.(DirStreamer); ok {
-		return streamer.ListDirFunc(ctx, mountID, path, yield)
+		return streamer.ListDirFunc(ctx, path, yield)
 	}
-	entries, err := driver.ListDir(ctx, mountID, path)
+	entries, err := driver.ListDir(ctx, path)
 	if err != nil {
 		return err
 	}
@@ -107,11 +107,11 @@ func (m *MountManager) OpenListing(mountID int, path string) (*Listing, error) {
 		cancel()
 		return nil, ErrTransferEnded
 	}
-	go l.produce(ctx, entry.driver, mountID, path)
+	go l.produce(ctx, entry.driver, path)
 	return l, nil
 }
 
-func (l *Listing) produce(ctx context.Context, driver Driver, mountID int, path string) {
+func (l *Listing) produce(ctx context.Context, driver Driver, path string) {
 	defer close(l.entries)
 	defer func() {
 		// A panic here would take the host process with it.
@@ -119,7 +119,7 @@ func (l *Listing) produce(ctx context.Context, driver Driver, mountID int, path 
 			l.failure = fmt.Errorf("panic while listing: %v", r)
 		}
 	}()
-	l.failure = ListDirFunc(ctx, driver, mountID, path, func(entry FileInfo) error {
+	l.failure = ListDirFunc(ctx, driver, path, func(entry FileInfo) error {
 		select {
 		case l.entries <- entry:
 			return nil

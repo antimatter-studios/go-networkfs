@@ -17,23 +17,23 @@ type connection struct {
 	api.Driver
 	busy     atomic.Int32
 	overlaps atomic.Int32
-	current  atomic.Int32 // 0 once unmounted
+	current  atomic.Bool // false once unmounted
 }
 
-func (c *connection) change(to int) {
+func (c *connection) change(connected bool) {
 	if c.busy.Add(1) > 1 {
 		c.overlaps.Add(1)
 	}
-	c.current.Store(int32(to))
+	c.current.Store(connected)
 	time.Sleep(5 * time.Millisecond)
 	c.busy.Add(-1)
 }
 
-func (c *connection) Mount(_ context.Context, id int, _ map[string]string) error {
-	c.change(id)
+func (c *connection) Mount(_ context.Context, _ map[string]string) error {
+	c.change(true)
 	return nil
 }
-func (c *connection) Unmount(context.Context, int) error { c.change(0); return nil }
+func (c *connection) Unmount(context.Context) error { c.change(false); return nil }
 
 // ConcurrentMounts checks that mounts and unmounts of an archive take turns,
 // so that the only mount ID its transfers open on is the one its connection
@@ -63,11 +63,18 @@ func ConcurrentMounts[I ~int32, E any, R ~int32](
 	if n := c.overlaps.Load(); n != 0 {
 		t.Errorf("%d mounts or unmounts ran beside another", n)
 	}
+	attached := 0
 	for id := 1; id <= callers; id++ {
 		_, release, ok := mounts.Acquire(id)
 		release()
-		if connected := int(c.current.Load()) == id; ok != connected {
-			t.Errorf("mount %d is attached: %v, connected: %v", id, ok, connected)
+		if ok {
+			attached++
 		}
+	}
+	if attached > 1 {
+		t.Errorf("%d mounts are attached after concurrent mounts", attached)
+	}
+	if connected := c.current.Load(); connected != (attached != 0) {
+		t.Errorf("connected: %v, attached mounts: %d", connected, attached)
 	}
 }

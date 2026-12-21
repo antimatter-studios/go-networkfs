@@ -6,13 +6,13 @@ import (
 	"io"
 )
 
-func WriteFile(driver Driver, mountID int, path string, data []byte) error {
-	return WriteFileContext(context.Background(), driver, mountID, path, data)
+func WriteFile(driver Driver, path string, data []byte) error {
+	return WriteFileContext(context.Background(), driver, path, data)
 }
 
 // WriteFileContext is WriteFile with a context passed to the driver.
-func WriteFileContext(ctx context.Context, driver Driver, mountID int, path string, data []byte) error {
-	writer, err := driver.CreateFile(ctx, mountID, path)
+func WriteFileContext(ctx context.Context, driver Driver, path string, data []byte) error {
+	writer, err := driver.CreateFile(ctx, path)
 	if err != nil {
 		return err
 	}

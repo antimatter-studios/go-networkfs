@@ -155,7 +155,7 @@ func webdav_stat(mountID C.int, path *C.char, outJSON **C.char) C.int {
 		return 1
 	}
 	defer release()
-	info, err := driver.Stat(context.Background(), int(mountID), stringFromC(path))
+	info, err := driver.Stat(context.Background(), stringFromC(path))
 	if err != nil {
 		setOutString(outJSON, C.GoString(errorToC(err)))
 		return 1
@@ -174,7 +174,7 @@ func webdav_listdir(mountID C.int, path *C.char, outJSON **C.char) C.int {
 		return 1
 	}
 	defer release()
-	entries, err := driver.ListDir(context.Background(), int(mountID), stringFromC(path))
+	entries, err := driver.ListDir(context.Background(), stringFromC(path))
 	if err != nil {
 		setOutString(outJSON, C.GoString(errorToC(err)))
 		return 1
@@ -200,7 +200,7 @@ func webdav_openfile(mountID C.int, path *C.char, out *C.ByteSlice) C.int {
 		return 1
 	}
 	defer release()
-	reader, err := driver.OpenFile(context.Background(), int(mountID), stringFromC(path))
+	reader, err := driver.OpenFile(context.Background(), stringFromC(path))
 	if err != nil {
 		return 1
 	}
@@ -235,7 +235,7 @@ func webdav_writefile(mountID C.int, path *C.char, data C.ByteSlice) C.int {
 		return 1
 	}
 	defer release()
-	if err := api.WriteFile(driver, int(mountID), stringFromC(path), goData); err != nil {
+	if err := api.WriteFile(driver, stringFromC(path), goData); err != nil {
 		return 1
 	}
 	return 0
@@ -248,7 +248,7 @@ func webdav_mkdir(mountID C.int, path *C.char) C.int {
 		return 1
 	}
 	defer release()
-	if err := driver.Mkdir(context.Background(), int(mountID), stringFromC(path)); err != nil {
+	if err := driver.Mkdir(context.Background(), stringFromC(path)); err != nil {
 		return 1
 	}
 	return 0
@@ -261,7 +261,7 @@ func webdav_remove(mountID C.int, path *C.char) C.int {
 		return 1
 	}
 	defer release()
-	if err := driver.Remove(context.Background(), int(mountID), stringFromC(path)); err != nil {
+	if err := driver.Remove(context.Background(), stringFromC(path)); err != nil {
 		return 1
 	}
 	return 0
@@ -274,7 +274,7 @@ func webdav_rename(mountID C.int, oldPath *C.char, newPath *C.char) C.int {
 		return 1
 	}
 	defer release()
-	if err := driver.Rename(context.Background(), int(mountID), stringFromC(oldPath), stringFromC(newPath)); err != nil {
+	if err := driver.Rename(context.Background(), stringFromC(oldPath), stringFromC(newPath)); err != nil {
 		return 1
 	}
 	return 0
@@ -333,7 +333,7 @@ func webdav_writefile_if(mountID C.int, path *C.char, data C.ByteSlice, revision
 		return conditionalFailed
 	}
 	defer release()
-	return conditionalStatus(api.WriteFileIfMatch(driver, int(mountID), stringFromC(path), stringFromC(revision), goData))
+	return conditionalStatus(api.WriteFileIfMatch(driver, stringFromC(path), stringFromC(revision), goData))
 }
 
 // Writes exactly as webdav_writefile_if does, and on success sets *newRevision
@@ -363,7 +363,7 @@ func webdav_writefile_if_revision(mountID C.int, path *C.char, data C.ByteSlice,
 		return conditionalFailed
 	}
 	defer release()
-	created, err := api.WriteFileIfMatchRevision(driver, int(mountID), stringFromC(path), stringFromC(revision), goData)
+	created, err := api.WriteFileIfMatchRevision(driver, stringFromC(path), stringFromC(revision), goData)
 	if err == nil && created != "" && newRevision != nil {
 		*newRevision = C.CString(created)
 	}
@@ -380,7 +380,7 @@ func webdav_remove_if(mountID C.int, path *C.char, revision *C.char) C.int {
 		return conditionalFailed
 	}
 	defer release()
-	return conditionalStatus(api.RemoveIfMatch(driver, int(mountID), stringFromC(path), stringFromC(revision)))
+	return conditionalStatus(api.RemoveIfMatch(driver, stringFromC(path), stringFromC(revision)))
 }
 
 // Moves oldPath to newPath only if oldPath is at oldRevision, which may not be
@@ -394,7 +394,7 @@ func webdav_rename_if(mountID C.int, oldPath *C.char, newPath *C.char, oldRevisi
 		return conditionalFailed
 	}
 	defer release()
-	return conditionalStatus(api.RenameIfMatch(driver, int(mountID), stringFromC(oldPath), stringFromC(newPath),
+	return conditionalStatus(api.RenameIfMatch(driver, stringFromC(oldPath), stringFromC(newPath),
 		stringFromC(oldRevision), stringFromC(newRevision)))
 }
 

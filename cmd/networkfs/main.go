@@ -233,7 +233,7 @@ func networkfs_stat(mountID C.int, path *C.char, outJSON **C.char) C.int {
 	defer release()
 	ctx, cancel := callContext(int(mountID))
 	defer cancel()
-	info, err := driver.Stat(ctx, int(mountID), stringFromC(path))
+	info, err := driver.Stat(ctx, stringFromC(path))
 	if err != nil {
 		setOutString(outJSON, C.GoString(errorToC(err)))
 		return contextStatus(err)
@@ -254,7 +254,7 @@ func networkfs_listdir(mountID C.int, path *C.char, outJSON **C.char) C.int {
 	defer release()
 	ctx, cancel := callContext(int(mountID))
 	defer cancel()
-	entries, err := driver.ListDir(ctx, int(mountID), stringFromC(path))
+	entries, err := driver.ListDir(ctx, stringFromC(path))
 	if err != nil {
 		setOutString(outJSON, C.GoString(errorToC(err)))
 		return contextStatus(err)
@@ -290,7 +290,7 @@ func networkfs_openfile(mountID C.int, path *C.char, out *C.ByteSlice) C.int {
 	defer release()
 	ctx, cancel := callContext(int(mountID))
 	defer cancel()
-	reader, err := driver.OpenFile(ctx, int(mountID), stringFromC(path))
+	reader, err := driver.OpenFile(ctx, stringFromC(path))
 	if err != nil {
 		return contextStatus(err)
 	}
@@ -327,7 +327,7 @@ func networkfs_writefile(mountID C.int, path *C.char, data C.ByteSlice) C.int {
 	defer release()
 	ctx, cancel := callContext(int(mountID))
 	defer cancel()
-	if err := api.WriteFileContext(ctx, driver, int(mountID), stringFromC(path), goData); err != nil {
+	if err := api.WriteFileContext(ctx, driver, stringFromC(path), goData); err != nil {
 		return 1
 	}
 	return 0
@@ -342,7 +342,7 @@ func networkfs_mkdir(mountID C.int, path *C.char) C.int {
 	defer release()
 	ctx, cancel := callContext(int(mountID))
 	defer cancel()
-	if err := driver.Mkdir(ctx, int(mountID), stringFromC(path)); err != nil {
+	if err := driver.Mkdir(ctx, stringFromC(path)); err != nil {
 		return contextStatus(err)
 	}
 	return 0
@@ -357,7 +357,7 @@ func networkfs_remove(mountID C.int, path *C.char) C.int {
 	defer release()
 	ctx, cancel := callContext(int(mountID))
 	defer cancel()
-	if err := driver.Remove(ctx, int(mountID), stringFromC(path)); err != nil {
+	if err := driver.Remove(ctx, stringFromC(path)); err != nil {
 		return contextStatus(err)
 	}
 	return 0
@@ -372,7 +372,7 @@ func networkfs_rename(mountID C.int, oldPath *C.char, newPath *C.char) C.int {
 	defer release()
 	ctx, cancel := callContext(int(mountID))
 	defer cancel()
-	if err := driver.Rename(ctx, int(mountID), stringFromC(oldPath), stringFromC(newPath)); err != nil {
+	if err := driver.Rename(ctx, stringFromC(oldPath), stringFromC(newPath)); err != nil {
 		return contextStatus(err)
 	}
 	return 0
@@ -431,7 +431,7 @@ func networkfs_writefile_if(mountID C.int, path *C.char, data C.ByteSlice, revis
 		return conditionalFailed
 	}
 	defer release()
-	return conditionalStatus(api.WriteFileIfMatch(driver, int(mountID), stringFromC(path), stringFromC(revision), goData))
+	return conditionalStatus(api.WriteFileIfMatch(driver, stringFromC(path), stringFromC(revision), goData))
 }
 
 // Writes exactly as networkfs_writefile_if does, and on success sets *newRevision
@@ -461,7 +461,7 @@ func networkfs_writefile_if_revision(mountID C.int, path *C.char, data C.ByteSli
 		return conditionalFailed
 	}
 	defer release()
-	created, err := api.WriteFileIfMatchRevision(driver, int(mountID), stringFromC(path), stringFromC(revision), goData)
+	created, err := api.WriteFileIfMatchRevision(driver, stringFromC(path), stringFromC(revision), goData)
 	if err == nil && created != "" && newRevision != nil {
 		*newRevision = C.CString(created)
 	}
@@ -478,7 +478,7 @@ func networkfs_remove_if(mountID C.int, path *C.char, revision *C.char) C.int {
 		return conditionalFailed
 	}
 	defer release()
-	return conditionalStatus(api.RemoveIfMatch(driver, int(mountID), stringFromC(path), stringFromC(revision)))
+	return conditionalStatus(api.RemoveIfMatch(driver, stringFromC(path), stringFromC(revision)))
 }
 
 // Moves oldPath to newPath only if oldPath is at oldRevision, which may not be
@@ -492,7 +492,7 @@ func networkfs_rename_if(mountID C.int, oldPath *C.char, newPath *C.char, oldRev
 		return conditionalFailed
 	}
 	defer release()
-	return conditionalStatus(api.RenameIfMatch(driver, int(mountID), stringFromC(oldPath), stringFromC(newPath),
+	return conditionalStatus(api.RenameIfMatch(driver, stringFromC(oldPath), stringFromC(newPath),
 		stringFromC(oldRevision), stringFromC(newRevision)))
 }
 
@@ -531,7 +531,7 @@ func networkfs_get_thumbnail(mountID C.int, path *C.char, sizePx C.int,
 		setOutString(outErr, "driver does not support thumbnails")
 		return 2
 	}
-	data, err := t.GetThumbnail(ctx, int(mountID), stringFromC(path), int(sizePx))
+	data, err := t.GetThumbnail(ctx, stringFromC(path), int(sizePx))
 	if err != nil {
 		setOutString(outErr, err.Error())
 		return 3

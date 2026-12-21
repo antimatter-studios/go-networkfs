@@ -102,7 +102,7 @@ func (d *FTPDriver) CheckConfig(config map[string]string) error {
 // The mount-time rootPath check is load-bearing: without it, a bad
 // root would only surface on the first listDir() call, which the
 // FileProvider shell catches and turns back into a generic error.
-func (d *FTPDriver) mount(mountID int, config map[string]string) error {
+func (d *FTPDriver) mount(config map[string]string) error {
 	if err := d.CheckConfig(config); err != nil {
 		return err
 	}
@@ -291,7 +291,7 @@ func (d *FTPDriver) CancelWaits() {
 }
 
 // Unmount closes FTP connection
-func (d *FTPDriver) unmount(mountID int) error {
+func (d *FTPDriver) unmount() error {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	d.CancelWaits()
@@ -360,7 +360,7 @@ func (d *FTPDriver) reconnect(failed *pool) (*pool, error) {
 // trusts a single entry whose name matches, which a lenient server can answer
 // with a directory entry for a file. A directory answer is checked against the
 // parent listing, which names the entry's real type and size.
-func (d *FTPDriver) stat(mountID int, path string) (api.FileInfo, error) {
+func (d *FTPDriver) stat(path string) (api.FileInfo, error) {
 	client, rootPath := d.current()
 	if client == nil {
 		return api.FileInfo{}, api.ErrNotConnected
@@ -435,7 +435,7 @@ func fileInfoFrom(fi os.FileInfo, path string) api.FileInfo {
 }
 
 // ListDir returns directory entries
-func (d *FTPDriver) listdir(mountID int, path string) ([]api.FileInfo, error) {
+func (d *FTPDriver) listdir(path string) ([]api.FileInfo, error) {
 	client, rootPath := d.current()
 	if client == nil {
 		return nil, api.ErrNotConnected
@@ -471,7 +471,7 @@ func (d *FTPDriver) listdir(mountID int, path string) ([]api.FileInfo, error) {
 }
 
 // OpenFile returns a reader for file contents
-func (d *FTPDriver) openfile(mountID int, path string) (io.ReadCloser, error) {
+func (d *FTPDriver) openfile(path string) (io.ReadCloser, error) {
 	client, rootPath := d.current()
 	if client == nil {
 		return nil, api.ErrNotConnected
@@ -586,7 +586,7 @@ func (w *ftpWriter) Close() error {
 	return w.err
 }
 
-func (d *FTPDriver) createfile(mountID int, path string) (io.WriteCloser, error) {
+func (d *FTPDriver) createfile(path string) (io.WriteCloser, error) {
 	client, rootPath := d.current()
 	if client == nil {
 		return nil, api.ErrNotConnected
@@ -610,7 +610,7 @@ func (d *FTPDriver) createfile(mountID int, path string) (io.WriteCloser, error)
 }
 
 // Mkdir creates a directory
-func (d *FTPDriver) mkdir(mountID int, path string) error {
+func (d *FTPDriver) mkdir(path string) error {
 	client, rootPath := d.current()
 	if client == nil {
 		return api.ErrNotConnected
@@ -623,7 +623,7 @@ func (d *FTPDriver) mkdir(mountID int, path string) error {
 }
 
 // Remove deletes a file or directory
-func (d *FTPDriver) remove(mountID int, path string) error {
+func (d *FTPDriver) remove(path string) error {
 	client, rootPath := d.current()
 	if client == nil {
 		return api.ErrNotConnected
@@ -646,7 +646,7 @@ func (d *FTPDriver) remove(mountID int, path string) error {
 }
 
 // Rename moves/renames a file
-func (d *FTPDriver) rename(mountID int, oldPath, newPath string) error {
+func (d *FTPDriver) rename(oldPath, newPath string) error {
 	client, rootPath := d.current()
 	if client == nil {
 		return api.ErrNotConnected
@@ -663,38 +663,38 @@ func (d *FTPDriver) rename(mountID int, oldPath, newPath string) error {
 // Context-aware api.Driver methods; each delegates the blocking call and
 // returns as soon as the context is cancelled.
 
-func (d *FTPDriver) Mount(ctx context.Context, mountID int, config map[string]string) error {
-	return api.AwaitErr(ctx, func() error { return d.mount(mountID, config) })
+func (d *FTPDriver) Mount(ctx context.Context, config map[string]string) error {
+	return api.AwaitErr(ctx, func() error { return d.mount(config) })
 }
 
-func (d *FTPDriver) Unmount(ctx context.Context, mountID int) error {
-	return api.AwaitErr(ctx, func() error { return d.unmount(mountID) })
+func (d *FTPDriver) Unmount(ctx context.Context) error {
+	return api.AwaitErr(ctx, func() error { return d.unmount() })
 }
 
-func (d *FTPDriver) Stat(ctx context.Context, mountID int, path string) (api.FileInfo, error) {
-	return api.Await(ctx, func() (api.FileInfo, error) { return d.stat(mountID, path) })
+func (d *FTPDriver) Stat(ctx context.Context, path string) (api.FileInfo, error) {
+	return api.Await(ctx, func() (api.FileInfo, error) { return d.stat(path) })
 }
 
-func (d *FTPDriver) ListDir(ctx context.Context, mountID int, path string) ([]api.FileInfo, error) {
-	return api.Await(ctx, func() ([]api.FileInfo, error) { return d.listdir(mountID, path) })
+func (d *FTPDriver) ListDir(ctx context.Context, path string) ([]api.FileInfo, error) {
+	return api.Await(ctx, func() ([]api.FileInfo, error) { return d.listdir(path) })
 }
 
-func (d *FTPDriver) OpenFile(ctx context.Context, mountID int, path string) (io.ReadCloser, error) {
-	return api.Await(ctx, func() (io.ReadCloser, error) { return d.openfile(mountID, path) })
+func (d *FTPDriver) OpenFile(ctx context.Context, path string) (io.ReadCloser, error) {
+	return api.Await(ctx, func() (io.ReadCloser, error) { return d.openfile(path) })
 }
 
-func (d *FTPDriver) CreateFile(ctx context.Context, mountID int, path string) (io.WriteCloser, error) {
-	return api.Await(ctx, func() (io.WriteCloser, error) { return d.createfile(mountID, path) })
+func (d *FTPDriver) CreateFile(ctx context.Context, path string) (io.WriteCloser, error) {
+	return api.Await(ctx, func() (io.WriteCloser, error) { return d.createfile(path) })
 }
 
-func (d *FTPDriver) Mkdir(ctx context.Context, mountID int, path string) error {
-	return api.AwaitErr(ctx, func() error { return d.mkdir(mountID, path) })
+func (d *FTPDriver) Mkdir(ctx context.Context, path string) error {
+	return api.AwaitErr(ctx, func() error { return d.mkdir(path) })
 }
 
-func (d *FTPDriver) Remove(ctx context.Context, mountID int, path string) error {
-	return api.AwaitErr(ctx, func() error { return d.remove(mountID, path) })
+func (d *FTPDriver) Remove(ctx context.Context, path string) error {
+	return api.AwaitErr(ctx, func() error { return d.remove(path) })
 }
 
-func (d *FTPDriver) Rename(ctx context.Context, mountID int, oldPath, newPath string) error {
-	return api.AwaitErr(ctx, func() error { return d.rename(mountID, oldPath, newPath) })
+func (d *FTPDriver) Rename(ctx context.Context, oldPath, newPath string) error {
+	return api.AwaitErr(ctx, func() error { return d.rename(oldPath, newPath) })
 }

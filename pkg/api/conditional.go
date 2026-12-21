@@ -56,17 +56,17 @@ type ConditionalDriver interface {
 	// An empty revision requires that nothing exist at path, so a new file is
 	// created and an existing one is never replaced. A driver that can report
 	// the revision of the state Close wrote returns a RevisionWriter.
-	CreateFileIfMatch(mountID int, path, revision string) (io.WriteCloser, error)
+	CreateFileIfMatch(path, revision string) (io.WriteCloser, error)
 
 	// RemoveIfMatch removes the file or directory at path only if it is still
 	// at revision. revision may not be empty.
-	RemoveIfMatch(mountID int, path, revision string) error
+	RemoveIfMatch(path, revision string) error
 
 	// RenameIfMatch moves oldPath to newPath only if oldPath is still at
 	// oldRevision, which may not be empty. An empty newRevision requires that
 	// nothing exist at newPath; a non-empty one requires that newPath exist at
 	// that revision, and the move then replaces it.
-	RenameIfMatch(mountID int, oldPath, newPath, oldRevision, newRevision string) error
+	RenameIfMatch(oldPath, newPath, oldRevision, newRevision string) error
 }
 
 // RevisionWriter is the writer CreateFileIfMatch returns when its driver can
@@ -99,8 +99,8 @@ var (
 // exists there). It returns ErrConditionNotSupported, having sent nothing,
 // when the driver cannot enforce the condition. WriteFileIfMatchRevision is
 // the same write, and also returns the revision it created.
-func WriteFileIfMatch(driver Driver, mountID int, path, revision string, data []byte) error {
-	_, err := WriteFileIfMatchRevision(driver, mountID, path, revision, data)
+func WriteFileIfMatch(driver Driver, path, revision string, data []byte) error {
+	_, err := WriteFileIfMatchRevision(driver, path, revision, data)
 	return err
 }
 
@@ -108,12 +108,12 @@ func WriteFileIfMatch(driver Driver, mountID int, path, revision string, data []
 // revision of the state the write created: the revision to hand the next
 // conditional write. It is "" when the driver cannot establish it (see the
 // package notes above ConditionalDriver), and always "" with an error.
-func WriteFileIfMatchRevision(driver Driver, mountID int, path, revision string, data []byte) (string, error) {
+func WriteFileIfMatchRevision(driver Driver, path, revision string, data []byte) (string, error) {
 	conditional, ok := driver.(ConditionalDriver)
 	if !ok {
 		return "", ErrConditionNotSupported
 	}
-	writer, err := conditional.CreateFileIfMatch(mountID, path, revision)
+	writer, err := conditional.CreateFileIfMatch(path, revision)
 	if err != nil {
 		return "", err
 	}
@@ -131,22 +131,22 @@ func WriteFileIfMatchRevision(driver Driver, mountID int, path, revision string,
 }
 
 // RemoveIfMatch removes path through driver only if it is still at revision.
-func RemoveIfMatch(driver Driver, mountID int, path, revision string) error {
+func RemoveIfMatch(driver Driver, path, revision string) error {
 	conditional, ok := driver.(ConditionalDriver)
 	if !ok {
 		return ErrConditionNotSupported
 	}
-	return conditional.RemoveIfMatch(mountID, path, revision)
+	return conditional.RemoveIfMatch(path, revision)
 }
 
 // RenameIfMatch moves oldPath to newPath through driver under the conditions
 // ConditionalDriver.RenameIfMatch describes.
-func RenameIfMatch(driver Driver, mountID int, oldPath, newPath, oldRevision, newRevision string) error {
+func RenameIfMatch(driver Driver, oldPath, newPath, oldRevision, newRevision string) error {
 	conditional, ok := driver.(ConditionalDriver)
 	if !ok {
 		return ErrConditionNotSupported
 	}
-	return conditional.RenameIfMatch(mountID, oldPath, newPath, oldRevision, newRevision)
+	return conditional.RenameIfMatch(oldPath, newPath, oldRevision, newRevision)
 }
 
 // SameRevision reports whether revisions a and b name the same state of a

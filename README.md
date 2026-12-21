@@ -210,7 +210,7 @@ when they should land, not by theme.
 - [ ] FTP `CreateFile` streaming via `io.Pipe` (today buffers entire
       file in RAM until `Close`)
 - [x] `context.Context` end-to-end on the `api.Driver` interface
-- [ ] Drop `mountID` parameter (one driver per mount; redundant)
+- [x] Drop `mountID` parameter (one driver per mount; `MountManager` owns the ID)
 
 **P1 — drivers**
 - [x] Dropbox chunked upload sessions for files > 150 MB
@@ -491,9 +491,9 @@ In Go, `api.ListDirFunc` calls a function for each entry,
 `MountManager.OpenListing` pulls them in batches, and `pkg/fsutil` iterates:
 
 ```go
-for entry, err := range fsutil.Entries(ctx, driver, mountID, "/logs") { ... }
-for info, err := range fsutil.WalkSeq(ctx, driver, mountID, "/") { ... }
-for path, err := range fsutil.GlobSeq(ctx, driver, mountID, "/", "**/*.log") { ... }
+for entry, err := range fsutil.Entries(ctx, driver, "/logs") { ... }
+for info, err := range fsutil.WalkSeq(ctx, driver, "/") { ... }
+for path, err := range fsutil.GlobSeq(ctx, driver, "/", "**/*.log") { ... }
 ```
 
 - **Order** is the backend's. S3 merges objects and common prefixes into key
@@ -635,7 +635,7 @@ import (
 )
 
 driver, _ := api.GetDriver(1) // 1 = FTP
-driver.Mount(100, map[string]string{
+driver.Mount(context.Background(), map[string]string{
     "host": "ftp.example.com",
     "user": "admin",
     "pass": "secret",

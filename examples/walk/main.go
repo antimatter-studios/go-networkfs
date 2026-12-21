@@ -42,12 +42,12 @@ func main() {
 		log.Fatalf("no driver for type %d", *driverType)
 	}
 
-	if err := drv.Mount(context.Background(), 1, parseCSV(*cfgStr)); err != nil {
+	if err := drv.Mount(context.Background(), parseCSV(*cfgStr)); err != nil {
 		log.Fatalf("mount: %v", err)
 	}
-	defer drv.Unmount(context.Background(), 1)
+	defer drv.Unmount(context.Background())
 
-	err := fsutil.Walk(drv, 1, *root, func(path string, info api.FileInfo, err error) error {
+	err := fsutil.Walk(drv, *root, func(path string, info api.FileInfo, err error) error {
 		if err != nil {
 			log.Printf("walk error at %s: %v", path, err)
 			return nil // keep walking peers
