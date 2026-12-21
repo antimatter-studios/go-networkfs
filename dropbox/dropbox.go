@@ -14,6 +14,7 @@ import (
 	"io"
 	"net/http"
 	"regexp"
+	"strconv"
 	"strings"
 
 	"github.com/antimatter-studios/go-networkfs/internal/bodylimit"
@@ -36,6 +37,15 @@ var invalidGrantField = regexp.MustCompile(`"error"\s*:\s*"invalid_grant"`)
 // Driver type ID - must match dispatcher registry
 const DriverTypeID = 4
 
+// Upload limits and defaults. Dropbox's single /files/upload request accepts
+// files up to 150 MiB; above that the driver uses a sequential upload session.
+// Each session request carries at most uploadChunkSize bytes except the last,
+// which may be smaller.
+const (
+	defaultUploadThreshold = 150 << 20
+	defaultUploadChunkSize = 8 << 20
+)
+
 func init() {
 	// Register this driver with the global registry
 	api.RegisterDriver(DriverTypeID, func() api.Driver {
@@ -51,7 +61,26 @@ type DropboxDriver struct {
 // dropboxMount is one mount. A call reads the driver's current mount once and stays on
 // it, and an upload stays on it until it is closed.
 type dropboxMount struct {
-	client files.Client
+	client          files.Client
+	uploadThreshold int64
+	uploadChunkSize int64
+}
+
+// uploadByteConfig reads an optional positive byte count from config,
+// falling back to fallback when the key is absent.
+func uploadByteConfig(config map[string]string, key string, fallback int64) (int64, error) {
+	raw := strings.TrimSpace(config[key])
+	if raw == "" {
+		return fallback, nil
+	}
+	n, err := strconv.ParseInt(raw, 10, 64)
+	if err != nil || n <= 0 {
+		return 0, &api.DriverError{
+			Code:    10,
+			Message: fmt.Sprintf("config %s must be a positive byte count, got %q", key, raw),
+		}
+	}
+	return n, nil
 }
 
 // Name returns the driver identifier
@@ -110,6 +139,14 @@ func (d *DropboxDriver) Mount(mountID int, config map[string]string) error {
 	if err := d.CheckConfig(config); err != nil {
 		return err
 	}
+	threshold, err := uploadByteConfig(config, "upload_threshold", defaultUploadThreshold)
+	if err != nil {
+		return err
+	}
+	chunkSize, err := uploadByteConfig(config, "upload_chunk_size", defaultUploadChunkSize)
+	if err != nil {
+		return err
+	}
 	appKey := config["app_key"]
 	refreshToken := config["refresh_token"]
 	legacyToken := config["access_token"]
@@ -142,7 +179,11 @@ func (d *DropboxDriver) Mount(mountID int, config map[string]string) error {
 			LogLevel: dbx.LogInfo,
 		}
 		applyAPIBase(&cfg, config["api_base_url"])
-		d.mounts.Replace(&dropboxMount{client: files.New(cfg)}, stats, nil, pool.Retire)
+		d.mounts.Replace(&dropboxMount{
+			client:          files.New(cfg),
+			uploadThreshold: threshold,
+			uploadChunkSize: chunkSize,
+		}, stats, nil, pool.Retire)
 		return nil
 	}
 
@@ -155,7 +196,11 @@ func (d *DropboxDriver) Mount(mountID int, config map[string]string) error {
 		LogLevel: dbx.LogInfo,
 	}
 	applyAPIBase(&cfg, config["api_base_url"])
-	d.mounts.Replace(&dropboxMount{client: files.New(cfg)}, stats, nil, pool.Retire)
+	d.mounts.Replace(&dropboxMount{
+		client:          files.New(cfg),
+		uploadThreshold: threshold,
+		uploadChunkSize: chunkSize,
+	}, stats, nil, pool.Retire)
 	return nil
 }
 
@@ -379,11 +424,64 @@ func (w *dropboxWriter) Close() error {
 	}
 	w.closed = true
 	return w.buf.Finish(func(data *io.SectionReader) error {
+		threshold := w.mount.uploadThreshold
+		if threshold <= 0 {
+			threshold = defaultUploadThreshold
+		}
+		if data.Size() > threshold {
+			return w.mount.uploadSession(w.path, data)
+		}
 		arg := files.NewUploadArg(dbxPath(w.path))
 		arg.Mode.Tag = "overwrite"
 		_, err := w.mount.client.Upload(arg, &uploadBody{data})
 		return wrapDbxError(err)
 	})
+}
+
+// uploadSession sends a large file through a sequential Dropbox upload
+// session: the first chunk starts the session, every middle chunk is appended
+// at its offset, and the last chunk finishes the session with overwrite mode.
+// A failed append or finish returns its error without finishing the session.
+// Dropbox has no cancel endpoint for upload sessions, so an unfinished
+// session is left uncommitted and expires on the provider side.
+func (m *dropboxMount) uploadSession(path string, data *io.SectionReader) error {
+	total := data.Size()
+	chunkSize := m.uploadChunkSize
+	if chunkSize <= 0 {
+		chunkSize = defaultUploadChunkSize
+	}
+
+	first := total
+	if first > chunkSize {
+		first = chunkSize
+	}
+	start, err := m.client.UploadSessionStart(files.NewUploadSessionStartArg(),
+		&uploadBody{io.NewSectionReader(data, 0, first)})
+	if err != nil {
+		return wrapDbxError(err)
+	}
+	if start == nil || start.SessionId == "" {
+		return fmt.Errorf("Dropbox API error: upload session start returned no session id")
+	}
+
+	offset := first
+	for total-offset > chunkSize {
+		arg := files.NewUploadSessionAppendArg(files.NewUploadSessionCursor(start.SessionId, uint64(offset)))
+		if err := m.client.UploadSessionAppendV2(arg,
+			&uploadBody{io.NewSectionReader(data, offset, chunkSize)}); err != nil {
+			return wrapDbxError(err)
+		}
+		offset += chunkSize
+	}
+
+	remaining := total - offset
+	commit := files.NewCommitInfo(dbxPath(path))
+	commit.Mode.Tag = "overwrite"
+	arg := files.NewUploadSessionFinishArg(
+		files.NewUploadSessionCursor(start.SessionId, uint64(offset)), commit)
+	_, err = m.client.UploadSessionFinish(arg,
+		&uploadBody{io.NewSectionReader(data, offset, remaining)})
+	return wrapDbxError(err)
 }
 
 func (d *DropboxDriver) CreateFile(mountID int, path string) (io.WriteCloser, error) {

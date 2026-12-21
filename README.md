@@ -14,7 +14,7 @@ licensed — see [LICENSE](LICENSE).
 | FTP | 1 | working | `github.com/jlaffaye/ftp` | active/passive, FTPS with system-root verification (`ftps_insecure` / `ftps_ca_file` opt-ins) |
 | SFTP | 2 | working | `pkg/sftp` + `x/crypto/ssh` | password + key auth, `known_hosts`, optional SSH agent |
 | SMB | 3 | working | `hirochachacha/go-smb2` | SMB2/3, NTLMv2, optional `domain` field |
-| Dropbox | 4 | working | `dropbox-sdk-go-unofficial/v6` | OAuth2 access token; thumbnails via `Thumbnailer`. Chunked upload sessions deferred (single-shot upload only) |
+| Dropbox | 4 | working | `dropbox-sdk-go-unofficial/v6` | OAuth2 (`app_key` + `refresh_token`, or legacy `access_token`); upload sessions above 150 MiB in 8 MiB chunks; thumbnails via `Thumbnailer` |
 | WebDAV | 5 | working | `studio-b12/gowebdav` | streaming uploads; `insecure` opt-in for self-signed |
 | Google Drive | 6 | working | stdlib (Drive v3 REST + OAuth2) | proactive + reactive (HTTP 401) token refresh |
 | S3 | 7 | working | `minio/minio-go/v7` | S3 + S3-compatible (MinIO, R2, Backblaze, etc.); `path_style`, `prefix`, `secure` knobs |
@@ -54,7 +54,7 @@ Passed to `Mount` as `map[string]string` (Go) or a JSON object (C ABI).
 | SFTP | `host`, `port`, `user`, `pass` or `private_key`; optional `use_ssh_agent`, `insecure_host_key`, `known_hosts` |
 | SMB | `host`, `share`, `user`, `pass`; optional `port`, `domain` |
 | WebDAV | `url` (or `host`+`port`+`path`), `user`, `pass`; optional `insecure` |
-| Dropbox | `access_token` (long-lived; refresh-token support is a follow-up) |
+| Dropbox | `app_key` + `refresh_token` (preferred) or `access_token`; optional `api_base_url`, `upload_threshold` (bytes, default 150 MiB), `upload_chunk_size` (bytes, default 8 MiB) |
 | GDrive | `client_id`, `client_secret`, `refresh_token` |
 | S3 | `endpoint`, `region`, `bucket`, `access_key_id`, `secret_access_key`; optional `secure`, `use_path_style`, `prefix` |
 | OneDrive | `client_id`, `refresh_token`; optional `client_secret` (empty for PKCE public client) |
@@ -81,6 +81,10 @@ Passed to `Mount` as `map[string]string` (Go) or a JSON object (C ABI).
   `io.WriteCloser` for SFTP / SMB / WebDAV / S3.
 - OneDrive `createUploadSession` for files larger than the simple PUT
   ceiling (chunked PUTs with `Content-Range`, retry per chunk).
+- Dropbox `upload_session` start/append/finish for files above
+  `upload_threshold` (150 MiB by default), sent in sequential
+  `upload_chunk_size` chunks (8 MiB by default); smaller files stay on
+  single-shot `/files/upload`.
 - Provider-native thumbnails via the `Thumbnailer` capability for
   Dropbox / Google Drive / OneDrive — never downloads the source file.
 - FTPS verifies against system roots by default (no silent
@@ -125,9 +129,6 @@ Passed to `Mount` as `map[string]string` (Go) or a JSON object (C ABI).
 
 ## What doesn't work
 
-- **Dropbox chunked upload sessions** — single-shot upload only. Files
-  larger than ~150 MB will fail Dropbox's API limit. Tracked in
-  CHANGELOG; no ETA.
 - **`context.Context` in the driver interface** — `api.Driver` methods
   don't take a `ctx`, so there's no way to cancel a hanging RETR or
   bound a `ListDir` from the caller side. The
@@ -206,7 +207,7 @@ when they should land, not by theme.
 - [ ] Drop `mountID` parameter (one driver per mount; redundant)
 
 **P1 — drivers**
-- [ ] Dropbox chunked upload sessions for files > 150 MB
+- [x] Dropbox chunked upload sessions for files > 150 MB
 - [ ] httptest fake for GDrive matching the Dropbox/OneDrive pattern
 - [ ] Auth-flow docs in `docs/DRIVERS.md` for GDrive / S3 / OneDrive
 

@@ -19,6 +19,8 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+
+	"github.com/antimatter-studios/go-networkfs/pkg/api"
 )
 
 // entry is one file or folder in the mock's memory.
@@ -30,7 +32,23 @@ type entry struct {
 	server string
 }
 
-// fakeDropbox serves the seven routes this driver uses, backed by a map keyed
+// fakeUploadSession is the server-side state of one upload session.
+type fakeUploadSession struct {
+	data     []byte
+	finished bool
+}
+
+// sessionCall records one upload-session request: its route, cursor offset,
+// body size, and for finish the committed path and write mode.
+type sessionCall struct {
+	route  string
+	offset uint64
+	size   int
+	path   string
+	mode   string
+}
+
+// fakeDropbox serves the routes this driver uses, backed by a map keyed
 // on the Dropbox path ("" is the root).
 type fakeDropbox struct {
 	t       *testing.T
@@ -38,11 +56,16 @@ type fakeDropbox struct {
 	files   map[string]*entry
 	calls   []string
 	failAll string // when set, every route answers with this error tag
+
+	sessions     map[string]*fakeUploadSession
+	nextSession  int
+	sessionCalls []sessionCall
+	failSession  string // "start", "append" or "finish": that route answers with an error
 }
 
 func newFakeDropbox(t *testing.T) *fakeDropbox {
 	t.Helper()
-	f := &fakeDropbox{t: t, files: map[string]*entry{}}
+	f := &fakeDropbox{t: t, files: map[string]*entry{}, sessions: map[string]*fakeUploadSession{}}
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
@@ -68,6 +91,12 @@ func newFakeDropbox(t *testing.T) *fakeDropbox {
 			f.move(w, r)
 		case strings.HasSuffix(r.URL.Path, "/files/download"):
 			f.download(w, r)
+		case strings.HasSuffix(r.URL.Path, "/files/upload_session/start"):
+			f.uploadSessionStart(w, r)
+		case strings.HasSuffix(r.URL.Path, "/files/upload_session/append_v2"):
+			f.uploadSessionAppend(w, r)
+		case strings.HasSuffix(r.URL.Path, "/files/upload_session/finish"):
+			f.uploadSessionFinish(w, r)
 		case strings.HasSuffix(r.URL.Path, "/files/upload"):
 			f.upload(w, r)
 		default:
@@ -218,18 +247,123 @@ func (f *fakeDropbox) upload(w http.ResponseWriter, r *http.Request) {
 	_, _ = io.WriteString(w, metaJSON(p, f.files[p]))
 }
 
-func mountFake(t *testing.T, f *fakeDropbox) *DropboxDriver {
+// sessionFailure answers a session route with the provider error tag that route
+// can return.
+func (f *fakeDropbox) sessionFailure(w http.ResponseWriter, tag string) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(http.StatusConflict)
+	fmt.Fprintf(w, `{"error_summary":%q,"error":{".tag":%q}}`, tag+"/...", tag)
+}
+
+func (f *fakeDropbox) sessionCursor(r *http.Request) (string, uint64) {
+	cursor, _ := f.arg(r)["cursor"].(map[string]interface{})
+	id, _ := cursor["session_id"].(string)
+	offset, _ := cursor["offset"].(float64)
+	return id, uint64(offset)
+}
+
+func (f *fakeDropbox) uploadSessionStart(w http.ResponseWriter, r *http.Request) {
+	body, _ := io.ReadAll(r.Body)
+	f.sessionCalls = append(f.sessionCalls, sessionCall{route: "start", size: len(body)})
+	if f.failSession == "start" {
+		f.sessionFailure(w, "payload_too_large")
+		return
+	}
+	f.nextSession++
+	id := fmt.Sprintf("session-%d", f.nextSession)
+	f.sessions[id] = &fakeUploadSession{data: append([]byte(nil), body...)}
+	w.Header().Set("Content-Type", "application/json")
+	fmt.Fprintf(w, `{"session_id":%q}`, id)
+}
+
+func (f *fakeDropbox) uploadSessionAppend(w http.ResponseWriter, r *http.Request) {
+	id, offset := f.sessionCursor(r)
+	body, _ := io.ReadAll(r.Body)
+	f.sessionCalls = append(f.sessionCalls, sessionCall{route: "append_v2", offset: offset, size: len(body)})
+	if f.failSession == "append" {
+		f.sessionFailure(w, "payload_too_large")
+		return
+	}
+	s, ok := f.sessions[id]
+	if !ok || s.finished {
+		f.sessionFailure(w, "not_found")
+		return
+	}
+	if offset != uint64(len(s.data)) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusConflict)
+		fmt.Fprintf(w, `{"error_summary":"incorrect_offset/...","error":{".tag":"incorrect_offset","correct_offset":%d}}`, len(s.data))
+		return
+	}
+	s.data = append(s.data, body...)
+	w.WriteHeader(http.StatusOK)
+}
+
+func (f *fakeDropbox) uploadSessionFinish(w http.ResponseWriter, r *http.Request) {
+	a := f.arg(r)
+	id, offset := f.sessionCursor(r)
+	body, _ := io.ReadAll(r.Body)
+	commit, _ := a["commit"].(map[string]interface{})
+	path, _ := commit["path"].(string)
+	mode, _ := commit["mode"].(map[string]interface{})
+	modeTag, _ := mode[".tag"].(string)
+	f.sessionCalls = append(f.sessionCalls, sessionCall{
+		route: "finish", offset: offset, size: len(body), path: path, mode: modeTag,
+	})
+	if f.failSession == "finish" {
+		f.sessionFailure(w, "too_many_write_operations")
+		return
+	}
+	s, ok := f.sessions[id]
+	if !ok || s.finished {
+		f.sessionFailure(w, "lookup_failed")
+		return
+	}
+	if offset != uint64(len(s.data)) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusConflict)
+		fmt.Fprintf(w, `{"error_summary":"lookup_failed/incorrect_offset/","error":{".tag":"lookup_failed","lookup_failed":{".tag":"incorrect_offset","correct_offset":%d}}}`, len(s.data))
+		return
+	}
+	s.data = append(s.data, body...)
+	s.finished = true
+	name := path[strings.LastIndex(path, "/")+1:]
+	f.files[path] = &entry{name: name, body: append([]byte(nil), s.data...)}
+	w.Header().Set("Content-Type", "application/json")
+	_, _ = io.WriteString(w, metaJSON(path, f.files[path]))
+}
+
+// countCalls counts requests whose path ends in route.
+func (f *fakeDropbox) countCalls(route string) int {
+	n := 0
+	for _, p := range f.calls {
+		if strings.HasSuffix(p, route) {
+			n++
+		}
+	}
+	return n
+}
+
+func mountFakeConfig(t *testing.T, f *fakeDropbox, extra map[string]string) *DropboxDriver {
 	t.Helper()
-	d := &DropboxDriver{}
-	err := d.Mount(1, map[string]string{
+	config := map[string]string{
 		"access_token": "test-token",
 		"api_base_url": f.server.URL,
-	})
-	if err != nil {
+	}
+	for k, v := range extra {
+		config[k] = v
+	}
+	d := &DropboxDriver{}
+	if err := d.Mount(1, config); err != nil {
 		t.Fatalf("mount: %v", err)
 	}
 	t.Cleanup(func() { _ = d.Unmount(1) })
 	return d
+}
+
+func mountFake(t *testing.T, f *fakeDropbox) *DropboxDriver {
+	t.Helper()
+	return mountFakeConfig(t, f, nil)
 }
 
 func TestMountRequiresToken(t *testing.T) {
@@ -351,6 +485,172 @@ func TestCreateFileUploadsOnClose(t *testing.T) {
 	}
 	if string(e.body) != "written" {
 		t.Errorf("uploaded %q, want written", e.body)
+	}
+}
+
+// A large upload starts a session, appends every middle chunk at its offset,
+// and commits the final chunk with overwrite mode.
+func TestLargeUploadUsesUploadSessionChunks(t *testing.T) {
+	f := newFakeDropbox(t)
+	d := mountFakeConfig(t, f, map[string]string{
+		"upload_threshold":  "8",
+		"upload_chunk_size": "4",
+	})
+	payload := []byte("0123456789abcd")
+
+	w, err := d.CreateFile(1, "/new.txt")
+	if err != nil {
+		t.Fatalf("CreateFile: %v", err)
+	}
+	if _, err := w.Write(payload); err != nil {
+		t.Fatalf("write: %v", err)
+	}
+	if len(f.calls) != 0 {
+		t.Fatalf("requests before Close: %v", f.calls)
+	}
+	if err := w.Close(); err != nil {
+		t.Fatalf("close: %v", err)
+	}
+
+	want := []sessionCall{
+		{route: "start", size: 4},
+		{route: "append_v2", offset: 4, size: 4},
+		{route: "append_v2", offset: 8, size: 4},
+		{route: "finish", offset: 12, size: 2, path: "/new.txt", mode: "overwrite"},
+	}
+	if len(f.sessionCalls) != len(want) {
+		t.Fatalf("session calls = %+v, want %+v", f.sessionCalls, want)
+	}
+	for i := range want {
+		if f.sessionCalls[i] != want[i] {
+			t.Errorf("session call %d = %+v, want %+v", i, f.sessionCalls[i], want[i])
+		}
+	}
+	if n := f.countCalls("/files/upload"); n != 0 {
+		t.Errorf("%d single-shot uploads, want none", n)
+	}
+	e, ok := f.files["/new.txt"]
+	if !ok {
+		t.Fatal("a chunked upload committed no file")
+	}
+	if string(e.body) != string(payload) {
+		t.Errorf("uploaded %q, want %q", e.body, payload)
+	}
+}
+
+func TestBelowThresholdUploadStaysSingleShot(t *testing.T) {
+	f := newFakeDropbox(t)
+	d := mountFakeConfig(t, f, map[string]string{
+		"upload_threshold":  "100",
+		"upload_chunk_size": "4",
+	})
+
+	w, err := d.CreateFile(1, "/small.txt")
+	if err != nil {
+		t.Fatalf("CreateFile: %v", err)
+	}
+	if _, err := w.Write([]byte("small")); err != nil {
+		t.Fatalf("write: %v", err)
+	}
+	if err := w.Close(); err != nil {
+		t.Fatalf("close: %v", err)
+	}
+
+	if len(f.sessionCalls) != 0 {
+		t.Errorf("small upload used an upload session: %+v", f.sessionCalls)
+	}
+	if n := f.countCalls("/files/upload"); n != 1 {
+		t.Errorf("%d single-shot uploads, want 1", n)
+	}
+	e, ok := f.files["/small.txt"]
+	if !ok || string(e.body) != "small" {
+		t.Errorf("uploaded entry = %+v, want small", e)
+	}
+}
+
+// A failed append reports the error and never finishes the session, so nothing
+// is committed at the path.
+func TestUploadSessionAppendFailureDoesNotFinish(t *testing.T) {
+	f := newFakeDropbox(t)
+	f.failSession = "append"
+	d := mountFakeConfig(t, f, map[string]string{
+		"upload_threshold":  "8",
+		"upload_chunk_size": "4",
+	})
+
+	w, err := d.CreateFile(1, "/broken.txt")
+	if err != nil {
+		t.Fatalf("CreateFile: %v", err)
+	}
+	if _, err := w.Write([]byte("0123456789abcd")); err != nil {
+		t.Fatalf("write: %v", err)
+	}
+	if err := w.Close(); err == nil {
+		t.Fatal("Close succeeded despite a failed append")
+	}
+	if n := f.countCalls("/files/upload_session/finish"); n != 0 {
+		t.Errorf("%d finish calls after a failed append, want none", n)
+	}
+	if _, ok := f.files["/broken.txt"]; ok {
+		t.Error("a failed append committed the file")
+	}
+	if s := f.sessions["session-1"]; s == nil || s.finished {
+		t.Errorf("unfinished session state = %+v, want present and unfinished", s)
+	}
+}
+
+func TestUploadSessionFinishFailureReportsError(t *testing.T) {
+	f := newFakeDropbox(t)
+	f.failSession = "finish"
+	d := mountFakeConfig(t, f, map[string]string{
+		"upload_threshold":  "8",
+		"upload_chunk_size": "4",
+	})
+
+	w, err := d.CreateFile(1, "/broken.txt")
+	if err != nil {
+		t.Fatalf("CreateFile: %v", err)
+	}
+	if _, err := w.Write([]byte("0123456789abcd")); err != nil {
+		t.Fatalf("write: %v", err)
+	}
+	if err := w.Close(); err == nil {
+		t.Fatal("Close succeeded despite a failed finish")
+	}
+	if _, ok := f.files["/broken.txt"]; ok {
+		t.Error("a failed finish committed the file")
+	}
+	if s := f.sessions["session-1"]; s == nil || s.finished {
+		t.Errorf("unfinished session state = %+v, want present and unfinished", s)
+	}
+}
+
+// Abort drops a large staged upload without starting or finishing a session.
+func TestAbortLargeUploadStartsNoSession(t *testing.T) {
+	f := newFakeDropbox(t)
+	d := mountFakeConfig(t, f, map[string]string{
+		"upload_threshold":  "8",
+		"upload_chunk_size": "4",
+	})
+
+	w, err := d.CreateFile(1, "/aborted.bin")
+	if err != nil {
+		t.Fatalf("CreateFile: %v", err)
+	}
+	if _, err := w.Write([]byte("0123456789abcd")); err != nil {
+		t.Fatalf("write: %v", err)
+	}
+	if err := api.AbortWrite(w); err != nil {
+		t.Fatalf("abort: %v", err)
+	}
+	if err := w.Close(); err != nil {
+		t.Fatalf("close after abort: %v", err)
+	}
+	if len(f.calls) != 0 {
+		t.Errorf("aborted upload sent requests: %v", f.calls)
+	}
+	if _, ok := f.files["/aborted.bin"]; ok {
+		t.Error("aborted upload committed the file")
 	}
 }
 
