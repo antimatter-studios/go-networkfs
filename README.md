@@ -34,6 +34,12 @@ All drivers implement `Mount`, `Unmount`, `Stat`, `ListDir`, `OpenFile`,
   refuses to lie about that. Consumers can layer client-side thumbnail
   generation on top of cached file bytes if they want thumbnails for
   those protocols.
+- **`Readlinker` / `Symlinker`** — SFTP. `Readlink` returns the target
+  stored in a symbolic link and `Symlink` creates one. The target is stored
+  verbatim: a relative target resolves from the link's directory on the
+  server. The other drivers don't implement these capabilities, and
+  `api.Readlink`/`api.Symlink` (and the C ABI) return
+  `api.ErrNotSupported` without attempting the operation.
 - **`StatsProvider`** — every driver. HTTP-based drivers (Dropbox /
   GDrive / OneDrive / WebDAV / S3) wire the shared `CountingTransport`
   into their `*http.Client`. Socket-based drivers (FTP / SFTP / SMB)
@@ -153,8 +159,10 @@ mount stays usable for later calls. The C ABI creates a context per call: set
   mount. ROADMAP §12.
 - **GDrive integration tests** against a fake — only unit tests on pure
   helpers. ROADMAP §11.
-- **Symlinks, free-space queries, checksums, atomic
+- **Free-space queries, checksums, atomic
   rename-into-place** — none of these are exposed (ROADMAP §P7).
+- **Symlinks outside SFTP** — only SFTP implements `Readlinker` /
+  `Symlinker` today; other drivers return `api.ErrNotSupported`.
 - **Credential storage** — passwords go through `map[string]string`,
   no `Secret` wrapping. ROADMAP §16.
 
@@ -236,7 +244,9 @@ when they should land, not by theme.
 **P7 — capability breadth**
 - [ ] `ReadAt(off, len)` for random access (every protocol supports it)
 - [ ] `StatFS(mountID) (FSInfo, error)` for free-space queries
-- [ ] `Checksum(path, algo)`, `Readlink`/`Symlink`, `RenameOver`
+- [x] `Readlink`/`Symlink` on SFTP with an `ErrNotSupported` path for
+      drivers that can't
+- [ ] `Checksum(path, algo)`, `RenameOver`
 
 ## Changelog
 
@@ -678,7 +688,8 @@ void ftp_free(char* ptr);
 ```
 
 Swap `ftp` for `sftp`, `smb`, `dropbox`, `webdav`, `gdrive`, `s3`, or
-`onedrive` — same symbol shape per driver.
+`onedrive` — same symbol shape per driver. The SFTP archive additionally
+exports `sftp_readlink` and `sftp_symlink`.
 
 Combined dispatcher — one archive routes to any driver by `driver_type`:
 
@@ -699,6 +710,8 @@ int  networkfs_writefile(int mount_id, const char* path, ByteSlice data);
 int  networkfs_mkdir(int mount_id, const char* path);
 int  networkfs_remove(int mount_id, const char* path);
 int  networkfs_rename(int mount_id, const char* old_path, const char* new_path);
+int  networkfs_readlink(int mount_id, const char* path, char** out_target, char** out_err);
+int  networkfs_symlink(int mount_id, const char* target, const char* link_path, char** out_err);
 int  networkfs_get_thumbnail(int mount_id, const char* path, int size_px, ByteSlice* out);
 int  networkfs_get_stats(int32_t mount_id, char** out_json);
 int  networkfs_drivers(char** out_json);
@@ -709,6 +722,16 @@ void networkfs_free(char* ptr);
 `networkfs_mount` return codes: `0` success, `1` unknown driver type,
 `2` mount failed, `-1` invalid JSON. `networkfs_get_stats` returns
 zero counters for drivers that don't implement `StatsProvider`.
+
+`networkfs_readlink` writes the target stored in the symbolic link at
+`path` to `*out_target` (free it with `networkfs_free`), and
+`networkfs_symlink` creates `link_path` pointing at `target`; the target
+is stored verbatim. Both return `0` success, `1` failure (unmounted ID or
+a server error), `2` when the driver does not implement `Readlinker` /
+`Symlinker` (nothing was sent and nothing was created), or `4` when the
+context deadline expired. On a non-zero return, `*out_target` is `NULL`
+and `*out_err` is a message to free with `networkfs_free`. SFTP implements
+both capabilities; every other driver returns `2`.
 
 In a Swift package, drop the `.a` and `.h` into a binary target and
 declare a bridging header:

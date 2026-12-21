@@ -201,6 +201,38 @@ func TestOperationsOnUnmountedDriver(t *testing.T) {
 		}
 	})
 
+	t.Run("readlink", func(t *testing.T) {
+		outTarget := stringToC("")
+		sftp_free(outTarget)
+		outErr := stringToC("")
+		sftp_free(outErr)
+		if rc := sftp_readlink(99, path, &outTarget, &outErr); int(rc) == 0 {
+			t.Error("readlink succeeded while unmounted")
+		}
+		if outTarget != nil {
+			sftp_free(outTarget)
+			t.Error("failed readlink returned a target")
+		}
+		if outErr == nil {
+			t.Error("failed readlink wrote no error message")
+		} else {
+			sftp_free(outErr)
+		}
+	})
+
+	t.Run("symlink", func(t *testing.T) {
+		outErr := stringToC("")
+		sftp_free(outErr)
+		if rc := sftp_symlink(99, path, other, &outErr); int(rc) == 0 {
+			t.Error("symlink succeeded while unmounted")
+		}
+		if outErr == nil {
+			t.Error("failed symlink wrote no error message")
+		} else {
+			sftp_free(outErr)
+		}
+	})
+
 	// Unmount is idempotent by design, so unlike the others it succeeds:
 	// tearing down what was never set up is not an error.
 	t.Run("unmount is idempotent", func(t *testing.T) {

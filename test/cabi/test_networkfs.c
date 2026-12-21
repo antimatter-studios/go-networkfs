@@ -44,8 +44,8 @@ static int checks = 0;
 // EQUALITY, NOT "AT LEAST". A check added without moving the number is an
 // unreviewed change to what this file claims to prove, and it is exactly as
 // interesting as one removed. Raise it in the same commit that adds the check.
-#define EXPECTED_CHECKS_OFFLINE 60
-#define EXPECTED_CHECKS_MOUNTED 135
+#define EXPECTED_CHECKS_OFFLINE 63
+#define EXPECTED_CHECKS_MOUNTED 145
 
 static void check(int cond, const char *what) {
     checks++;
@@ -174,6 +174,14 @@ static void test_operations_on_unknown_mount(void) {
           "writefile_if_revision on an unknown mount returns 1 and no revision");
     check(networkfs_writefile_if_revision(4242, "/p", data, "\"r\"", NULL) == 1,
           "writefile_if_revision takes a NULL revision out-pointer");
+
+    char *target = NULL;
+    char *err = NULL;
+    check(networkfs_readlink(4242, "/p", &target, &err) != 0, "readlink on an unknown mount fails");
+    check(target == NULL, "a failed readlink returns no target");
+    if (err) { networkfs_free(err); err = NULL; }
+    check(networkfs_symlink(4242, "/a", "/b", &err) != 0, "symlink on an unknown mount fails");
+    if (err) { networkfs_free(err); err = NULL; }
 
     check(networkfs_unmount(4242) != 0, "unmount of an unknown mount fails");
 }
@@ -445,6 +453,38 @@ static void test_conditional_unsupported(void) {
     if (info) { networkfs_free(info); info = NULL; }
 
     networkfs_remove(id, (char *)path);
+    networkfs_unmount(id);
+}
+
+// A driver whose server cannot support symlinks reports it from the C ABI and
+// creates nothing. SMB is such a driver.
+static void test_symlink_unsupported(void) {
+    const int id = 12;
+    if (mount_smb(id) != 0) {
+        check(0, "mount SMB for the symlink exports");
+        return;
+    }
+    check(1, "mount SMB for the symlink exports");
+
+    char *target = (char *)"sentinel";
+    char *err = NULL;
+    check(networkfs_readlink(id, "/cabi-symlink", &target, &err) == 2,
+          "readlink on SMB returns 2");
+    check(target == NULL, "unsupported readlink returns no target");
+    check(err != NULL && strstr(err, "not supported") != NULL,
+          "unsupported readlink names the capability");
+    if (err) { networkfs_free(err); err = NULL; }
+
+    check(networkfs_symlink(id, "cabi-symlink-target", "/cabi-symlink", &err) == 2,
+          "symlink on SMB returns 2");
+    check(err != NULL && strstr(err, "not supported") != NULL,
+          "unsupported symlink names the capability");
+    if (err) { networkfs_free(err); err = NULL; }
+
+    char *info = NULL;
+    check(networkfs_stat(id, "/cabi-symlink", &info) != 0,
+          "the refused symlink created nothing");
+    if (info) networkfs_free(info);
     networkfs_unmount(id);
 }
 
@@ -753,6 +793,7 @@ int main(void) {
         test_write_then_read_back();
         test_empty_file_round_trip();
         test_mkdir_and_rename();
+        test_symlink_unsupported();
         test_conditional_unsupported();
         test_conditional_webdav();
         test_streams();

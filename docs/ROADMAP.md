@@ -322,9 +322,14 @@ when a consumer actually needs them.
   natively, WebDAV has `Range:` headers, SMB has offsets, Dropbox has
   `Range:`. All five support it; the interface just doesn't expose it
   yet.
-- **Symlinks** (`Readlink`, `Symlink`) — SFTP has it, WebDAV doesn't,
-  FTP sort-of via `SITE SYMLINK`. Add to the interface with an
-  `ErrNotSupported` path for drivers that can't.
+- **Symlinks** (`Readlink`, `Symlink`) · DONE — optional
+  `api.Readlinker` and `api.Symlinker` capabilities; `api.Readlink` and
+  `api.Symlink` return `api.ErrNotSupported` without attempting the
+  operation for drivers that don't implement them. SFTP implements both,
+  and the C ABI exports `networkfs_readlink`/`networkfs_symlink` (and
+  `sftp_readlink`/`sftp_symlink`) with return code `2` for a driver without
+  the capability. WebDAV doesn't support symlinks; FTP's `SITE SYMLINK` is
+  not exposed.
 - **Free space / quota** — `StatFS(mountID) (FSInfo, error)`.
 - **Recursive Walk** — a free function on top of the interface, not a
   driver method; `filepath.WalkDir` equivalent.

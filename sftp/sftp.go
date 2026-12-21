@@ -423,6 +423,45 @@ func (d *SFTPDriver) remove(path string) error {
 	})
 }
 
+// readlink returns the target stored in the symbolic link at path. The target
+// is reported as the server has it, not resolved against rootPath.
+func (d *SFTPDriver) readlink(path string) (string, error) {
+	m, release := d.mounts.Acquire()
+	if m == nil {
+		return "", api.ErrNotConnected
+	}
+	defer release()
+
+	absPath := m.rootPath + path
+	var target string
+
+	err := m.withReconnect(func(client *sftp.Client) error {
+		t, err := client.ReadLink(absPath)
+		if err != nil {
+			return err
+		}
+		target = t
+		return nil
+	})
+	return target, err
+}
+
+// symlink creates linkPath pointing at target. Only linkPath is under the
+// mount's rootPath; target is stored verbatim because the server resolves a
+// relative target from linkPath's directory.
+func (d *SFTPDriver) symlink(target, linkPath string) error {
+	m, release := d.mounts.Acquire()
+	if m == nil {
+		return api.ErrNotConnected
+	}
+	defer release()
+
+	absLinkPath := m.rootPath + linkPath
+	return m.withReconnect(func(client *sftp.Client) error {
+		return client.Symlink(target, absLinkPath)
+	})
+}
+
 // Rename moves/renames a file
 func (d *SFTPDriver) rename(oldPath, newPath string) error {
 	m, release := d.mounts.Acquire()
@@ -488,4 +527,14 @@ func (d *SFTPDriver) Remove(ctx context.Context, path string) error {
 
 func (d *SFTPDriver) Rename(ctx context.Context, oldPath, newPath string) error {
 	return api.AwaitErr(ctx, func() error { return d.rename(oldPath, newPath) })
+}
+
+// Readlink implements api.Readlinker.
+func (d *SFTPDriver) Readlink(ctx context.Context, path string) (string, error) {
+	return api.Await(ctx, func() (string, error) { return d.readlink(path) })
+}
+
+// Symlink implements api.Symlinker.
+func (d *SFTPDriver) Symlink(ctx context.Context, target, linkPath string) error {
+	return api.AwaitErr(ctx, func() error { return d.symlink(target, linkPath) })
 }

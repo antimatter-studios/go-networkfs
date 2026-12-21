@@ -22,7 +22,9 @@
 # check with the building taken out precisely so it can be driven from here;
 # the floors are read out of the harness sources. What the numbers themselves
 # are worth was measured by running the harnesses both ways — 20 without a
-# config, 45 with, for a plain driver — and recorded beside them in the C.
+# config, 45 with, for a plain driver; 23 and 52 for SFTP after its symlink
+# checks; and 63 and 145 for the unified harness after its capability checks —
+# and recorded beside them in the C.
 #
 # Quiet on success: this tier's output is budgeted, so a check that passes
 # prints nothing and only the last line says the file finished.
@@ -31,7 +33,7 @@ set -uo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 CABI="$ROOT/scripts/cabi.sh"
 
-EXPECTED_CHECKS=28
+EXPECTED_CHECKS=30
 checks=0
 fails=0
 
@@ -108,23 +110,24 @@ done
 if [ "$harnesses" -eq 9 ]; then ok
 else fail "all nine harnesses were read" "found $harnesses"; fi
 
-# --- The seven plain driver harnesses agree on their numbers. -------------
+# --- The plain driver harnesses agree on their numbers. -------------------
 #
 # They are the same file with a prefix substituted, so a floor raised in one
 # and not the others is a mistake rather than a decision. The WebDAV harness
 # began as the same file and has since gained tests of its own, against an
 # in-process HTTP fixture (#64, #65, #66) and against the test server (#67), so
-# it carries its own pair below, as the unified harness does.
+# it carries its own pair below, as the unified harness does. SFTP also has
+# checks of its own for the symlink capability (#183).
 offline=""; mounted=""
 for h in "$ROOT"/test/cabi/test_*.c; do
-    case "$(basename "$h")" in test_networkfs.c|test_webdav.c) continue ;; esac
+    case "$(basename "$h")" in test_networkfs.c|test_webdav.c|test_sftp.c) continue ;; esac
     offline="$offline $(awk '/#define EXPECTED_CHECKS_OFFLINE/ {print $3}' "$h")"
     mounted="$mounted $(awk '/#define EXPECTED_CHECKS_MOUNTED/ {print $3}' "$h")"
 done
 if [ "$(printf '%s\n' $offline | sort -u | wc -l)" -eq 1 ]; then ok
-else fail "the seven plain driver harnesses share one offline floor" "$offline"; fi
+else fail "the plain driver harnesses share one offline floor" "$offline"; fi
 if [ "$(printf '%s\n' $mounted | sort -u | wc -l)" -eq 1 ]; then ok
-else fail "the seven plain driver harnesses share one mounted floor" "$mounted"; fi
+else fail "the plain driver harnesses share one mounted floor" "$mounted"; fi
 
 # The measured numbers, so a silent edit of either is a failure here and not
 # only in a job that needs six containers to run.
@@ -143,7 +146,8 @@ check_floors() { # HARNESS OFFLINE MOUNTED
     else fail "$1's mounted floor is the measured $3" "$(grep EXPECTED_CHECKS_MOUNTED "$h")"; fi
 }
 check_floors test_webdav.c 63 128
-check_floors test_networkfs.c 60 135
+check_floors test_sftp.c 23 52
+check_floors test_networkfs.c 63 145
 
 # --- CI reaches the harnesses at all. --------------------------------------
 #

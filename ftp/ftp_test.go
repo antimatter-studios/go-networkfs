@@ -1025,3 +1025,24 @@ func TestIntegrationRefusedLoginThenUnmountDrains(t *testing.T) {
 		t.Errorf("upload = %q, %v", got, err)
 	}
 }
+
+func TestIntegrationSymlinkUnsupported(t *testing.T) {
+	ft := startFTPServer(t)
+	d := mount(t, ft)
+
+	if _, ok := any(d).(api.Readlinker); ok {
+		t.Error("FTPDriver unexpectedly implements api.Readlinker")
+	}
+	if _, ok := any(d).(api.Symlinker); ok {
+		t.Error("FTPDriver unexpectedly implements api.Symlinker")
+	}
+	if _, err := api.Readlink(context.Background(), d, "/target"); !errors.Is(err, api.ErrNotSupported) {
+		t.Errorf("Readlink on FTP = %v, want ErrNotSupported", err)
+	}
+	if err := api.Symlink(context.Background(), d, "target.txt", "/link"); !errors.Is(err, api.ErrNotSupported) {
+		t.Errorf("Symlink on FTP = %v, want ErrNotSupported", err)
+	}
+	if _, err := os.Lstat(filepath.Join(ft.rootDir, "link")); !os.IsNotExist(err) {
+		t.Errorf("FTP created a link despite refusing: %v", err)
+	}
+}

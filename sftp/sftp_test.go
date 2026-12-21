@@ -19,6 +19,11 @@ import (
 
 // --- unit tests ----------------------------------------------------------
 
+var (
+	_ api.Readlinker = (*SFTPDriver)(nil)
+	_ api.Symlinker  = (*SFTPDriver)(nil)
+)
+
 func TestName(t *testing.T) {
 	d := &SFTPDriver{}
 	if got := d.Name(); got != "sftp" {
@@ -61,6 +66,12 @@ func TestNotConnectedOperations(t *testing.T) {
 	}
 	if err := d.Rename(context.Background(), "/a", "/b"); err != api.ErrNotConnected {
 		t.Errorf("Rename: got %v, want ErrNotConnected", err)
+	}
+	if _, err := d.Readlink(context.Background(), "/link"); err != api.ErrNotConnected {
+		t.Errorf("Readlink: got %v, want ErrNotConnected", err)
+	}
+	if err := d.Symlink(context.Background(), "target", "/link"); err != api.ErrNotConnected {
+		t.Errorf("Symlink: got %v, want ErrNotConnected", err)
 	}
 }
 
@@ -429,5 +440,54 @@ func TestIntegrationStreamingWrite(t *testing.T) {
 	}
 	if len(got) != total {
 		t.Fatalf("got %d bytes, want %d", len(got), total)
+	}
+}
+
+func TestIntegrationSymlink(t *testing.T) {
+	srv := startSFTPServer(t)
+	d := mount(t, srv)
+
+	if err := os.WriteFile(filepath.Join(srv.rootDir, "target.txt"), []byte("linked"), 0o644); err != nil {
+		t.Fatalf("write target: %v", err)
+	}
+	if err := d.Symlink(context.Background(), "target.txt", "/link"); err != nil {
+		t.Fatalf("Symlink: %v", err)
+	}
+
+	// The OS reads the link independently of the driver.
+	backing, err := os.Readlink(filepath.Join(srv.rootDir, "link"))
+	if err != nil {
+		t.Fatalf("backing symlink: %v", err)
+	}
+	if backing != "target.txt" {
+		t.Errorf("backing symlink target = %q, want target.txt", backing)
+	}
+
+	target, err := d.Readlink(context.Background(), "/link")
+	if err != nil {
+		t.Fatalf("Readlink: %v", err)
+	}
+	if target != "target.txt" {
+		t.Errorf("Readlink = %q, want target.txt", target)
+	}
+
+	r, err := d.OpenFile(context.Background(), "/link")
+	if err != nil {
+		t.Fatalf("OpenFile through link: %v", err)
+	}
+	data, err := io.ReadAll(r)
+	r.Close()
+	if err != nil {
+		t.Fatalf("read through link: %v", err)
+	}
+	if string(data) != "linked" {
+		t.Errorf("read through link = %q, want linked", data)
+	}
+
+	if err := d.Remove(context.Background(), "/link"); err != nil {
+		t.Fatalf("Remove link: %v", err)
+	}
+	if _, err := os.Lstat(filepath.Join(srv.rootDir, "link")); !os.IsNotExist(err) {
+		t.Errorf("symlink still exists after remove: %v", err)
 	}
 }
