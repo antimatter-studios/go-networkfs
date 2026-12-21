@@ -30,39 +30,39 @@ var lighttpdSessServer = integrationServer{name: "lighttpd-sess", urlVar: "WEBDA
 func TestIntegrationDigestMD5SessWriteStatReadRemove(t *testing.T) {
 	cfg := integrationConfig(t, lighttpdSessServer)
 	d := &WebDAVDriver{}
-	if err := d.Mount(context.Background(), 1, cfg); err != nil {
+	if err := d.Mount(context.Background(), cfg); err != nil {
 		t.Fatalf("mount %s: %v", cfg["url"], err)
 	}
 	dir := "/md5-sess-" + strings.ToLower(rand.Text()[:10])
-	if err := d.Mkdir(context.Background(), 1, dir); err != nil {
+	if err := d.Mkdir(context.Background(), dir); err != nil {
 		t.Fatalf("mkdir %s: %v", dir, err)
 	}
 	t.Cleanup(func() {
-		_ = d.Remove(context.Background(), 1, dir)
-		_ = d.Unmount(context.Background(), 1)
+		_ = d.Remove(context.Background(), dir)
+		_ = d.Unmount(context.Background())
 	})
 
 	path := dir + "/session.txt"
 	body := []byte("answered with an MD5-sess session key")
-	save(t, d, 1, path, body)
-	if info := stat(t, d, 1, path); info.Size != int64(len(body)) || info.IsDir {
+	save(t, d, path, body)
+	if info := stat(t, d, path); info.Size != int64(len(body)) || info.IsDir {
 		t.Fatalf("stat %s: size %d, dir %v; want a %d-byte file", path, info.Size, info.IsDir, len(body))
 	}
-	if got := contents(t, d, 1, path); string(got) != string(body) {
+	if got := contents(t, d, path); string(got) != string(body) {
 		t.Fatalf("read %s: %q, want %q", path, got, body)
 	}
-	if names := listing(t, d, 1, dir); len(names) != 1 || names[0] != "session.txt" {
+	if names := listing(t, d, dir); len(names) != 1 || names[0] != "session.txt" {
 		t.Fatalf("list %s: %v, want [session.txt]", dir, names)
 	}
 
 	// Overwritten in place, then removed: more requests answered with the
 	// same nonce, each with its own nonce count.
-	save(t, d, 1, path, []byte("again"))
-	if got := contents(t, d, 1, path); string(got) != "again" {
+	save(t, d, path, []byte("again"))
+	if got := contents(t, d, path); string(got) != "again" {
 		t.Fatalf("read %s after the overwrite: %q", path, got)
 	}
-	if err := d.Remove(context.Background(), 1, path); err != nil {
+	if err := d.Remove(context.Background(), path); err != nil {
 		t.Fatalf("remove %s: %v", path, err)
 	}
-	absent(t, d, 1, path)
+	absent(t, d, path)
 }

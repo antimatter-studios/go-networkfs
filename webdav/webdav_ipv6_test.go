@@ -65,7 +65,7 @@ func TestMountOnIPv6AuthorityKeepsItsBrackets(t *testing.T) {
 	}
 	d := mount(t, baseURL)
 
-	writer, err := d.CreateFile(context.Background(), 1, "/a.txt")
+	writer, err := d.CreateFile(context.Background(), "/a.txt")
 	if err != nil {
 		t.Fatalf("CreateFile on %s: %v", baseURL, err)
 	}
@@ -76,7 +76,7 @@ func TestMountOnIPv6AuthorityKeepsItsBrackets(t *testing.T) {
 		t.Fatalf("Close (save) on %s: %v", baseURL, err)
 	}
 
-	info, err := d.Stat(context.Background(), 1, "/a.txt")
+	info, err := d.Stat(context.Background(), "/a.txt")
 	if err != nil {
 		t.Fatalf("Stat on %s: %v", baseURL, err)
 	}
@@ -84,7 +84,7 @@ func TestMountOnIPv6AuthorityKeepsItsBrackets(t *testing.T) {
 		t.Errorf("Stat size = %d; want %d", info.Size, len("contents"))
 	}
 
-	reader, err := d.OpenFile(context.Background(), 1, "/a.txt")
+	reader, err := d.OpenFile(context.Background(), "/a.txt")
 	if err != nil {
 		t.Fatalf("OpenFile on %s: %v", baseURL, err)
 	}
@@ -94,14 +94,14 @@ func TestMountOnIPv6AuthorityKeepsItsBrackets(t *testing.T) {
 		t.Fatalf("read %q, %v; want %q", got, err, "contents")
 	}
 
-	if err := d.Rename(context.Background(), 1, "/a.txt", "/b.txt"); err != nil {
+	if err := d.Rename(context.Background(), "/a.txt", "/b.txt"); err != nil {
 		t.Fatalf("Rename on %s: %v", baseURL, err)
 	}
-	info, err = d.Stat(context.Background(), 1, "/b.txt")
+	info, err = d.Stat(context.Background(), "/b.txt")
 	if err != nil {
 		t.Fatalf("Stat after rename on %s: %v", baseURL, err)
 	}
-	if err := d.RenameIfMatch(1, "/b.txt", "/c.txt", info.Revision, ""); err != nil {
+	if err := d.RenameIfMatch("/b.txt", "/c.txt", info.Revision, ""); err != nil {
 		t.Fatalf("RenameIfMatch on %s: %v", baseURL, err)
 	}
 

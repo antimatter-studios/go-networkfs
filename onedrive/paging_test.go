@@ -30,23 +30,23 @@ func pagedChildren(t *testing.T, second string) (*OneDriveDriver, func() int) {
 
 func TestListingFollowsPagesAndStopsEarly(t *testing.T) {
 	d, requests := pagedChildren(t, `{"value":[{"name":"c"}],"unused":%q}`)
-	entries, err := d.ListDir(context.Background(), 1, "/")
+	entries, err := d.ListDir(context.Background(), "/")
 	if err != nil || len(entries) != 3 || entries[2].Path != "/c" || requests() != 2 {
 		t.Fatalf("%v, %v after %d requests", entries, err, requests())
 	}
 	stop := errors.New("stop")
-	if err := d.ListDirFunc(context.Background(), 1, "/", func(api.FileInfo) error { return stop }); err != stop || requests() != 3 {
+	if err := d.ListDirFunc(context.Background(), "/", func(api.FileInfo) error { return stop }); err != stop || requests() != 3 {
 		t.Errorf("stop: %v after %d requests", err, requests())
 	}
 	ctx, cancel := context.WithCancel(context.Background())
-	if err := d.ListDirFunc(ctx, 1, "/", func(api.FileInfo) error { cancel(); return nil }); !errors.Is(err, context.Canceled) || requests() != 4 {
+	if err := d.ListDirFunc(ctx, "/", func(api.FileInfo) error { cancel(); return nil }); !errors.Is(err, context.Canceled) || requests() != 4 {
 		t.Errorf("cancel: %v after %d requests", err, requests())
 	}
 }
 
 func TestListingRefusesARepeatedNextLink(t *testing.T) {
 	d, requests := pagedChildren(t, `{"value":[],"@odata.nextLink":%q}`)
-	if entries, err := d.ListDir(context.Background(), 1, "/"); err == nil || entries != nil || requests() != 2 {
+	if entries, err := d.ListDir(context.Background(), "/"); err == nil || entries != nil || requests() != 2 {
 		t.Errorf("%v, %v after %d requests", entries, err, requests())
 	}
 }

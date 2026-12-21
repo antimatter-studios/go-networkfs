@@ -355,10 +355,10 @@ func mountFakeConfig(t *testing.T, f *fakeDropbox, extra map[string]string) *Dro
 		config[k] = v
 	}
 	d := &DropboxDriver{}
-	if err := d.Mount(context.Background(), 1, config); err != nil {
+	if err := d.Mount(context.Background(), config); err != nil {
 		t.Fatalf("mount: %v", err)
 	}
-	t.Cleanup(func() { _ = d.Unmount(context.Background(), 1) })
+	t.Cleanup(func() { _ = d.Unmount(context.Background()) })
 	return d
 }
 
@@ -369,7 +369,7 @@ func mountFake(t *testing.T, f *fakeDropbox) *DropboxDriver {
 
 func TestMountRequiresToken(t *testing.T) {
 	d := &DropboxDriver{}
-	if err := d.Mount(context.Background(), 1, map[string]string{}); err == nil {
+	if err := d.Mount(context.Background(), map[string]string{}); err == nil {
 		t.Error("mount succeeded without an access token")
 	}
 }
@@ -379,7 +379,7 @@ func TestStatFile(t *testing.T) {
 	f.files["/a.txt"] = &entry{name: "a.txt", body: []byte("hello")}
 	d := mountFake(t, f)
 
-	fi, err := d.Stat(context.Background(), 1, "/a.txt")
+	fi, err := d.Stat(context.Background(), "/a.txt")
 	if err != nil {
 		t.Fatalf("Stat: %v", err)
 	}
@@ -396,7 +396,7 @@ func TestStatFolder(t *testing.T) {
 	f.files["/docs"] = &entry{name: "docs", isDir: true}
 	d := mountFake(t, f)
 
-	fi, err := d.Stat(context.Background(), 1, "/docs")
+	fi, err := d.Stat(context.Background(), "/docs")
 	if err != nil {
 		t.Fatalf("Stat: %v", err)
 	}
@@ -409,7 +409,7 @@ func TestStatMissing(t *testing.T) {
 	f := newFakeDropbox(t)
 	d := mountFake(t, f)
 
-	if _, err := d.Stat(context.Background(), 1, "/nope.txt"); err == nil {
+	if _, err := d.Stat(context.Background(), "/nope.txt"); err == nil {
 		t.Error("Stat of a missing path succeeded")
 	}
 }
@@ -423,7 +423,7 @@ func TestListDirRootUsesEmptyPath(t *testing.T) {
 	f.files["/dir/nested.txt"] = &entry{name: "nested.txt", body: []byte("y")}
 	d := mountFake(t, f)
 
-	entries, err := d.ListDir(context.Background(), 1, "/")
+	entries, err := d.ListDir(context.Background(), "/")
 	if err != nil {
 		t.Fatalf("ListDir: %v", err)
 	}
@@ -445,7 +445,7 @@ func TestOpenFileReadsContent(t *testing.T) {
 	f.files["/a.txt"] = &entry{name: "a.txt", body: []byte("file contents")}
 	d := mountFake(t, f)
 
-	rc, err := d.OpenFile(context.Background(), 1, "/a.txt")
+	rc, err := d.OpenFile(context.Background(), "/a.txt")
 	if err != nil {
 		t.Fatalf("OpenFile: %v", err)
 	}
@@ -466,7 +466,7 @@ func TestCreateFileUploadsOnClose(t *testing.T) {
 	f := newFakeDropbox(t)
 	d := mountFake(t, f)
 
-	w, err := d.CreateFile(context.Background(), 1, "/new.txt")
+	w, err := d.CreateFile(context.Background(), "/new.txt")
 	if err != nil {
 		t.Fatalf("CreateFile: %v", err)
 	}
@@ -499,7 +499,7 @@ func TestLargeUploadUsesUploadSessionChunks(t *testing.T) {
 	})
 	payload := []byte("0123456789abcd")
 
-	w, err := d.CreateFile(context.Background(), 1, "/new.txt")
+	w, err := d.CreateFile(context.Background(), "/new.txt")
 	if err != nil {
 		t.Fatalf("CreateFile: %v", err)
 	}
@@ -546,7 +546,7 @@ func TestBelowThresholdUploadStaysSingleShot(t *testing.T) {
 		"upload_chunk_size": "4",
 	})
 
-	w, err := d.CreateFile(context.Background(), 1, "/small.txt")
+	w, err := d.CreateFile(context.Background(), "/small.txt")
 	if err != nil {
 		t.Fatalf("CreateFile: %v", err)
 	}
@@ -579,7 +579,7 @@ func TestUploadSessionAppendFailureDoesNotFinish(t *testing.T) {
 		"upload_chunk_size": "4",
 	})
 
-	w, err := d.CreateFile(context.Background(), 1, "/broken.txt")
+	w, err := d.CreateFile(context.Background(), "/broken.txt")
 	if err != nil {
 		t.Fatalf("CreateFile: %v", err)
 	}
@@ -608,7 +608,7 @@ func TestUploadSessionFinishFailureReportsError(t *testing.T) {
 		"upload_chunk_size": "4",
 	})
 
-	w, err := d.CreateFile(context.Background(), 1, "/broken.txt")
+	w, err := d.CreateFile(context.Background(), "/broken.txt")
 	if err != nil {
 		t.Fatalf("CreateFile: %v", err)
 	}
@@ -634,7 +634,7 @@ func TestAbortLargeUploadStartsNoSession(t *testing.T) {
 		"upload_chunk_size": "4",
 	})
 
-	w, err := d.CreateFile(context.Background(), 1, "/aborted.bin")
+	w, err := d.CreateFile(context.Background(), "/aborted.bin")
 	if err != nil {
 		t.Fatalf("CreateFile: %v", err)
 	}
@@ -659,7 +659,7 @@ func TestCloseTwiceIsSafe(t *testing.T) {
 	f := newFakeDropbox(t)
 	d := mountFake(t, f)
 
-	w, _ := d.CreateFile(context.Background(), 1, "/x.txt")
+	w, _ := d.CreateFile(context.Background(), "/x.txt")
 	if err := w.Close(); err != nil {
 		t.Fatalf("first close: %v", err)
 	}
@@ -672,14 +672,14 @@ func TestMkdirRemoveRename(t *testing.T) {
 	f := newFakeDropbox(t)
 	d := mountFake(t, f)
 
-	if err := d.Mkdir(context.Background(), 1, "/newdir"); err != nil {
+	if err := d.Mkdir(context.Background(), "/newdir"); err != nil {
 		t.Fatalf("Mkdir: %v", err)
 	}
 	if e, ok := f.files["/newdir"]; !ok || !e.isDir {
 		t.Fatal("Mkdir did not create a folder")
 	}
 
-	if err := d.Rename(context.Background(), 1, "/newdir", "/moved"); err != nil {
+	if err := d.Rename(context.Background(), "/newdir", "/moved"); err != nil {
 		t.Fatalf("Rename: %v", err)
 	}
 	if _, ok := f.files["/newdir"]; ok {
@@ -689,7 +689,7 @@ func TestMkdirRemoveRename(t *testing.T) {
 		t.Error("the destination does not exist after the rename")
 	}
 
-	if err := d.Remove(context.Background(), 1, "/moved"); err != nil {
+	if err := d.Remove(context.Background(), "/moved"); err != nil {
 		t.Fatalf("Remove: %v", err)
 	}
 	if _, ok := f.files["/moved"]; ok {
@@ -705,7 +705,7 @@ func TestMissingScopeErrorIsExplained(t *testing.T) {
 	f.failAll = "missing_scope/..."
 	d := mountFake(t, f)
 
-	_, err := d.Stat(context.Background(), 1, "/a.txt")
+	_, err := d.Stat(context.Background(), "/a.txt")
 	if err == nil {
 		t.Fatal("Stat succeeded despite a missing scope")
 	}
@@ -716,16 +716,16 @@ func TestMissingScopeErrorIsExplained(t *testing.T) {
 
 func TestOperationsBeforeMount(t *testing.T) {
 	d := &DropboxDriver{}
-	if _, err := d.Stat(context.Background(), 1, "/a"); err == nil {
+	if _, err := d.Stat(context.Background(), "/a"); err == nil {
 		t.Error("Stat succeeded before Mount")
 	}
-	if _, err := d.ListDir(context.Background(), 1, "/"); err == nil {
+	if _, err := d.ListDir(context.Background(), "/"); err == nil {
 		t.Error("ListDir succeeded before Mount")
 	}
-	if _, err := d.CreateFile(context.Background(), 1, "/a"); err == nil {
+	if _, err := d.CreateFile(context.Background(), "/a"); err == nil {
 		t.Error("CreateFile succeeded before Mount")
 	}
-	if err := d.Mkdir(context.Background(), 1, "/a"); err == nil {
+	if err := d.Mkdir(context.Background(), "/a"); err == nil {
 		t.Error("Mkdir succeeded before Mount")
 	}
 }

@@ -41,39 +41,39 @@ func TestRegisteredInGlobalRegistry(t *testing.T) {
 
 func TestNotConnectedOperations(t *testing.T) {
 	d := &SFTPDriver{}
-	if _, err := d.Stat(context.Background(), 1, "/"); err != api.ErrNotConnected {
+	if _, err := d.Stat(context.Background(), "/"); err != api.ErrNotConnected {
 		t.Errorf("Stat: got %v, want ErrNotConnected", err)
 	}
-	if _, err := d.ListDir(context.Background(), 1, "/"); err != api.ErrNotConnected {
+	if _, err := d.ListDir(context.Background(), "/"); err != api.ErrNotConnected {
 		t.Errorf("ListDir: got %v, want ErrNotConnected", err)
 	}
-	if _, err := d.OpenFile(context.Background(), 1, "/x"); err != api.ErrNotConnected {
+	if _, err := d.OpenFile(context.Background(), "/x"); err != api.ErrNotConnected {
 		t.Errorf("OpenFile: got %v, want ErrNotConnected", err)
 	}
-	if _, err := d.CreateFile(context.Background(), 1, "/x"); err != api.ErrNotConnected {
+	if _, err := d.CreateFile(context.Background(), "/x"); err != api.ErrNotConnected {
 		t.Errorf("CreateFile: got %v, want ErrNotConnected", err)
 	}
-	if err := d.Mkdir(context.Background(), 1, "/x"); err != api.ErrNotConnected {
+	if err := d.Mkdir(context.Background(), "/x"); err != api.ErrNotConnected {
 		t.Errorf("Mkdir: got %v, want ErrNotConnected", err)
 	}
-	if err := d.Remove(context.Background(), 1, "/x"); err != api.ErrNotConnected {
+	if err := d.Remove(context.Background(), "/x"); err != api.ErrNotConnected {
 		t.Errorf("Remove: got %v, want ErrNotConnected", err)
 	}
-	if err := d.Rename(context.Background(), 1, "/a", "/b"); err != api.ErrNotConnected {
+	if err := d.Rename(context.Background(), "/a", "/b"); err != api.ErrNotConnected {
 		t.Errorf("Rename: got %v, want ErrNotConnected", err)
 	}
 }
 
 func TestMountValidationMissingHost(t *testing.T) {
 	d := &SFTPDriver{}
-	if err := d.Mount(context.Background(), 1, map[string]string{}); err == nil {
+	if err := d.Mount(context.Background(), map[string]string{}); err == nil {
 		t.Fatal("expected error for missing host")
 	}
 }
 
 func TestMountValidationInvalidPort(t *testing.T) {
 	d := &SFTPDriver{}
-	err := d.Mount(context.Background(), 1, map[string]string{
+	err := d.Mount(context.Background(), map[string]string{
 		"host": "127.0.0.1",
 		"user": "x",
 		"port": "not-a-number",
@@ -88,13 +88,13 @@ func TestMountValidationMissingUser(t *testing.T) {
 	// Upstream validates user at connect() time, not Mount()-arg parse.
 	// With no user and no reachable server it must still error.
 	d := &SFTPDriver{}
-	err := d.Mount(context.Background(), 1, map[string]string{
+	err := d.Mount(context.Background(), map[string]string{
 		"host": "127.0.0.1",
 		"port": "1", // unlikely to be listening
 		"pass": "x",
 	})
 	if err == nil {
-		_ = d.Unmount(context.Background(), 1)
+		_ = d.Unmount(context.Background())
 		t.Fatal("expected error for missing user")
 	}
 }
@@ -215,17 +215,17 @@ func mount(tb testing.TB, srv *testSFTP) *SFTPDriver {
 		"pass": "test",
 		"root": srv.rootDir,
 	}
-	if err := d.Mount(context.Background(), 1, cfg); err != nil {
+	if err := d.Mount(context.Background(), cfg); err != nil {
 		tb.Fatalf("mount: %v", err)
 	}
-	tb.Cleanup(func() { _ = d.Unmount(context.Background(), 1) })
+	tb.Cleanup(func() { _ = d.Unmount(context.Background()) })
 	return d
 }
 
 func TestIntegrationListEmpty(t *testing.T) {
 	srv := startSFTPServer(t)
 	d := mount(t, srv)
-	entries, err := d.ListDir(context.Background(), 1, "/")
+	entries, err := d.ListDir(context.Background(), "/")
 	if err != nil {
 		t.Fatalf("ListDir: %v", err)
 	}
@@ -238,7 +238,7 @@ func TestIntegrationCreateReadStatRemove(t *testing.T) {
 	srv := startSFTPServer(t)
 	d := mount(t, srv)
 
-	w, err := d.CreateFile(context.Background(), 1, "/hello.txt")
+	w, err := d.CreateFile(context.Background(), "/hello.txt")
 	if err != nil {
 		t.Fatalf("CreateFile: %v", err)
 	}
@@ -253,7 +253,7 @@ func TestIntegrationCreateReadStatRemove(t *testing.T) {
 		t.Fatalf("backing file: %v", err)
 	}
 
-	fi, err := d.Stat(context.Background(), 1, "/hello.txt")
+	fi, err := d.Stat(context.Background(), "/hello.txt")
 	if err != nil {
 		t.Fatalf("Stat: %v", err)
 	}
@@ -264,7 +264,7 @@ func TestIntegrationCreateReadStatRemove(t *testing.T) {
 		t.Errorf("size = %d", fi.Size)
 	}
 
-	r, err := d.OpenFile(context.Background(), 1, "/hello.txt")
+	r, err := d.OpenFile(context.Background(), "/hello.txt")
 	if err != nil {
 		t.Fatalf("OpenFile: %v", err)
 	}
@@ -277,7 +277,7 @@ func TestIntegrationCreateReadStatRemove(t *testing.T) {
 		t.Fatalf("got %q", data)
 	}
 
-	if err := d.Remove(context.Background(), 1, "/hello.txt"); err != nil {
+	if err := d.Remove(context.Background(), "/hello.txt"); err != nil {
 		t.Fatalf("Remove: %v", err)
 	}
 	if _, err := os.Stat(filepath.Join(srv.rootDir, "hello.txt")); !os.IsNotExist(err) {
@@ -289,7 +289,7 @@ func TestIntegrationMkdirRenameStatDir(t *testing.T) {
 	srv := startSFTPServer(t)
 	d := mount(t, srv)
 
-	if err := d.Mkdir(context.Background(), 1, "/sub"); err != nil {
+	if err := d.Mkdir(context.Background(), "/sub"); err != nil {
 		t.Fatalf("Mkdir: %v", err)
 	}
 	fi, err := os.Stat(filepath.Join(srv.rootDir, "sub"))
@@ -297,7 +297,7 @@ func TestIntegrationMkdirRenameStatDir(t *testing.T) {
 		t.Fatalf("backing dir: %v", err)
 	}
 
-	w, err := d.CreateFile(context.Background(), 1, "/sub/a.txt")
+	w, err := d.CreateFile(context.Background(), "/sub/a.txt")
 	if err != nil {
 		t.Fatalf("CreateFile: %v", err)
 	}
@@ -308,14 +308,14 @@ func TestIntegrationMkdirRenameStatDir(t *testing.T) {
 		t.Fatalf("close: %v", err)
 	}
 
-	if err := d.Rename(context.Background(), 1, "/sub/a.txt", "/sub/b.txt"); err != nil {
+	if err := d.Rename(context.Background(), "/sub/a.txt", "/sub/b.txt"); err != nil {
 		t.Fatalf("Rename: %v", err)
 	}
 	if _, err := os.Stat(filepath.Join(srv.rootDir, "sub", "b.txt")); err != nil {
 		t.Fatalf("renamed missing: %v", err)
 	}
 
-	di, err := d.Stat(context.Background(), 1, "/sub")
+	di, err := d.Stat(context.Background(), "/sub")
 	if err != nil {
 		t.Fatalf("Stat dir: %v", err)
 	}
@@ -324,7 +324,7 @@ func TestIntegrationMkdirRenameStatDir(t *testing.T) {
 	}
 
 	// And a file Stat for contrast.
-	fiDrv, err := d.Stat(context.Background(), 1, "/sub/b.txt")
+	fiDrv, err := d.Stat(context.Background(), "/sub/b.txt")
 	if err != nil {
 		t.Fatalf("Stat file: %v", err)
 	}
@@ -332,10 +332,10 @@ func TestIntegrationMkdirRenameStatDir(t *testing.T) {
 		t.Error("file classified as dir")
 	}
 
-	if err := d.Remove(context.Background(), 1, "/sub/b.txt"); err != nil {
+	if err := d.Remove(context.Background(), "/sub/b.txt"); err != nil {
 		t.Fatalf("remove file: %v", err)
 	}
-	if err := d.Remove(context.Background(), 1, "/sub"); err != nil {
+	if err := d.Remove(context.Background(), "/sub"); err != nil {
 		t.Fatalf("remove dir: %v", err)
 	}
 }
@@ -343,7 +343,7 @@ func TestIntegrationMkdirRenameStatDir(t *testing.T) {
 func TestIntegrationStatMissing(t *testing.T) {
 	srv := startSFTPServer(t)
 	d := mount(t, srv)
-	if _, err := d.Stat(context.Background(), 1, "/nope-not-here.txt"); err == nil {
+	if _, err := d.Stat(context.Background(), "/nope-not-here.txt"); err == nil {
 		t.Fatal("expected error for missing file")
 	}
 }
@@ -352,14 +352,14 @@ func TestIntegrationWrongPassword(t *testing.T) {
 	srv := startSFTPServer(t)
 	host, port, _ := net.SplitHostPort(srv.addr)
 	d := &SFTPDriver{}
-	err := d.Mount(context.Background(), 1, map[string]string{
+	err := d.Mount(context.Background(), map[string]string{
 		"host": host,
 		"port": port,
 		"user": "test",
 		"pass": "wrong",
 	})
 	if err == nil {
-		_ = d.Unmount(context.Background(), 1)
+		_ = d.Unmount(context.Background())
 		t.Fatal("wrong password should fail")
 	}
 }
@@ -373,7 +373,7 @@ func TestIntegrationStatsCounted(t *testing.T) {
 	srv := startSFTPServer(t)
 	d := mount(t, srv)
 
-	if _, err := d.ListDir(context.Background(), 1, "/"); err != nil {
+	if _, err := d.ListDir(context.Background(), "/"); err != nil {
 		t.Fatalf("ListDir: %v", err)
 	}
 
@@ -400,7 +400,7 @@ func TestIntegrationStreamingWrite(t *testing.T) {
 	srv := startSFTPServer(t)
 	d := mount(t, srv)
 
-	w, err := d.CreateFile(context.Background(), 1, "/stream.bin")
+	w, err := d.CreateFile(context.Background(), "/stream.bin")
 	if err != nil {
 		t.Fatalf("CreateFile: %v", err)
 	}
@@ -418,7 +418,7 @@ func TestIntegrationStreamingWrite(t *testing.T) {
 		t.Fatalf("close: %v", err)
 	}
 
-	r, err := d.OpenFile(context.Background(), 1, "/stream.bin")
+	r, err := d.OpenFile(context.Background(), "/stream.bin")
 	if err != nil {
 		t.Fatalf("OpenFile: %v", err)
 	}

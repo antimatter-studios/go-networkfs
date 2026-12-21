@@ -99,10 +99,10 @@ func mountIntegration(t *testing.T) *S3Driver {
 	cfg := requireEnv(t)
 	ensureBucket(t, cfg)
 	d := &S3Driver{}
-	if err := d.Mount(context.Background(), 1, cfg); err != nil {
+	if err := d.Mount(context.Background(), cfg); err != nil {
 		t.Fatalf("mount: %v", err)
 	}
-	t.Cleanup(func() { _ = d.Unmount(context.Background(), 1) })
+	t.Cleanup(func() { _ = d.Unmount(context.Background()) })
 	return d
 }
 
@@ -113,7 +113,7 @@ func uniqueDir(t *testing.T) string {
 
 func writeFile(t *testing.T, d *S3Driver, path string, body []byte) {
 	t.Helper()
-	w, err := d.CreateFile(context.Background(), 1, path)
+	w, err := d.CreateFile(context.Background(), path)
 	if err != nil {
 		t.Fatalf("CreateFile %s: %v", path, err)
 	}
@@ -130,9 +130,9 @@ func TestIntegrationMountRejectsMissingBucket(t *testing.T) {
 	cfg["bucket"] = "definitely-not-a-bucket-" + time.Now().Format("150405.000")
 
 	d := &S3Driver{}
-	err := d.Mount(context.Background(), 1, cfg)
+	err := d.Mount(context.Background(), cfg)
 	if err == nil {
-		_ = d.Unmount(context.Background(), 1)
+		_ = d.Unmount(context.Background())
 		t.Fatal("expected a mount against a missing bucket to fail")
 	}
 	if !strings.Contains(err.Error(), "bucket") {
@@ -148,7 +148,7 @@ func TestIntegrationCreateReadRemove(t *testing.T) {
 
 	writeFile(t, d, path, body)
 
-	fi, err := d.Stat(context.Background(), 1, path)
+	fi, err := d.Stat(context.Background(), path)
 	if err != nil {
 		t.Fatalf("Stat: %v", err)
 	}
@@ -159,7 +159,7 @@ func TestIntegrationCreateReadRemove(t *testing.T) {
 		t.Errorf("size %d, want %d", fi.Size, len(body))
 	}
 
-	r, err := d.OpenFile(context.Background(), 1, path)
+	r, err := d.OpenFile(context.Background(), path)
 	if err != nil {
 		t.Fatalf("OpenFile: %v", err)
 	}
@@ -172,10 +172,10 @@ func TestIntegrationCreateReadRemove(t *testing.T) {
 		t.Errorf("read %q, want %q", got, body)
 	}
 
-	if err := d.Remove(context.Background(), 1, path); err != nil {
+	if err := d.Remove(context.Background(), path); err != nil {
 		t.Fatalf("Remove: %v", err)
 	}
-	if _, err := d.Stat(context.Background(), 1, path); err == nil {
+	if _, err := d.Stat(context.Background(), path); err == nil {
 		t.Error("Stat succeeded after Remove")
 	}
 }
@@ -187,12 +187,12 @@ func TestIntegrationListDir(t *testing.T) {
 	for _, name := range []string{"a.txt", "b.txt"} {
 		writeFile(t, d, dir+"/"+name, []byte(name))
 	}
-	if err := d.Mkdir(context.Background(), 1, dir+"/sub"); err != nil {
+	if err := d.Mkdir(context.Background(), dir+"/sub"); err != nil {
 		t.Fatalf("Mkdir: %v", err)
 	}
-	t.Cleanup(func() { _ = d.Remove(context.Background(), 1, dir) })
+	t.Cleanup(func() { _ = d.Remove(context.Background(), dir) })
 
-	entries, err := d.ListDir(context.Background(), 1, dir)
+	entries, err := d.ListDir(context.Background(), dir)
 	if err != nil {
 		t.Fatalf("ListDir: %v", err)
 	}
@@ -219,12 +219,12 @@ func TestIntegrationMkdirStat(t *testing.T) {
 	d := mountIntegration(t)
 	dir := uniqueDir(t)
 
-	if err := d.Mkdir(context.Background(), 1, dir); err != nil {
+	if err := d.Mkdir(context.Background(), dir); err != nil {
 		t.Fatalf("Mkdir: %v", err)
 	}
-	t.Cleanup(func() { _ = d.Remove(context.Background(), 1, dir) })
+	t.Cleanup(func() { _ = d.Remove(context.Background(), dir) })
 
-	fi, err := d.Stat(context.Background(), 1, dir)
+	fi, err := d.Stat(context.Background(), dir)
 	if err != nil {
 		t.Fatalf("Stat: %v", err)
 	}
@@ -241,17 +241,17 @@ func TestIntegrationRename(t *testing.T) {
 	body := []byte("move me")
 
 	writeFile(t, d, src, body)
-	t.Cleanup(func() { _ = d.Remove(context.Background(), 1, dst) })
+	t.Cleanup(func() { _ = d.Remove(context.Background(), dst) })
 
-	if err := d.Rename(context.Background(), 1, src, dst); err != nil {
+	if err := d.Rename(context.Background(), src, dst); err != nil {
 		t.Fatalf("Rename: %v", err)
 	}
 
-	if _, err := d.Stat(context.Background(), 1, src); err == nil {
+	if _, err := d.Stat(context.Background(), src); err == nil {
 		t.Error("source still present after rename")
 	}
 
-	r, err := d.OpenFile(context.Background(), 1, dst)
+	r, err := d.OpenFile(context.Background(), dst)
 	if err != nil {
 		t.Fatalf("OpenFile after rename: %v", err)
 	}
@@ -267,7 +267,7 @@ func TestIntegrationRename(t *testing.T) {
 
 func TestIntegrationStatMissing(t *testing.T) {
 	d := mountIntegration(t)
-	if _, err := d.Stat(context.Background(), 1, uniqueDir(t)+"/nope.txt"); err == nil {
+	if _, err := d.Stat(context.Background(), uniqueDir(t)+"/nope.txt"); err == nil {
 		t.Error("Stat of a missing key succeeded")
 	}
 }

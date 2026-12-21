@@ -20,7 +20,7 @@ import (
 
 func streamed(d *FTPDriver, dir string) ([]api.FileInfo, error) {
 	return api.CollectDir(func(yield func(api.FileInfo) error) error {
-		return d.ListDirFunc(context.Background(), 7, dir, yield)
+		return d.ListDirFunc(context.Background(), dir, yield)
 	})
 }
 
@@ -65,7 +65,7 @@ func TestStreamedListingMatchesReadDir(t *testing.T) {
 	if _, err := streamed(d, "/missing"); err == nil {
 		t.Error("a missing directory was listed")
 	}
-	if err := (&FTPDriver{}).ListDirFunc(context.Background(), 7, "/", nil); !errors.Is(err, api.ErrNotConnected) {
+	if err := (&FTPDriver{}).ListDirFunc(context.Background(), "/", nil); !errors.Is(err, api.ErrNotConnected) {
 		t.Errorf("unconnected: %v", err)
 	}
 }
@@ -82,9 +82,9 @@ func TestStreamedListingNests(t *testing.T) {
 	var paths []string
 	var walk func(string) error
 	walk = func(dir string) error {
-		return d.ListDirFunc(context.Background(), 7, dir, func(e api.FileInfo) error {
+		return d.ListDirFunc(context.Background(), dir, func(e api.FileInfo) error {
 			paths = append(paths, e.Path)
-			if _, err := d.Stat(context.Background(), 7, e.Path); err != nil {
+			if _, err := d.Stat(context.Background(), e.Path); err != nil {
 				return err
 			}
 			return walk(e.Path)
@@ -212,10 +212,10 @@ func mountScripted(t *testing.T, s *scriptedFTP) *FTPDriver {
 	t.Helper()
 	host, port, _ := net.SplitHostPort(s.serve(t))
 	d := &FTPDriver{}
-	if err := d.Mount(context.Background(), 7, map[string]string{"host": host, "port": port, "user": "u", "pass": "p", "root": "/"}); err != nil {
+	if err := d.Mount(context.Background(), map[string]string{"host": host, "port": port, "user": "u", "pass": "p", "root": "/"}); err != nil {
 		t.Fatalf("mount: %v", err)
 	}
-	t.Cleanup(func() { _ = d.Unmount(context.Background(), 7) })
+	t.Cleanup(func() { _ = d.Unmount(context.Background()) })
 	return d
 }
 
@@ -240,7 +240,7 @@ func TestStreamedListingWithLIST(t *testing.T) {
 func TestAnUnreadableLineFailsTheListing(t *testing.T) {
 	d := mountScripted(t, &scriptedFTP{under: "bad", lines: []string{"type=file;size=1;modify=20231114221320; a", "nonsense"}})
 	seen := 0
-	err := d.ListDirFunc(context.Background(), 7, "/bad", func(api.FileInfo) error { seen++; return nil })
+	err := d.ListDirFunc(context.Background(), "/bad", func(api.FileInfo) error { seen++; return nil })
 	if !errors.Is(err, errListLine) || seen != 1 {
 		t.Errorf("%v after %d entries", err, seen)
 	}
@@ -256,7 +256,7 @@ func TestStoppingAStreamedListingStopsReading(t *testing.T) {
 			d := mountScripted(t, s)
 			ctx, cancel := context.WithCancel(context.Background())
 			seen := 0
-			err := d.ListDirFunc(ctx, 7, "/big", func(e api.FileInfo) error {
+			err := d.ListDirFunc(ctx, "/big", func(e api.FileInfo) error {
 				if e.Path != "/big/entry-000000000" || e.Size != 7 {
 					t.Errorf("%s: first entry %+v", name, e)
 				}
@@ -286,7 +286,7 @@ func TestStreamedListingMemoryDoesNotGrow(t *testing.T) {
 			return int64(stats.HeapAlloc)
 		}
 		before, seen, peak := heap(), 0, int64(0)
-		if err := d.ListDirFunc(context.Background(), 7, "/big", func(e api.FileInfo) error {
+		if err := d.ListDirFunc(context.Background(), "/big", func(e api.FileInfo) error {
 			if !strings.HasPrefix(e.Name, "entry-") {
 				return fmt.Errorf("entry %q", e.Name)
 			}

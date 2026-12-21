@@ -37,10 +37,10 @@ func TestContextCancellationAbortsBlockedOperations(t *testing.T) {
 	t.Cleanup(srv.Close)
 
 	d := &WebDAVDriver{}
-	if err := d.Mount(context.Background(), 1, map[string]string{"url": srv.URL}); err != nil {
+	if err := d.Mount(context.Background(), map[string]string{"url": srv.URL}); err != nil {
 		t.Fatalf("Mount: %v", err)
 	}
-	t.Cleanup(func() { _ = d.Unmount(context.Background(), 1) })
+	t.Cleanup(func() { _ = d.Unmount(context.Background()) })
 
 	call := func(t *testing.T, name string, op func(context.Context) error) {
 		t.Helper()
@@ -64,22 +64,22 @@ func TestContextCancellationAbortsBlockedOperations(t *testing.T) {
 	}
 
 	call(t, "Stat", func(ctx context.Context) error {
-		_, err := d.Stat(ctx, 1, "/blocked")
+		_, err := d.Stat(ctx, "/blocked")
 		return err
 	})
 	call(t, "ListDir", func(ctx context.Context) error {
-		_, err := d.ListDir(ctx, 1, "/blocked")
+		_, err := d.ListDir(ctx, "/blocked")
 		return err
 	})
 	call(t, "OpenFile", func(ctx context.Context) error {
-		rc, err := d.OpenFile(ctx, 1, "/blocked")
+		rc, err := d.OpenFile(ctx, "/blocked")
 		if rc != nil {
 			rc.Close()
 		}
 		return err
 	})
 
-	if _, err := d.Stat(context.Background(), 1, "/"); err != nil {
+	if _, err := d.Stat(context.Background(), "/"); err != nil {
 		t.Fatalf("mount unusable after cancellation: %v", err)
 	}
 }

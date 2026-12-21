@@ -100,12 +100,12 @@ func checkDigestSignedForTheRequestURI(t *testing.T, algorithm string, hash func
 	defer server.Close()
 
 	d := &WebDAVDriver{}
-	if err := d.Mount(context.Background(), 1, map[string]string{"url": server.URL + "/root", "user": user, "pass": password}); err != nil {
+	if err := d.Mount(context.Background(), map[string]string{"url": server.URL + "/root", "user": user, "pass": password}); err != nil {
 		t.Fatalf("mount: %v", err)
 	}
-	defer func() { _ = d.Unmount(context.Background(), 1) }()
+	defer func() { _ = d.Unmount(context.Background()) }()
 
-	info, err := d.Stat(context.Background(), 1, "/dir")
+	info, err := d.Stat(context.Background(), "/dir")
 	mu.Lock()
 	defer mu.Unlock()
 	if err != nil || !info.IsDir {

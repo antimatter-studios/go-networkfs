@@ -23,7 +23,7 @@ import (
 func streamed(t *testing.T, d *SFTPDriver, dir string) ([]api.FileInfo, error) {
 	t.Helper()
 	return api.CollectDir(func(yield func(api.FileInfo) error) error {
-		return d.ListDirFunc(context.Background(), 1, dir, yield)
+		return d.ListDirFunc(context.Background(), dir, yield)
 	})
 }
 
@@ -71,7 +71,7 @@ func TestStreamedListingMatchesReadDir(t *testing.T) {
 	if _, err := streamed(t, d, "/missing"); !errors.Is(err, os.ErrNotExist) {
 		t.Errorf("missing: %v", err)
 	}
-	if err := (&SFTPDriver{}).ListDirFunc(context.Background(), 1, "/", nil); !errors.Is(err, api.ErrNotConnected) {
+	if err := (&SFTPDriver{}).ListDirFunc(context.Background(), "/", nil); !errors.Is(err, api.ErrNotConnected) {
 		t.Errorf("unconnected: %v", err)
 	}
 }
@@ -92,9 +92,9 @@ func TestStreamedListingNests(t *testing.T) {
 	var paths []string
 	var walk func(string) error
 	walk = func(dir string) error {
-		return d.ListDirFunc(context.Background(), 1, dir, func(e api.FileInfo) error {
+		return d.ListDirFunc(context.Background(), dir, func(e api.FileInfo) error {
 			paths = append(paths, e.Path)
-			if _, err := d.Stat(context.Background(), 1, e.Path); err != nil {
+			if _, err := d.Stat(context.Background(), e.Path); err != nil {
 				return err
 			}
 			return walk(e.Path)
@@ -181,7 +181,7 @@ func TestStoppingAStreamedListingStopsReading(t *testing.T) {
 		d := serveGenerated(t, g)
 		ctx, cancel := context.WithCancel(context.Background())
 		seen := 0
-		err := d.ListDirFunc(ctx, 1, "/", func(e api.FileInfo) error {
+		err := d.ListDirFunc(ctx, "/", func(e api.FileInfo) error {
 			if e.Path != "/entry-000000000" || e.Size != 7 || e.IsDir {
 				t.Errorf("%s: first entry %+v", name, e)
 			}
@@ -197,7 +197,7 @@ func TestStoppingAStreamedListingStopsReading(t *testing.T) {
 		}
 		// The listing channel is still usable after a stopped listing.
 		again := 0
-		err = d.ListDirFunc(context.Background(), 1, "/", func(api.FileInfo) error {
+		err = d.ListDirFunc(context.Background(), "/", func(api.FileInfo) error {
 			if again++; again == 300 {
 				return io.EOF
 			}
@@ -220,7 +220,7 @@ func TestStreamedListingMemoryDoesNotGrow(t *testing.T) {
 			return int64(stats.HeapAlloc)
 		}
 		before, seen, peak := heap(), int64(0), int64(0)
-		if err := d.ListDirFunc(context.Background(), 1, "/", func(e api.FileInfo) error {
+		if err := d.ListDirFunc(context.Background(), "/", func(e api.FileInfo) error {
 			if !strings.HasPrefix(e.Name, "entry-") {
 				return fmt.Errorf("entry %q", e.Name)
 			}

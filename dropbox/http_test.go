@@ -49,17 +49,17 @@ func TestDownloadResultClosesBodyOnInvalidMetadata(t *testing.T) {
 			http.DefaultTransport = resultTransport{test.header, body}
 			t.Cleanup(func() { http.DefaultTransport = original })
 			driver := &DropboxDriver{}
-			if err := driver.Mount(context.Background(), 1, map[string]string{"access_token": "test"}); err != nil {
+			if err := driver.Mount(context.Background(), map[string]string{"access_token": "test"}); err != nil {
 				t.Fatal(err)
 			}
-			defer driver.Unmount(context.Background(), 1)
+			defer driver.Unmount(context.Background())
 
 			var err error
 			if test.thumbnail {
-				_, err = driver.GetThumbnail(context.Background(), 1, "/file", 128)
+				_, err = driver.GetThumbnail(context.Background(), "/file", 128)
 			} else {
 				var file io.ReadCloser
-				file, err = driver.OpenFile(context.Background(), 1, "/file")
+				file, err = driver.OpenFile(context.Background(), "/file")
 				if file != nil {
 					_ = file.Close()
 				}

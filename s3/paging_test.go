@@ -55,14 +55,14 @@ func pagedBucket(t *testing.T, pages []listPage) (*S3Driver, *atomic.Int64) {
 	}))
 	t.Cleanup(server.Close)
 	d := &S3Driver{}
-	if err := d.Mount(context.Background(), 1, map[string]string{
+	if err := d.Mount(context.Background(), map[string]string{
 		"endpoint": strings.TrimPrefix(server.URL, "http://"), "bucket": "bucket",
 		"access_key_id": "key", "secret_access_key": "secret",
 		"secure": "false", "use_path_style": "true",
 	}); err != nil {
 		t.Fatalf("mount: %v", err)
 	}
-	t.Cleanup(func() { _ = d.Unmount(context.Background(), 1) })
+	t.Cleanup(func() { _ = d.Unmount(context.Background()) })
 	return d, &listed
 }
 
@@ -87,7 +87,7 @@ func TestListingMergesPagesAndRepeatsNoName(t *testing.T) {
 		{keys: []string{"d/c"}, prefixes: []string{"d/c/", "d/e/"}},
 		{prefixes: []string{"d/e/"}},
 	})
-	entries, err := d.ListDir(context.Background(), 1, "/d")
+	entries, err := d.ListDir(context.Background(), "/d")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -103,11 +103,11 @@ func TestListingMergesPagesAndRepeatsNoName(t *testing.T) {
 func TestStoppingAListingRequestsNoFurtherPage(t *testing.T) {
 	d, listed := pagedBucket(t, []listPage{{keys: []string{"a", "b"}}, {keys: []string{"c"}}})
 	stop := errors.New("stop")
-	if err := d.ListDirFunc(context.Background(), 1, "/", func(api.FileInfo) error { return stop }); err != stop {
+	if err := d.ListDirFunc(context.Background(), "/", func(api.FileInfo) error { return stop }); err != stop {
 		t.Fatalf("err = %v", err)
 	}
 	ctx, cancel := context.WithCancel(context.Background())
-	if err := d.ListDirFunc(ctx, 1, "/", func(api.FileInfo) error { cancel(); return nil }); !errors.Is(err, context.Canceled) {
+	if err := d.ListDirFunc(ctx, "/", func(api.FileInfo) error { cancel(); return nil }); !errors.Is(err, context.Canceled) {
 		t.Fatalf("cancel: %v", err)
 	}
 	if listed.Load() != 2 {

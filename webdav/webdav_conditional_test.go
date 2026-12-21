@@ -27,14 +27,14 @@ func TestStatAndListDirReportTheEntityTag(t *testing.T) {
 		t.Fatal(err)
 	}
 	d := mount(t, url)
-	info, err := d.Stat(context.Background(), 1, "/f.txt")
+	info, err := d.Stat(context.Background(), "/f.txt")
 	if err != nil {
 		t.Fatal(err)
 	}
 	if !entityTag.MatchString(info.Revision) {
 		t.Fatalf("Stat revision %q is not an entity tag", info.Revision)
 	}
-	entries, err := d.ListDir(context.Background(), 1, "/")
+	entries, err := d.ListDir(context.Background(), "/")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -55,21 +55,21 @@ func TestServerThatCannotEvaluateEntityTagsChangesNothing(t *testing.T) {
 		}
 	}
 	d := mount(t, url)
-	a, err := d.Stat(context.Background(), 1, "/a.txt")
+	a, err := d.Stat(context.Background(), "/a.txt")
 	if err != nil {
 		t.Fatal(err)
 	}
-	b, err := d.Stat(context.Background(), 1, "/b.txt")
+	b, err := d.Stat(context.Background(), "/b.txt")
 	if err != nil {
 		t.Fatal(err)
 	}
 
 	for what, err := range map[string]error{
-		"save":              api.WriteFileIfMatch(d, 1, "/a.txt", a.Revision, []byte("replaced")),
-		"remove":            d.RemoveIfMatch(1, "/a.txt", a.Revision),
-		"rename":            d.RenameIfMatch(1, "/a.txt", "/c.txt", a.Revision, ""),
-		"replacing rename":  d.RenameIfMatch(1, "/a.txt", "/b.txt", a.Revision, b.Revision),
-		"create over b.txt": api.WriteFileIfMatch(d, 1, "/b.txt", "", []byte("replaced")),
+		"save":              api.WriteFileIfMatch(d, "/a.txt", a.Revision, []byte("replaced")),
+		"remove":            d.RemoveIfMatch("/a.txt", a.Revision),
+		"rename":            d.RenameIfMatch("/a.txt", "/c.txt", a.Revision, ""),
+		"replacing rename":  d.RenameIfMatch("/a.txt", "/b.txt", a.Revision, b.Revision),
+		"create over b.txt": api.WriteFileIfMatch(d, "/b.txt", "", []byte("replaced")),
 	} {
 		if !errors.Is(err, api.ErrPreconditionFailed) {
 			t.Errorf("%s: got %v, want ErrPreconditionFailed", what, err)
@@ -131,10 +131,10 @@ func recordingServer(t *testing.T, status int) (url string, requests func() []re
 func mountWithPrefix(t *testing.T, url, prefix string) *WebDAVDriver {
 	t.Helper()
 	d := &WebDAVDriver{}
-	if err := d.Mount(context.Background(), 1, map[string]string{"url": url, "path": prefix}); err != nil {
+	if err := d.Mount(context.Background(), map[string]string{"url": url, "path": prefix}); err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = d.Unmount(context.Background(), 1) })
+	t.Cleanup(func() { _ = d.Unmount(context.Background()) })
 	return d
 }
 
@@ -146,23 +146,23 @@ func TestConditionsAreTaggedListsOnTheResourcesTheyName(t *testing.T) {
 	const rev, rev2 = `"r1"`, `W/"r2"`
 	// A conditional save never creates the directory it saves into (#90),
 	// so the prefix has to exist on the server.
-	if err := d.Mkdir(context.Background(), 1, "/"); err != nil {
+	if err := d.Mkdir(context.Background(), "/"); err != nil {
 		t.Fatal(err)
 	}
 
-	if err := d.RemoveIfMatch(1, "/a b.txt", rev); err != nil {
+	if err := d.RemoveIfMatch("/a b.txt", rev); err != nil {
 		t.Fatal(err)
 	}
-	if err := d.RenameIfMatch(1, "/a.txt", "/b.txt", rev, ""); err != nil {
+	if err := d.RenameIfMatch("/a.txt", "/b.txt", rev, ""); err != nil {
 		t.Fatal(err)
 	}
-	if err := d.RenameIfMatch(1, "/a.txt", "/b.txt", rev, rev2); err != nil {
+	if err := d.RenameIfMatch("/a.txt", "/b.txt", rev, rev2); err != nil {
 		t.Fatal(err)
 	}
-	if err := api.WriteFileIfMatch(d, 1, "/c.txt", rev2, []byte("x")); err != nil {
+	if err := api.WriteFileIfMatch(d, "/c.txt", rev2, []byte("x")); err != nil {
 		t.Fatal(err)
 	}
-	if err := api.WriteFileIfMatch(d, 1, "/c.txt", "", []byte("x")); err != nil {
+	if err := api.WriteFileIfMatch(d, "/c.txt", "", []byte("x")); err != nil {
 		t.Fatal(err)
 	}
 
@@ -202,14 +202,14 @@ func TestRefusalsMapToPreconditionFailed(t *testing.T) {
 		url, _ := recordingServer(t, status)
 		d := mount(t, url)
 		for what, err := range map[string]error{
-			"remove": d.RemoveIfMatch(1, "/a.txt", `"r"`),
-			"rename": d.RenameIfMatch(1, "/a.txt", "/b.txt", `"r"`, ""),
+			"remove": d.RemoveIfMatch("/a.txt", `"r"`),
+			"rename": d.RenameIfMatch("/a.txt", "/b.txt", `"r"`, ""),
 		} {
 			if !errors.Is(err, api.ErrPreconditionFailed) {
 				t.Errorf("%s answered %d: got %v, want ErrPreconditionFailed", what, status, err)
 			}
 		}
-		err := api.WriteFileIfMatch(d, 1, "/a.txt", `"r"`, []byte("x"))
+		err := api.WriteFileIfMatch(d, "/a.txt", `"r"`, []byte("x"))
 		switch {
 		case status == http.StatusPreconditionFailed && !errors.Is(err, api.ErrPreconditionFailed):
 			t.Errorf("save answered 412: got %v, want ErrPreconditionFailed", err)
@@ -226,17 +226,17 @@ func TestRevisionsAreCheckedBeforeAnythingIsSent(t *testing.T) {
 	d := mount(t, url)
 	for _, bad := range []string{"", "r1", `"r1"]`, `"r"1"`, "\"r\r\n\"", `W/r1`} {
 		if bad != "" {
-			if _, err := d.CreateFileIfMatch(1, "/a.txt", bad); err == nil {
+			if _, err := d.CreateFileIfMatch("/a.txt", bad); err == nil {
 				t.Errorf("save accepted revision %q", bad)
 			}
-			if err := d.RenameIfMatch(1, "/a.txt", "/b.txt", `"ok"`, bad); err == nil {
+			if err := d.RenameIfMatch("/a.txt", "/b.txt", `"ok"`, bad); err == nil {
 				t.Errorf("rename accepted destination revision %q", bad)
 			}
 		}
-		if err := d.RemoveIfMatch(1, "/a.txt", bad); err == nil {
+		if err := d.RemoveIfMatch("/a.txt", bad); err == nil {
 			t.Errorf("remove accepted revision %q", bad)
 		}
-		if err := d.RenameIfMatch(1, "/a.txt", "/b.txt", bad, ""); err == nil {
+		if err := d.RenameIfMatch("/a.txt", "/b.txt", bad, ""); err == nil {
 			t.Errorf("rename accepted source revision %q", bad)
 		}
 	}
@@ -247,13 +247,13 @@ func TestRevisionsAreCheckedBeforeAnythingIsSent(t *testing.T) {
 
 func TestConditionalOperationsNeedAMount(t *testing.T) {
 	d := &WebDAVDriver{}
-	if _, err := d.CreateFileIfMatch(1, "/a", `"r"`); err != api.ErrNotConnected {
+	if _, err := d.CreateFileIfMatch("/a", `"r"`); err != api.ErrNotConnected {
 		t.Errorf("CreateFileIfMatch: %v", err)
 	}
-	if err := d.RemoveIfMatch(1, "/a", `"r"`); err != api.ErrNotConnected {
+	if err := d.RemoveIfMatch("/a", `"r"`); err != api.ErrNotConnected {
 		t.Errorf("RemoveIfMatch: %v", err)
 	}
-	if err := d.RenameIfMatch(1, "/a", "/b", `"r"`, ""); err != api.ErrNotConnected {
+	if err := d.RenameIfMatch("/a", "/b", `"r"`, ""); err != api.ErrNotConnected {
 		t.Errorf("RenameIfMatch: %v", err)
 	}
 }
@@ -305,16 +305,16 @@ func conflictServer(t *testing.T) (url string, requests func() []recordedRequest
 func TestConditionalMoveIntoAMissingParentCreatesNothing(t *testing.T) {
 	for what, run := range map[string]func(d *WebDAVDriver) error{
 		"rename": func(d *WebDAVDriver) error {
-			return d.RenameIfMatch(1, "/a.txt", "/gone/b.txt", `"r"`, "")
+			return d.RenameIfMatch("/a.txt", "/gone/b.txt", `"r"`, "")
 		},
 		"replacing rename": func(d *WebDAVDriver) error {
-			return d.RenameIfMatch(1, "/a.txt", "/gone/b.txt", `"r"`, `"r2"`)
+			return d.RenameIfMatch("/a.txt", "/gone/b.txt", `"r"`, `"r2"`)
 		},
 		"save": func(d *WebDAVDriver) error {
-			return api.WriteFileIfMatch(d, 1, "/c.txt", `"r"`, []byte("x"))
+			return api.WriteFileIfMatch(d, "/c.txt", `"r"`, []byte("x"))
 		},
 		"create-only save": func(d *WebDAVDriver) error {
-			return api.WriteFileIfMatch(d, 1, "/c.txt", "", []byte("x"))
+			return api.WriteFileIfMatch(d, "/c.txt", "", []byte("x"))
 		},
 	} {
 		t.Run(what, func(t *testing.T) {
@@ -360,7 +360,7 @@ func TestConditionalSaveIntoAMissingDirectoryCreatesNothing(t *testing.T) {
 			t.Cleanup(server.Close)
 			d := mount(t, server.URL)
 
-			err := api.WriteFileIfMatch(d, 1, "/gone/sub/c.txt", revision, []byte("x"))
+			err := api.WriteFileIfMatch(d, "/gone/sub/c.txt", revision, []byte("x"))
 			if !errors.Is(err, api.ErrNotFound) {
 				t.Errorf("got %v, want ErrNotFound for the missing directory", err)
 			}
@@ -414,10 +414,10 @@ func missingConditionServer(t *testing.T) (url, root string) {
 func TestConditionalSaveOverARemovedFileConflictsOnA404(t *testing.T) {
 	url, root := missingConditionServer(t)
 	d := mount(t, url)
-	if err := api.WriteFile(d, 1, "/doc.txt", []byte("first")); err != nil {
+	if err := api.WriteFile(d, "/doc.txt", []byte("first")); err != nil {
 		t.Fatal(err)
 	}
-	info, err := d.Stat(context.Background(), 1, "/doc.txt")
+	info, err := d.Stat(context.Background(), "/doc.txt")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -425,7 +425,7 @@ func TestConditionalSaveOverARemovedFileConflictsOnA404(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	err = api.WriteFileIfMatch(d, 1, "/doc.txt", info.Revision, []byte("resurrected"))
+	err = api.WriteFileIfMatch(d, "/doc.txt", info.Revision, []byte("resurrected"))
 	if !errors.Is(err, api.ErrPreconditionFailed) {
 		t.Fatalf("save over the removed file: got %v, want ErrPreconditionFailed", err)
 	}

@@ -41,25 +41,25 @@ func revisionClients(t *testing.T) (a, b *WebDAVDriver, name string) {
 	t.Helper()
 	cfg := integrationConfig(t, apacheServer)
 	a, b = &WebDAVDriver{}, &WebDAVDriver{}
-	if err := a.Mount(context.Background(), 1, cfg); err != nil {
+	if err := a.Mount(context.Background(), cfg); err != nil {
 		t.Fatalf("mount client A: %v", err)
 	}
-	if err := b.Mount(context.Background(), 2, cfg); err != nil {
+	if err := b.Mount(context.Background(), cfg); err != nil {
 		t.Fatalf("mount client B: %v", err)
 	}
 	name = "revision-" + strings.ToLower(rand.Text()[:10]) + ".txt"
 	t.Cleanup(func() {
-		_ = a.Remove(context.Background(), 1, "/"+name)
-		_ = a.Unmount(context.Background(), 1)
-		_ = b.Unmount(context.Background(), 2)
+		_ = a.Remove(context.Background(), "/"+name)
+		_ = a.Unmount(context.Background())
+		_ = b.Unmount(context.Background())
 	})
 	return a, b, name
 }
 
 // listedRevision is the revision ListDir reports for name in dir.
-func listedRevision(t *testing.T, d *WebDAVDriver, id int, dir, name string) string {
+func listedRevision(t *testing.T, d *WebDAVDriver, dir, name string) string {
 	t.Helper()
-	entries, err := d.ListDir(context.Background(), id, dir)
+	entries, err := d.ListDir(context.Background(), dir)
 	if err != nil {
 		t.Fatalf("list %s: %v", dir, err)
 	}
@@ -76,11 +76,11 @@ func TestIntegrationOneStateHasOneRevision(t *testing.T) {
 	a, b, name := revisionClients(t)
 	path := "/" + name
 
-	saved, err := api.WriteFileIfMatchRevision(a, 1, path, "", []byte("written"))
+	saved, err := api.WriteFileIfMatchRevision(a, path, "", []byte("written"))
 	if err != nil {
 		t.Fatalf("create: %v", err)
 	}
-	fresh := observe(t, a, 1, path).Revision
+	fresh := observe(t, a, path).Revision
 	// The case under test is a tag that changes form. If the first stat came
 	// too late to see the weak one, the test has not exercised it.
 	if !isWeak(fresh) {
@@ -100,9 +100,9 @@ func TestIntegrationOneStateHasOneRevision(t *testing.T) {
 			t.Fatalf("stat still reports weak tag %q %v after the write", settled, strongRevisionWait)
 		}
 		time.Sleep(250 * time.Millisecond)
-		settled = observe(t, a, 1, path).Revision
+		settled = observe(t, a, path).Revision
 	}
-	listed := listedRevision(t, b, 2, "/", name)
+	listed := listedRevision(t, b, "/", name)
 
 	for what, earlier := range map[string]string{
 		"the revision the save returned":                     saved,
@@ -117,8 +117,8 @@ func TestIntegrationOneStateHasOneRevision(t *testing.T) {
 	}
 
 	// The comparison still sees a real change.
-	save(t, b, 2, path, []byte("changed"))
-	changed := observe(t, a, 1, path).Revision
+	save(t, b, path, []byte("changed"))
+	changed := observe(t, a, path).Revision
 	for _, earlier := range []string{saved, fresh, settled} {
 		if api.SameRevision(earlier, changed) {
 			t.Errorf("revision %q before B's save and %q after it compare the same", earlier, changed)

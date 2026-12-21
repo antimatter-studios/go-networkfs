@@ -23,13 +23,13 @@ type pagedDriver struct {
 	busyAtEnd   atomic.Bool
 }
 
-func (d *pagedDriver) Unmount(context.Context, int) error {
+func (d *pagedDriver) Unmount(context.Context) error {
 	d.unmounted.Store(true)
 	d.busyAtEnd.Store(d.running.Load() != 0)
 	return nil
 }
 
-func (d *pagedDriver) ListDirFunc(ctx context.Context, _ int, _ string, yield func(FileInfo) error) error {
+func (d *pagedDriver) ListDirFunc(ctx context.Context, _ string, yield func(FileInfo) error) error {
 	d.running.Add(1)
 	defer d.running.Add(-1)
 	for first := 0; first < d.total; first += d.page {
@@ -58,7 +58,7 @@ var errEnough = errors.New("enough")
 func TestStoppingEarlyAsksForNoFurtherPage(t *testing.T) {
 	driver := &pagedDriver{total: 100_000, page: 1000}
 	seen := 0
-	err := ListDirFunc(context.Background(), driver, 1, "/", func(FileInfo) error {
+	err := ListDirFunc(context.Background(), driver, "/", func(FileInfo) error {
 		if seen++; seen == 5 {
 			return errEnough
 		}
@@ -150,7 +150,7 @@ func TestListingFailurePartWay(t *testing.T) {
 
 type panicking struct{ statsDriver }
 
-func (panicking) ListDir(context.Context, int, string) ([]FileInfo, error) { panic("bad reply") }
+func (panicking) ListDir(context.Context, string) ([]FileInfo, error) { panic("bad reply") }
 
 func TestListingSurvivesADriverPanic(t *testing.T) {
 	_, handles := mounted(&panicking{})
@@ -189,7 +189,7 @@ func TestCancellingEndsAListing(t *testing.T) {
 	driver := &pagedDriver{total: 1000, page: 10}
 	ctx, cancel := context.WithCancel(context.Background())
 	seen := 0
-	err := ListDirFunc(ctx, driver, 1, "/", func(FileInfo) error {
+	err := ListDirFunc(ctx, driver, "/", func(FileInfo) error {
 		if seen++; seen == 10 {
 			cancel()
 		}
@@ -198,7 +198,7 @@ func TestCancellingEndsAListing(t *testing.T) {
 	if !errors.Is(err, context.Canceled) || driver.pages.Load() != 1 {
 		t.Errorf("err %v after %d pages", err, driver.pages.Load())
 	}
-	if err := ListDirFunc(ctx, driver, 1, "/", nil); !errors.Is(err, context.Canceled) {
+	if err := ListDirFunc(ctx, driver, "/", nil); !errors.Is(err, context.Canceled) {
 		t.Errorf("an already cancelled listing: %v", err)
 	}
 }
@@ -209,7 +209,7 @@ type sliceDriver struct {
 	err     error
 }
 
-func (d *sliceDriver) ListDir(context.Context, int, string) ([]FileInfo, error) {
+func (d *sliceDriver) ListDir(context.Context, string) ([]FileInfo, error) {
 	return d.entries, d.err
 }
 
@@ -217,25 +217,25 @@ func (d *sliceDriver) ListDir(context.Context, int, string) ([]FileInfo, error) 
 func TestListDirFuncOverListDir(t *testing.T) {
 	driver := &sliceDriver{entries: []FileInfo{{Name: "a"}, {Name: "b"}, {Name: "c"}}}
 	got, err := CollectDir(func(yield func(FileInfo) error) error {
-		return ListDirFunc(context.Background(), driver, 1, "/", yield)
+		return ListDirFunc(context.Background(), driver, "/", yield)
 	})
 	if err != nil || len(got) != 3 || got[2].Name != "c" {
 		t.Errorf("%v, %v", got, err)
 	}
 	seen := 0
-	if err := ListDirFunc(context.Background(), driver, 1, "/", func(FileInfo) error {
+	if err := ListDirFunc(context.Background(), driver, "/", func(FileInfo) error {
 		seen++
 		return errEnough
 	}); err != errEnough || seen != 1 {
 		t.Errorf("%v after %d", err, seen)
 	}
 	ctx, cancel := context.WithCancel(context.Background())
-	if err := ListDirFunc(ctx, driver, 1, "/", func(FileInfo) error { cancel(); return nil }); !errors.Is(err, context.Canceled) {
+	if err := ListDirFunc(ctx, driver, "/", func(FileInfo) error { cancel(); return nil }); !errors.Is(err, context.Canceled) {
 		t.Errorf("cancel: %v", err)
 	}
 	driver.err = errEnough
 	got, err = CollectDir(func(yield func(FileInfo) error) error {
-		return ListDirFunc(context.Background(), driver, 1, "/", yield)
+		return ListDirFunc(context.Background(), driver, "/", yield)
 	})
 	if err != errEnough || got != nil {
 		t.Errorf("a failed listing: %v, %v", got, err)
@@ -271,7 +271,7 @@ func TestListingMemoryDoesNotGrowWithTheDirectory(t *testing.T) {
 	}
 	for name, list := range map[string]func(*pagedDriver, func(int64)){
 		"callback": func(d *pagedDriver, at func(int64)) {
-			if err := ListDirFunc(context.Background(), d, 1, "/", func(e FileInfo) error {
+			if err := ListDirFunc(context.Background(), d, "/", func(e FileInfo) error {
 				at(e.Size)
 				return nil
 			}); err != nil {

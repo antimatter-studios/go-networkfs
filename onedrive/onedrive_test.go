@@ -416,28 +416,28 @@ func TestDriverRegistered(t *testing.T) {
 func TestNotConnectedGuards(t *testing.T) {
 	d := &OneDriveDriver{}
 
-	if _, err := d.Stat(context.Background(), 1, "/"); err == nil {
+	if _, err := d.Stat(context.Background(), "/"); err == nil {
 		t.Error("Stat on zero driver returned nil error")
 	}
-	if _, err := d.ListDir(context.Background(), 1, "/"); err == nil {
+	if _, err := d.ListDir(context.Background(), "/"); err == nil {
 		t.Error("ListDir on zero driver returned nil error")
 	}
-	if _, err := d.OpenFile(context.Background(), 1, "/x"); err == nil {
+	if _, err := d.OpenFile(context.Background(), "/x"); err == nil {
 		t.Error("OpenFile on zero driver returned nil error")
 	}
 	// CreateFile returns a writer without touching the network; its Write
 	// path is what ultimately fails. The contract under test is that the
 	// not-connected state is detected up front.
-	if _, err := d.CreateFile(context.Background(), 1, "/x"); err == nil {
+	if _, err := d.CreateFile(context.Background(), "/x"); err == nil {
 		t.Error("CreateFile on zero driver returned nil error")
 	}
-	if err := d.Mkdir(context.Background(), 1, "/x"); err == nil {
+	if err := d.Mkdir(context.Background(), "/x"); err == nil {
 		t.Error("Mkdir on zero driver returned nil error")
 	}
-	if err := d.Remove(context.Background(), 1, "/x"); err == nil {
+	if err := d.Remove(context.Background(), "/x"); err == nil {
 		t.Error("Remove on zero driver returned nil error")
 	}
-	if err := d.Rename(context.Background(), 1, "/a", "/b"); err == nil {
+	if err := d.Rename(context.Background(), "/a", "/b"); err == nil {
 		t.Error("Rename on zero driver returned nil error")
 	}
 }
@@ -445,7 +445,7 @@ func TestNotConnectedGuards(t *testing.T) {
 // Unmount is idempotent and should not error on a zero-state driver.
 func TestUnmountOnZeroDriver(t *testing.T) {
 	d := &OneDriveDriver{}
-	if err := d.Unmount(context.Background(), 1); err != nil {
+	if err := d.Unmount(context.Background()); err != nil {
 		t.Errorf("Unmount on zero driver returned %v, want nil", err)
 	}
 }
@@ -455,7 +455,7 @@ func TestUnmountOnZeroDriver(t *testing.T) {
 // branch returns before hitting the token endpoint).
 func TestMountMissingConfig(t *testing.T) {
 	d := &OneDriveDriver{}
-	err := d.Mount(context.Background(), 1, map[string]string{})
+	err := d.Mount(context.Background(), map[string]string{})
 	if err == nil {
 		t.Fatal("Mount with empty config returned nil error")
 	}
@@ -700,7 +700,7 @@ func TestFallbackOrder(t *testing.T) {
 // TestGetThumbnailNotConnected guards the early-return path.
 func TestGetThumbnailNotConnected(t *testing.T) {
 	d := &OneDriveDriver{}
-	if _, err := d.GetThumbnail(context.Background(), 1, "/foo", 256); err != api.ErrNotConnected {
+	if _, err := d.GetThumbnail(context.Background(), "/foo", 256); err != api.ErrNotConnected {
 		t.Fatalf("GetThumbnail unconnected: got %v, want ErrNotConnected", err)
 	}
 }

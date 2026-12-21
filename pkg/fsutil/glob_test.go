@@ -7,7 +7,7 @@ import (
 
 func TestGlobNonRecursiveAtRoot(t *testing.T) {
 	d := newTree()
-	got, err := Glob(d, 1, "/", "*.txt")
+	got, err := Glob(d, "/", "*.txt")
 	if err != nil {
 		t.Fatalf("Glob: %v", err)
 	}
@@ -19,7 +19,7 @@ func TestGlobNonRecursiveAtRoot(t *testing.T) {
 
 func TestGlobNonRecursiveInSubdir(t *testing.T) {
 	d := newTree()
-	got, err := Glob(d, 1, "/sub", "*.txt")
+	got, err := Glob(d, "/sub", "*.txt")
 	if err != nil {
 		t.Fatalf("Glob: %v", err)
 	}
@@ -31,7 +31,7 @@ func TestGlobNonRecursiveInSubdir(t *testing.T) {
 
 func TestGlobRecursiveDoubleStar(t *testing.T) {
 	d := newTree()
-	got, err := Glob(d, 1, "/", "**/*.txt")
+	got, err := Glob(d, "/", "**/*.txt")
 	if err != nil {
 		t.Fatalf("Glob: %v", err)
 	}
@@ -45,7 +45,7 @@ func TestGlobMatchesDirectories(t *testing.T) {
 	d := newTree()
 	// Non-recursive glob at root should also match directory entries
 	// (like a shell would).
-	got, err := Glob(d, 1, "/", "sub")
+	got, err := Glob(d, "/", "sub")
 	if err != nil {
 		t.Fatalf("Glob: %v", err)
 	}
@@ -58,14 +58,14 @@ func TestGlobBadPatternReturnsError(t *testing.T) {
 	d := newTree()
 	// Unclosed character class is an invalid pattern; path.Match
 	// returns an error which Glob surfaces.
-	if _, err := Glob(d, 1, "/", "[abc"); err == nil {
+	if _, err := Glob(d, "/", "[abc"); err == nil {
 		t.Fatal("expected malformed pattern to error")
 	}
 }
 
 func TestGlobNoMatchesYieldsEmpty(t *testing.T) {
 	d := newTree()
-	got, err := Glob(d, 1, "/", "*.go")
+	got, err := Glob(d, "/", "*.go")
 	if err != nil {
 		t.Fatalf("Glob: %v", err)
 	}

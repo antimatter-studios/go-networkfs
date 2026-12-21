@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"reflect"
 	"testing"
 )
 
@@ -12,34 +13,32 @@ import (
 type fakeDriver struct {
 	mounted    bool
 	unmounted  bool
-	lastMount  int
 	lastConfig map[string]string
 	mountErr   error
 	unmountErr error
 }
 
 func (f *fakeDriver) Name() string { return "fake" }
-func (f *fakeDriver) Mount(_ context.Context, id int, c map[string]string) error {
+func (f *fakeDriver) Mount(_ context.Context, c map[string]string) error {
 	f.mounted = true
-	f.lastMount = id
 	f.lastConfig = c
 	return f.mountErr
 }
-func (f *fakeDriver) Unmount(_ context.Context, id int) error {
+func (f *fakeDriver) Unmount(_ context.Context) error {
 	f.unmounted = true
 	return f.unmountErr
 }
-func (f *fakeDriver) Stat(context.Context, int, string) (FileInfo, error)      { return FileInfo{}, nil }
-func (f *fakeDriver) ListDir(context.Context, int, string) ([]FileInfo, error) { return nil, nil }
-func (f *fakeDriver) OpenFile(context.Context, int, string) (io.ReadCloser, error) {
+func (f *fakeDriver) Stat(context.Context, string) (FileInfo, error)      { return FileInfo{}, nil }
+func (f *fakeDriver) ListDir(context.Context, string) ([]FileInfo, error) { return nil, nil }
+func (f *fakeDriver) OpenFile(context.Context, string) (io.ReadCloser, error) {
 	return nil, nil
 }
-func (f *fakeDriver) CreateFile(context.Context, int, string) (io.WriteCloser, error) {
+func (f *fakeDriver) CreateFile(context.Context, string) (io.WriteCloser, error) {
 	return nil, nil
 }
-func (f *fakeDriver) Mkdir(context.Context, int, string) error          { return nil }
-func (f *fakeDriver) Remove(context.Context, int, string) error         { return nil }
-func (f *fakeDriver) Rename(context.Context, int, string, string) error { return nil }
+func (f *fakeDriver) Mkdir(context.Context, string) error          { return nil }
+func (f *fakeDriver) Remove(context.Context, string) error         { return nil }
+func (f *fakeDriver) Rename(context.Context, string, string) error { return nil }
 
 // resetRegistry restores the registry after a test mutates it, so we
 // don't pollute global state for other tests in the package.
@@ -128,7 +127,7 @@ func TestMountManagerMountUnmount(t *testing.T) {
 	if err := mm.Mount(context.Background(), 100, 1, cfg); err != nil {
 		t.Fatalf("Mount: %v", err)
 	}
-	if !last.mounted || last.lastMount != 100 || last.lastConfig["host"] != "example" {
+	if !last.mounted || last.lastConfig["host"] != "example" {
 		t.Fatalf("driver not called correctly: %+v", last)
 	}
 
@@ -207,4 +206,42 @@ func TestSentinelErrors(t *testing.T) {
 		}
 		codes[e.Code] = true
 	}
+}
+
+// Driver methods take no mount ID: the MountManager owns the ID-to-driver
+// table and each driver instance serves one mount.
+func TestDriverInterfaceHasNoMountIDParameter(t *testing.T) {
+	check := func(name string, typ reflect.Type) {
+		t.Helper()
+		for i := 0; i < typ.NumMethod(); i++ {
+			method := typ.Method(i)
+			mt := method.Type
+			// For an interface type, Method.Type is the method signature
+			// without a receiver.
+			params := make([]reflect.Type, 0, mt.NumIn())
+			for j := 0; j < mt.NumIn(); j++ {
+				params = append(params, mt.In(j))
+			}
+			if len(params) == 0 {
+				continue
+			}
+			// After context.Context (when the method has one), the first
+			// parameter must be the path or the next real argument, never an
+			// int mount ID.
+			first := 0
+			if params[0].Implements(reflect.TypeOf((*interface{ Done() <-chan struct{} })(nil)).Elem()) {
+				first = 1
+			}
+			if first >= len(params) {
+				continue
+			}
+			if params[first].Kind() == reflect.Int {
+				t.Errorf("%s.%s still takes an int mountID as parameter %d", name, method.Name, first+1)
+			}
+		}
+	}
+	check("Driver", reflect.TypeOf((*Driver)(nil)).Elem())
+	check("Thumbnailer", reflect.TypeOf((*Thumbnailer)(nil)).Elem())
+	check("ConditionalDriver", reflect.TypeOf((*ConditionalDriver)(nil)).Elem())
+	check("DirStreamer", reflect.TypeOf((*DirStreamer)(nil)).Elem())
 }
