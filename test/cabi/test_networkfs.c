@@ -44,8 +44,8 @@ static int checks = 0;
 // EQUALITY, NOT "AT LEAST". A check added without moving the number is an
 // unreviewed change to what this file claims to prove, and it is exactly as
 // interesting as one removed. Raise it in the same commit that adds the check.
-#define EXPECTED_CHECKS_OFFLINE 63
-#define EXPECTED_CHECKS_MOUNTED 145
+#define EXPECTED_CHECKS_OFFLINE 65
+#define EXPECTED_CHECKS_MOUNTED 150
 
 static void check(int cond, const char *what) {
     checks++;
