@@ -5,6 +5,7 @@
 package streamtest
 
 import (
+	"context"
 	"io"
 	"testing"
 
@@ -21,11 +22,13 @@ type driver struct {
 	written            []byte
 }
 
-func (d *driver) OpenFile(int, string) (io.ReadCloser, error) { return reader{}, nil }
+func (d *driver) OpenFile(context.Context, int, string) (io.ReadCloser, error) { return reader{}, nil }
 
-func (d *driver) CreateFile(int, string) (io.WriteCloser, error) { return &writer{d}, nil }
+func (d *driver) CreateFile(context.Context, int, string) (io.WriteCloser, error) {
+	return &writer{d}, nil
+}
 
-func (d *driver) Unmount(int) error { return nil }
+func (d *driver) Unmount(context.Context, int) error { return nil }
 
 // reader never ends.
 type reader struct{}

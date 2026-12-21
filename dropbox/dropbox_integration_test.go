@@ -21,6 +21,7 @@
 package dropbox
 
 import (
+	"context"
 	"io"
 	"os"
 	"strconv"
@@ -61,13 +62,13 @@ func mountLiveConfig(t *testing.T, extra map[string]string) (*DropboxDriver, str
 		config[k] = v
 	}
 	d := &DropboxDriver{}
-	if err := d.Mount(1, config); err != nil {
+	if err := d.Mount(context.Background(), 1, config); err != nil {
 		t.Fatalf("Mount: %v", err)
 	}
-	t.Cleanup(func() { _ = d.Unmount(1) })
+	t.Cleanup(func() { _ = d.Unmount(context.Background(), 1) })
 
 	// Ensure sandbox root exists; ignore errors (likely "already exists").
-	_ = d.Mkdir(1, root)
+	_ = d.Mkdir(context.Background(), 1, root)
 	return d, root
 }
 
@@ -79,7 +80,7 @@ func uniquePath(root, name string) string {
 
 func TestIntegrationStatRoot(t *testing.T) {
 	d, root := mountLive(t)
-	fi, err := d.Stat(1, root)
+	fi, err := d.Stat(context.Background(), 1, root)
 	if err != nil {
 		t.Fatalf("Stat %q: %v", root, err)
 	}
@@ -92,7 +93,7 @@ func TestIntegrationUploadStatDownloadRemove(t *testing.T) {
 	d, root := mountLive(t)
 	path := uniquePath(root, "hello.txt")
 
-	w, err := d.CreateFile(1, path)
+	w, err := d.CreateFile(context.Background(), 1, path)
 	if err != nil {
 		t.Fatalf("CreateFile: %v", err)
 	}
@@ -104,9 +105,9 @@ func TestIntegrationUploadStatDownloadRemove(t *testing.T) {
 	if err := w.Close(); err != nil {
 		t.Fatalf("close: %v", err)
 	}
-	t.Cleanup(func() { _ = d.Remove(1, path) })
+	t.Cleanup(func() { _ = d.Remove(context.Background(), 1, path) })
 
-	fi, err := d.Stat(1, path)
+	fi, err := d.Stat(context.Background(), 1, path)
 	if err != nil {
 		t.Fatalf("Stat: %v", err)
 	}
@@ -117,7 +118,7 @@ func TestIntegrationUploadStatDownloadRemove(t *testing.T) {
 		t.Errorf("Size = %d, want %d", fi.Size, len(payload))
 	}
 
-	r, err := d.OpenFile(1, path)
+	r, err := d.OpenFile(context.Background(), 1, path)
 	if err != nil {
 		t.Fatalf("OpenFile: %v", err)
 	}
@@ -130,10 +131,10 @@ func TestIntegrationUploadStatDownloadRemove(t *testing.T) {
 		t.Fatalf("got %q, want %q", got, payload)
 	}
 
-	if err := d.Remove(1, path); err != nil {
+	if err := d.Remove(context.Background(), 1, path); err != nil {
 		t.Fatalf("Remove: %v", err)
 	}
-	if _, err := d.Stat(1, path); err == nil {
+	if _, err := d.Stat(context.Background(), 1, path); err == nil {
 		t.Fatal("file should be gone after Remove")
 	}
 }
@@ -141,14 +142,14 @@ func TestIntegrationUploadStatDownloadRemove(t *testing.T) {
 func TestIntegrationMkdirListRename(t *testing.T) {
 	d, root := mountLive(t)
 	sub := uniquePath(root, "sub")
-	t.Cleanup(func() { _ = d.Remove(1, sub) })
+	t.Cleanup(func() { _ = d.Remove(context.Background(), 1, sub) })
 
-	if err := d.Mkdir(1, sub); err != nil {
+	if err := d.Mkdir(context.Background(), 1, sub); err != nil {
 		t.Fatalf("Mkdir: %v", err)
 	}
 
 	filePath := sub + "/a.txt"
-	w, err := d.CreateFile(1, filePath)
+	w, err := d.CreateFile(context.Background(), 1, filePath)
 	if err != nil {
 		t.Fatalf("CreateFile: %v", err)
 	}
@@ -160,7 +161,7 @@ func TestIntegrationMkdirListRename(t *testing.T) {
 		t.Fatalf("close: %v", err)
 	}
 
-	entries, err := d.ListDir(1, sub)
+	entries, err := d.ListDir(context.Background(), 1, sub)
 	if err != nil {
 		t.Fatalf("ListDir: %v", err)
 	}
@@ -169,13 +170,13 @@ func TestIntegrationMkdirListRename(t *testing.T) {
 	}
 
 	newPath := sub + "/b.txt"
-	if err := d.Rename(1, filePath, newPath); err != nil {
+	if err := d.Rename(context.Background(), 1, filePath, newPath); err != nil {
 		t.Fatalf("Rename: %v", err)
 	}
-	if _, err := d.Stat(1, filePath); err == nil {
+	if _, err := d.Stat(context.Background(), 1, filePath); err == nil {
 		t.Fatal("source should be gone after Rename")
 	}
-	if _, err := d.Stat(1, newPath); err != nil {
+	if _, err := d.Stat(context.Background(), 1, newPath); err != nil {
 		t.Fatalf("target missing after Rename: %v", err)
 	}
 }
@@ -183,9 +184,9 @@ func TestIntegrationMkdirListRename(t *testing.T) {
 func TestIntegrationLargeUploadRoundTrip(t *testing.T) {
 	d, root := mountLive(t)
 	path := uniquePath(root, "big.bin")
-	t.Cleanup(func() { _ = d.Remove(1, path) })
+	t.Cleanup(func() { _ = d.Remove(context.Background(), 1, path) })
 
-	w, err := d.CreateFile(1, path)
+	w, err := d.CreateFile(context.Background(), 1, path)
 	if err != nil {
 		t.Fatalf("CreateFile: %v", err)
 	}
@@ -201,7 +202,7 @@ func TestIntegrationLargeUploadRoundTrip(t *testing.T) {
 		t.Fatalf("close: %v", err)
 	}
 
-	r, err := d.OpenFile(1, path)
+	r, err := d.OpenFile(context.Background(), 1, path)
 	if err != nil {
 		t.Fatalf("OpenFile: %v", err)
 	}
@@ -228,9 +229,9 @@ func TestIntegrationMultiChunkUploadSession(t *testing.T) {
 		"upload_chunk_size": strconv.Itoa(4 << 20),
 	})
 	path := uniquePath(root, "multi-chunk.bin")
-	t.Cleanup(func() { _ = d.Remove(1, path) })
+	t.Cleanup(func() { _ = d.Remove(context.Background(), 1, path) })
 
-	w, err := d.CreateFile(1, path)
+	w, err := d.CreateFile(context.Background(), 1, path)
 	if err != nil {
 		t.Fatalf("CreateFile: %v", err)
 	}
@@ -246,14 +247,14 @@ func TestIntegrationMultiChunkUploadSession(t *testing.T) {
 		t.Fatalf("close: %v", err)
 	}
 
-	fi, err := d.Stat(1, path)
+	fi, err := d.Stat(context.Background(), 1, path)
 	if err != nil {
 		t.Fatalf("Stat: %v", err)
 	}
 	if fi.Size != int64(len(payload)) {
 		t.Fatalf("Size = %d, want %d", fi.Size, len(payload))
 	}
-	r, err := d.OpenFile(1, path)
+	r, err := d.OpenFile(context.Background(), 1, path)
 	if err != nil {
 		t.Fatalf("OpenFile: %v", err)
 	}

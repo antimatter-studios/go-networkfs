@@ -1,6 +1,7 @@
 package streamtest
 
 import (
+	"context"
 	"errors"
 	"io"
 	"net"
@@ -120,16 +121,16 @@ func HTTPRemount(t *testing.T, s HTTPServer) {
 	t.Helper()
 	mount := func(t *testing.T, driver api.Driver, b *httpBackend) {
 		t.Helper()
-		if err := driver.Mount(1, s.Config(b.URL)); err != nil {
+		if err := driver.Mount(context.Background(), 1, s.Config(b.URL)); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := driver.ListDir(1, "/"); err != nil {
+		if _, err := driver.ListDir(context.Background(), 1, "/"); err != nil {
 			t.Fatal(err)
 		}
 	}
 	startDownload := func(t *testing.T, driver api.Driver) io.ReadCloser {
 		t.Helper()
-		reader, err := driver.OpenFile(1, "/file.txt")
+		reader, err := driver.OpenFile(context.Background(), 1, "/file.txt")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -154,7 +155,7 @@ func HTTPRemount(t *testing.T, s HTTPServer) {
 	t.Run("remount", func(t *testing.T) {
 		old, replacement := s.start(t), s.start(t)
 		driver := s.Driver()
-		defer driver.Unmount(1)
+		defer driver.Unmount(context.Background(), 1)
 		mount(t, driver, old)
 		mount(t, driver, replacement)
 		old.drained(t, "the replaced mount")
@@ -165,7 +166,7 @@ func HTTPRemount(t *testing.T, s HTTPServer) {
 	t.Run("remount during a download", func(t *testing.T) {
 		old, replacement := s.start(t), s.start(t)
 		driver := s.Driver()
-		defer driver.Unmount(1)
+		defer driver.Unmount(context.Background(), 1)
 		mount(t, driver, old)
 		reader := startDownload(t, driver)
 		mount(t, driver, replacement)
@@ -181,7 +182,7 @@ func HTTPRemount(t *testing.T, s HTTPServer) {
 		}
 		other := refused.start(t)
 		driver := s.Driver()
-		defer driver.Unmount(1)
+		defer driver.Unmount(context.Background(), 1)
 		mount(t, driver, old)
 		stats := driver.(api.StatsProvider).Stats()
 		reader := startDownload(t, driver)
@@ -189,7 +190,7 @@ func HTTPRemount(t *testing.T, s HTTPServer) {
 		if s.Refuse != nil {
 			s.Refuse(bad)
 		}
-		if err := driver.Mount(1, bad); err == nil {
+		if err := driver.Mount(context.Background(), 1, bad); err == nil {
 			t.Fatal("the remount succeeded")
 		}
 		if other.requestCount() > 0 {
@@ -200,13 +201,13 @@ func HTTPRemount(t *testing.T, s HTTPServer) {
 			t.Error("the failed remount replaced the counters")
 		}
 		before := old.requestCount()
-		if _, err := driver.ListDir(1, "/"); err != nil {
+		if _, err := driver.ListDir(context.Background(), 1, "/"); err != nil {
 			t.Errorf("ListDir on the original mount: %v", err)
 		}
 		if old.requestCount() == before {
 			t.Error("ListDir did not reach the original mount")
 		}
-		if err := driver.Unmount(1); err != nil {
+		if err := driver.Unmount(context.Background(), 1); err != nil {
 			t.Error(err)
 		}
 		old.drained(t, "the original mount")
@@ -214,14 +215,14 @@ func HTTPRemount(t *testing.T, s HTTPServer) {
 	t.Run("unmount", func(t *testing.T) {
 		b, neighbour := s.start(t), s.start(t)
 		driver, other := s.Driver(), s.Driver()
-		defer other.Unmount(1)
+		defer other.Unmount(context.Background(), 1)
 		mount(t, other, neighbour)
 		mount(t, driver, b)
 		reader := startDownload(t, driver)
-		if err := driver.Unmount(1); err != nil {
+		if err := driver.Unmount(context.Background(), 1); err != nil {
 			t.Fatal(err)
 		}
-		if err := driver.Unmount(1); err != nil {
+		if err := driver.Unmount(context.Background(), 1); err != nil {
 			t.Errorf("second unmount: %v", err)
 		}
 		finishDownload(t, b, reader)
@@ -229,7 +230,7 @@ func HTTPRemount(t *testing.T, s HTTPServer) {
 		if open, _, closed := neighbour.counts(); open == 0 || closed != 0 {
 			t.Errorf("another mount has %d open connections, %d closed", open, closed)
 		}
-		if _, err := driver.ListDir(1, "/"); !errors.Is(err, api.ErrNotConnected) {
+		if _, err := driver.ListDir(context.Background(), 1, "/"); !errors.Is(err, api.ErrNotConnected) {
 			t.Errorf("ListDir after unmount: %v", err)
 		}
 	})
@@ -253,18 +254,18 @@ func HTTPUpload(t *testing.T, s HTTPServer, received func(*http.Request) bool) {
 	toOld, toNew := make(chan struct{}, 10), make(chan struct{}, 10)
 	old, replacement := watch(toOld).start(t), watch(toNew).start(t)
 	driver := s.Driver()
-	defer driver.Unmount(1)
-	if err := driver.Mount(1, s.Config(old.URL)); err != nil {
+	defer driver.Unmount(context.Background(), 1)
+	if err := driver.Mount(context.Background(), 1, s.Config(old.URL)); err != nil {
 		t.Fatal(err)
 	}
-	writer, err := driver.CreateFile(1, "/upload.txt")
+	writer, err := driver.CreateFile(context.Background(), 1, "/upload.txt")
 	if err != nil {
 		t.Fatal(err)
 	}
 	if _, err := io.Copy(writer, strings.NewReader("old mount")); err != nil {
 		t.Fatal(err)
 	}
-	if err := driver.Mount(1, s.Config(replacement.URL)); err != nil {
+	if err := driver.Mount(context.Background(), 1, s.Config(replacement.URL)); err != nil {
 		t.Fatal(err)
 	}
 	if err := writer.Close(); err != nil {
@@ -284,8 +285,8 @@ func HTTPRemountRace(t *testing.T, s HTTPServer) {
 	close(first.finish)
 	close(second.finish)
 	driver := s.Driver()
-	defer driver.Unmount(1)
-	if err := driver.Mount(1, s.Config(first.URL)); err != nil {
+	defer driver.Unmount(context.Background(), 1)
+	if err := driver.Mount(context.Background(), 1, s.Config(first.URL)); err != nil {
 		t.Fatal(err)
 	}
 	stop, done := make(chan struct{}), make(chan error, 1)
@@ -308,7 +309,7 @@ func HTTPRemountRace(t *testing.T, s HTTPServer) {
 		if i%2 == 0 {
 			b = second
 		}
-		if err := driver.Mount(1, s.Config(b.URL)); err != nil {
+		if err := driver.Mount(context.Background(), 1, s.Config(b.URL)); err != nil {
 			t.Errorf("remount: %v", err)
 			break
 		}
@@ -324,10 +325,10 @@ func HTTPRemountRace(t *testing.T, s HTTPServer) {
 // answer to some of them, so only those every server answers are checked.
 func callEverything(driver api.Driver) error {
 	driver.(api.StatsProvider).Stats()
-	if _, err := driver.ListDir(1, "/"); err != nil {
+	if _, err := driver.ListDir(context.Background(), 1, "/"); err != nil {
 		return err
 	}
-	reader, err := driver.OpenFile(1, "/file.txt")
+	reader, err := driver.OpenFile(context.Background(), 1, "/file.txt")
 	if err != nil {
 		return err
 	}
@@ -335,7 +336,7 @@ func callEverything(driver api.Driver) error {
 		return err
 	}
 	_ = reader.Close()
-	writer, err := driver.CreateFile(1, "/upload.txt")
+	writer, err := driver.CreateFile(context.Background(), 1, "/upload.txt")
 	if err != nil {
 		return err
 	}
@@ -343,12 +344,12 @@ func callEverything(driver api.Driver) error {
 	if err := writer.Close(); err != nil {
 		return err
 	}
-	_, _ = driver.Stat(1, "/file.txt")
-	_ = driver.Mkdir(1, "/directory")
-	_ = driver.Rename(1, "/file.txt", "/directory/file.txt")
-	_ = driver.Remove(1, "/file.txt")
+	_, _ = driver.Stat(context.Background(), 1, "/file.txt")
+	_ = driver.Mkdir(context.Background(), 1, "/directory")
+	_ = driver.Rename(context.Background(), 1, "/file.txt", "/directory/file.txt")
+	_ = driver.Remove(context.Background(), 1, "/file.txt")
 	if thumbnailer, ok := driver.(api.Thumbnailer); ok {
-		_, _ = thumbnailer.GetThumbnail(1, "/file.txt", 64)
+		_, _ = thumbnailer.GetThumbnail(context.Background(), 1, "/file.txt", 64)
 	}
 	if conditional, ok := driver.(api.ConditionalDriver); ok {
 		if writer, err := conditional.CreateFileIfMatch(1, "/upload.txt", `"tag"`); err == nil {

@@ -14,6 +14,7 @@
 package main
 
 import (
+	"context"
 	"flag"
 	"io"
 	"log"
@@ -49,10 +50,10 @@ func main() {
 		log.Fatalf("no driver for type %d", *driverType)
 	}
 
-	if err := drv.Mount(1, parseCSV(*cfgStr)); err != nil {
+	if err := drv.Mount(context.Background(), 1, parseCSV(*cfgStr)); err != nil {
 		log.Fatalf("mount: %v", err)
 	}
-	defer drv.Unmount(1)
+	defer drv.Unmount(context.Background(), 1)
 
 	f, err := os.Open(*src)
 	if err != nil {
@@ -60,7 +61,7 @@ func main() {
 	}
 	defer f.Close()
 
-	w, err := drv.CreateFile(1, *dst)
+	w, err := drv.CreateFile(context.Background(), 1, *dst)
 	if err != nil {
 		log.Fatalf("create: %v", err)
 	}

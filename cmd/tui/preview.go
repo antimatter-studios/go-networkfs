@@ -19,6 +19,7 @@ package main
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"encoding/base64"
 	"fmt"
 	"image"
@@ -162,7 +163,7 @@ func wrapTmux(s string) string {
 func buildPreview(d api.Driver, mountID int, remotePath, name string, size int64, proto imageProtocol, tmux bool) preview {
 	p := preview{name: name, size: size}
 
-	rc, err := d.OpenFile(mountID, remotePath)
+	rc, err := d.OpenFile(context.Background(), mountID, remotePath)
 	if err != nil {
 		p.kind = previewError
 		p.err = fmt.Errorf("open: %w", err)

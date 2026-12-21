@@ -19,6 +19,7 @@
 package webdav
 
 import (
+	"context"
 	"crypto/rand"
 	"strings"
 	"testing"
@@ -29,16 +30,16 @@ var lighttpdSessServer = integrationServer{name: "lighttpd-sess", urlVar: "WEBDA
 func TestIntegrationDigestMD5SessWriteStatReadRemove(t *testing.T) {
 	cfg := integrationConfig(t, lighttpdSessServer)
 	d := &WebDAVDriver{}
-	if err := d.Mount(1, cfg); err != nil {
+	if err := d.Mount(context.Background(), 1, cfg); err != nil {
 		t.Fatalf("mount %s: %v", cfg["url"], err)
 	}
 	dir := "/md5-sess-" + strings.ToLower(rand.Text()[:10])
-	if err := d.Mkdir(1, dir); err != nil {
+	if err := d.Mkdir(context.Background(), 1, dir); err != nil {
 		t.Fatalf("mkdir %s: %v", dir, err)
 	}
 	t.Cleanup(func() {
-		_ = d.Remove(1, dir)
-		_ = d.Unmount(1)
+		_ = d.Remove(context.Background(), 1, dir)
+		_ = d.Unmount(context.Background(), 1)
 	})
 
 	path := dir + "/session.txt"
@@ -60,7 +61,7 @@ func TestIntegrationDigestMD5SessWriteStatReadRemove(t *testing.T) {
 	if got := contents(t, d, 1, path); string(got) != "again" {
 		t.Fatalf("read %s after the overwrite: %q", path, got)
 	}
-	if err := d.Remove(1, path); err != nil {
+	if err := d.Remove(context.Background(), 1, path); err != nil {
 		t.Fatalf("remove %s: %v", path, err)
 	}
 	absent(t, d, 1, path)

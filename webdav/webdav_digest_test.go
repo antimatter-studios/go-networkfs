@@ -8,6 +8,7 @@ package webdav
 // and against values computed outside Go (digest_algorithm_test.go).
 
 import (
+	"context"
 	"crypto/md5"
 	"crypto/sha256"
 	"crypto/sha512"
@@ -211,17 +212,17 @@ func parseTestDigestParams(s string) map[string]string {
 func exerciseDigestMount(t *testing.T, url string) {
 	t.Helper()
 	d := &WebDAVDriver{}
-	if err := d.Mount(1, map[string]string{"url": url, "user": digestTestUser, "pass": digestTestPass}); err != nil {
+	if err := d.Mount(context.Background(), 1, map[string]string{"url": url, "user": digestTestUser, "pass": digestTestPass}); err != nil {
 		t.Errorf("mount: %v", err)
 		return
 	}
-	defer func() { _ = d.Unmount(1) }()
+	defer func() { _ = d.Unmount(context.Background(), 1) }()
 
 	if err := api.WriteFile(d, 1, "/digest.txt", []byte("digest")); err != nil {
 		t.Errorf("write: %v", err)
 		return
 	}
-	info, err := d.Stat(1, "/digest.txt")
+	info, err := d.Stat(context.Background(), 1, "/digest.txt")
 	if err != nil {
 		t.Errorf("stat: %v", err)
 		return
@@ -229,7 +230,7 @@ func exerciseDigestMount(t *testing.T, url string) {
 	if info.Size != int64(len("digest")) {
 		t.Errorf("stat reported %d bytes, want %d", info.Size, len("digest"))
 	}
-	if _, err := d.ListDir(1, "/"); err != nil {
+	if _, err := d.ListDir(context.Background(), 1, "/"); err != nil {
 		t.Errorf("list: %v", err)
 	}
 }

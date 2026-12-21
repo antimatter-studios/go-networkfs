@@ -1,6 +1,7 @@
 package webdav
 
 import (
+	"context"
 	"errors"
 	"net/http"
 	"net/http/httptest"
@@ -26,14 +27,14 @@ func TestStatAndListDirReportTheEntityTag(t *testing.T) {
 		t.Fatal(err)
 	}
 	d := mount(t, url)
-	info, err := d.Stat(1, "/f.txt")
+	info, err := d.Stat(context.Background(), 1, "/f.txt")
 	if err != nil {
 		t.Fatal(err)
 	}
 	if !entityTag.MatchString(info.Revision) {
 		t.Fatalf("Stat revision %q is not an entity tag", info.Revision)
 	}
-	entries, err := d.ListDir(1, "/")
+	entries, err := d.ListDir(context.Background(), 1, "/")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -54,11 +55,11 @@ func TestServerThatCannotEvaluateEntityTagsChangesNothing(t *testing.T) {
 		}
 	}
 	d := mount(t, url)
-	a, err := d.Stat(1, "/a.txt")
+	a, err := d.Stat(context.Background(), 1, "/a.txt")
 	if err != nil {
 		t.Fatal(err)
 	}
-	b, err := d.Stat(1, "/b.txt")
+	b, err := d.Stat(context.Background(), 1, "/b.txt")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -130,10 +131,10 @@ func recordingServer(t *testing.T, status int) (url string, requests func() []re
 func mountWithPrefix(t *testing.T, url, prefix string) *WebDAVDriver {
 	t.Helper()
 	d := &WebDAVDriver{}
-	if err := d.Mount(1, map[string]string{"url": url, "path": prefix}); err != nil {
+	if err := d.Mount(context.Background(), 1, map[string]string{"url": url, "path": prefix}); err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = d.Unmount(1) })
+	t.Cleanup(func() { _ = d.Unmount(context.Background(), 1) })
 	return d
 }
 
@@ -145,7 +146,7 @@ func TestConditionsAreTaggedListsOnTheResourcesTheyName(t *testing.T) {
 	const rev, rev2 = `"r1"`, `W/"r2"`
 	// A conditional save never creates the directory it saves into (#90),
 	// so the prefix has to exist on the server.
-	if err := d.Mkdir(1, "/"); err != nil {
+	if err := d.Mkdir(context.Background(), 1, "/"); err != nil {
 		t.Fatal(err)
 	}
 
@@ -416,7 +417,7 @@ func TestConditionalSaveOverARemovedFileConflictsOnA404(t *testing.T) {
 	if err := api.WriteFile(d, 1, "/doc.txt", []byte("first")); err != nil {
 		t.Fatal(err)
 	}
-	info, err := d.Stat(1, "/doc.txt")
+	info, err := d.Stat(context.Background(), 1, "/doc.txt")
 	if err != nil {
 		t.Fatal(err)
 	}

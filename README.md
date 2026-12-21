@@ -127,13 +127,19 @@ Passed to `Mount` as `map[string]string` (Go) or a JSON object (C ABI).
 - SMB integration tests run behind `//go:build smb_integration` against
   a real SMB server (no embeddable Go SMB server exists).
 
+## Cancellation and deadlines
+
+Every `api.Driver` operation takes a `context.Context` first, and so does
+`api.MountManager`. Cancelling a context or letting its deadline pass makes a
+blocked `Stat`, `ListDir`, `OpenFile` or other driver call return an error
+wrapping `context.Canceled` or `context.DeadlineExceeded` promptly, while the
+mount stays usable for later calls. The C ABI creates a context per call: set
+`deadline_ms` in the mount config, call `networkfs_set_deadline_ms`, or set
+`NETWORKFS_CALL_TIMEOUT_MS` in the environment; an expired call returns code
+`4` with a `context deadline exceeded` message.
+
 ## What doesn't work
 
-- **`context.Context` in the driver interface** — `api.Driver` methods
-  don't take a `ctx`, so there's no way to cancel a hanging RETR or
-  bound a `ListDir` from the caller side. The
-  [streaming listing](#paged-directory-listings) takes one, checked between
-  requests. ROADMAP §4.
 - **Paged listings for FTP and SFTP** — their listing calls return a
   directory whole, so a streaming listing of one holds all of it.
 - **Random-access reads on the C ABI** — the
@@ -203,7 +209,7 @@ when they should land, not by theme.
       misclassifies files as dirs on lenient servers)
 - [ ] FTP `CreateFile` streaming via `io.Pipe` (today buffers entire
       file in RAM until `Close`)
-- [ ] `context.Context` end-to-end on the `api.Driver` interface
+- [x] `context.Context` end-to-end on the `api.Driver` interface
 - [ ] Drop `mountID` parameter (one driver per mount; redundant)
 
 **P1 — drivers**

@@ -1,6 +1,7 @@
 package webdav
 
 import (
+	"context"
 	"io"
 	"net/http"
 	"net/url"
@@ -35,7 +36,7 @@ func TestMountRejectsMalformedURL(t *testing.T) {
 	for _, input := range []string{"http://%gh", "http://dav.example:port", "http://dav.example/%zz"} {
 		t.Run(input, func(t *testing.T) {
 			driver := &WebDAVDriver{}
-			if err := driver.Mount(1, map[string]string{"url": input}); err == nil {
+			if err := driver.Mount(context.Background(), 1, map[string]string{"url": input}); err == nil {
 				t.Fatal("malformed URL was accepted")
 			}
 		})
@@ -88,16 +89,16 @@ func TestMountCanonicalizesDefaultPorts(t *testing.T) {
 			})
 			t.Cleanup(func() { http.DefaultTransport = originalTransport })
 			driver := &WebDAVDriver{}
-			if err := driver.Mount(1, test.config); err != nil {
+			if err := driver.Mount(context.Background(), 1, test.config); err != nil {
 				t.Fatal(err)
 			}
-			t.Cleanup(func() { _ = driver.Unmount(1) })
+			t.Cleanup(func() { _ = driver.Unmount(context.Background(), 1) })
 			m, release := driver.mounts.Acquire()
 			defer release()
 			if m.baseURL != test.want {
 				t.Errorf("base URL = %q; want %q", m.baseURL, test.want)
 			}
-			if err := driver.Rename(1, "/from", "/to"); err != nil {
+			if err := driver.Rename(context.Background(), 1, "/from", "/to"); err != nil {
 				t.Fatal(err)
 			}
 			if err := driver.RenameIfMatch(1, "/from", "/to", `"current"`, ""); err != nil {

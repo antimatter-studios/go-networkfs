@@ -1,6 +1,7 @@
 package webdav
 
 import (
+	"context"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -71,7 +72,7 @@ func TestConditionalSaveReturnsTheRevisionOfWhatItWrote(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	info, err := d.Stat(1, "/doc.txt")
+	info, err := d.Stat(context.Background(), 1, "/doc.txt")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -83,7 +84,7 @@ func TestConditionalSaveReturnsTheRevisionOfWhatItWrote(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	info, err = d.Stat(1, "/doc.txt")
+	info, err = d.Stat(context.Background(), 1, "/doc.txt")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -131,7 +132,7 @@ func TestConditionalSaveNeverReturnsAnotherClientsRevision(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	info, err := d.Stat(1, "/doc.txt")
+	info, err := d.Stat(context.Background(), 1, "/doc.txt")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -175,7 +176,7 @@ func TestConditionalSaveRevisionIsConfirmedByA412ToItsHead(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	info, err := d.Stat(1, "/doc.txt")
+	info, err := d.Stat(context.Background(), 1, "/doc.txt")
 	if err != nil {
 		t.Fatal(err)
 	}

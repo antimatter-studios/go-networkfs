@@ -31,6 +31,7 @@ typedef struct {
 import "C"
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"io"
@@ -128,7 +129,7 @@ func webdav_mount(mountID C.int, configJSON *C.char) C.int {
 	if err := jsonFromC(configJSON, &config); err != nil {
 		return -1 // Invalid JSON
 	}
-	if err := mounts.Mount(int(mountID), webdav.DriverTypeID, config); err != nil {
+	if err := mounts.Mount(context.Background(), int(mountID), webdav.DriverTypeID, config); err != nil {
 		return 1 // Mount failed
 	}
 	return 0
@@ -136,7 +137,7 @@ func webdav_mount(mountID C.int, configJSON *C.char) C.int {
 
 //export webdav_unmount
 func webdav_unmount(mountID C.int) C.int {
-	if err := mounts.Unmount(int(mountID)); err != nil {
+	if err := mounts.Unmount(context.Background(), int(mountID)); err != nil {
 		return 1
 	}
 	return 0
@@ -154,7 +155,7 @@ func webdav_stat(mountID C.int, path *C.char, outJSON **C.char) C.int {
 		return 1
 	}
 	defer release()
-	info, err := driver.Stat(int(mountID), stringFromC(path))
+	info, err := driver.Stat(context.Background(), int(mountID), stringFromC(path))
 	if err != nil {
 		setOutString(outJSON, C.GoString(errorToC(err)))
 		return 1
@@ -173,7 +174,7 @@ func webdav_listdir(mountID C.int, path *C.char, outJSON **C.char) C.int {
 		return 1
 	}
 	defer release()
-	entries, err := driver.ListDir(int(mountID), stringFromC(path))
+	entries, err := driver.ListDir(context.Background(), int(mountID), stringFromC(path))
 	if err != nil {
 		setOutString(outJSON, C.GoString(errorToC(err)))
 		return 1
@@ -199,7 +200,7 @@ func webdav_openfile(mountID C.int, path *C.char, out *C.ByteSlice) C.int {
 		return 1
 	}
 	defer release()
-	reader, err := driver.OpenFile(int(mountID), stringFromC(path))
+	reader, err := driver.OpenFile(context.Background(), int(mountID), stringFromC(path))
 	if err != nil {
 		return 1
 	}
@@ -247,7 +248,7 @@ func webdav_mkdir(mountID C.int, path *C.char) C.int {
 		return 1
 	}
 	defer release()
-	if err := driver.Mkdir(int(mountID), stringFromC(path)); err != nil {
+	if err := driver.Mkdir(context.Background(), int(mountID), stringFromC(path)); err != nil {
 		return 1
 	}
 	return 0
@@ -260,7 +261,7 @@ func webdav_remove(mountID C.int, path *C.char) C.int {
 		return 1
 	}
 	defer release()
-	if err := driver.Remove(int(mountID), stringFromC(path)); err != nil {
+	if err := driver.Remove(context.Background(), int(mountID), stringFromC(path)); err != nil {
 		return 1
 	}
 	return 0
@@ -273,7 +274,7 @@ func webdav_rename(mountID C.int, oldPath *C.char, newPath *C.char) C.int {
 		return 1
 	}
 	defer release()
-	if err := driver.Rename(int(mountID), stringFromC(oldPath), stringFromC(newPath)); err != nil {
+	if err := driver.Rename(context.Background(), int(mountID), stringFromC(oldPath), stringFromC(newPath)); err != nil {
 		return 1
 	}
 	return 0

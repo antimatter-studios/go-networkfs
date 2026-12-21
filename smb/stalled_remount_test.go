@@ -3,6 +3,7 @@
 package smb
 
 import (
+	"context"
 	"io"
 	"maps"
 	"net"
@@ -53,20 +54,20 @@ func TestIntegrationRemountClosesStalledSession(t *testing.T) {
 		t.Fatal(err)
 	}
 	d := &SMBDriver{}
-	if err := d.Mount(1, old); err != nil {
+	if err := d.Mount(context.Background(), 1, old); err != nil {
 		t.Fatal(err)
 	}
 	stall.Store(true)
 	done := make(chan struct{})
 	var mountErr error
 	go func() {
-		mountErr = d.Mount(1, cfg)
+		mountErr = d.Mount(context.Background(), 1, cfg)
 		close(done)
 	}()
 	defer func() {
 		_ = upstream.Close()
 		<-done
-		_ = d.Unmount(1)
+		_ = d.Unmount(context.Background(), 1)
 	}()
 	select {
 	case <-done:

@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -12,7 +13,7 @@ type leaseDriver struct {
 	unmounted atomic.Bool
 }
 
-func (d *leaseDriver) Unmount(int) error {
+func (d *leaseDriver) Unmount(context.Context, int) error {
 	d.unmounted.Store(true)
 	return nil
 }
@@ -30,7 +31,7 @@ func mountLeaseDrivers(t *testing.T, ids ...int) (*MountManager, map[int]*leaseD
 	m := NewMountManager()
 	drivers := make(map[int]*leaseDriver)
 	for _, id := range ids {
-		if err := m.Mount(id, driverType, nil); err != nil {
+		if err := m.Mount(context.Background(), id, driverType, nil); err != nil {
 			t.Fatal(err)
 		}
 		drivers[id] = <-made
@@ -49,7 +50,7 @@ func TestUnmountWaitsForLeasedOperations(t *testing.T) {
 	}
 
 	done := make(chan error, 1)
-	go func() { done <- m.Unmount(1) }()
+	go func() { done <- m.Unmount(context.Background(), 1) }()
 
 	// Unmount takes the mount out of the table before it waits.
 	deadline := time.Now().Add(5 * time.Second)
@@ -105,7 +106,7 @@ func TestRemountReplacesAndRetiresTheOldDriver(t *testing.T) {
 	}
 
 	done := make(chan error, 1)
-	go func() { done <- m.Mount(1, 9070, nil) }()
+	go func() { done <- m.Mount(context.Background(), 1, 9070, nil) }()
 
 	select {
 	case <-done:
@@ -136,7 +137,7 @@ func TestAcquireUnknownMountFails(t *testing.T) {
 		t.Fatal("acquired a mount that does not exist")
 	}
 	release()
-	if err := m.Unmount(42); err != ErrMountNotFound {
+	if err := m.Unmount(context.Background(), 42); err != ErrMountNotFound {
 		t.Fatalf("unmount of an unknown ID: %v", err)
 	}
 }

@@ -7,6 +7,7 @@
 package s3
 
 import (
+	"context"
 	"errors"
 	"testing"
 
@@ -129,10 +130,10 @@ func TestRegisteredInGlobalRegistry(t *testing.T) {
 func TestMountMissingRequiredConfig(t *testing.T) {
 	d := &S3Driver{}
 
-	if err := d.Mount(1, nil); err == nil {
+	if err := d.Mount(context.Background(), 1, nil); err == nil {
 		t.Error("nil config should error")
 	}
-	if err := d.Mount(1, map[string]string{}); err == nil {
+	if err := d.Mount(context.Background(), 1, map[string]string{}); err == nil {
 		t.Error("empty config should error")
 	}
 
@@ -144,7 +145,7 @@ func TestMountMissingRequiredConfig(t *testing.T) {
 		{"bucket": "b", "access_key_id": "k", "secret_access_key": "s"},
 	}
 	for i, cfg := range partial {
-		if err := d.Mount(1, cfg); err == nil {
+		if err := d.Mount(context.Background(), 1, cfg); err == nil {
 			t.Errorf("partial config #%d should error: %v", i, cfg)
 		}
 	}
@@ -152,7 +153,7 @@ func TestMountMissingRequiredConfig(t *testing.T) {
 
 func TestMountMissingConfigErrorShape(t *testing.T) {
 	d := &S3Driver{}
-	err := d.Mount(1, map[string]string{})
+	err := d.Mount(context.Background(), 1, map[string]string{})
 	if err == nil {
 		t.Fatal("expected error")
 	}
@@ -170,43 +171,43 @@ func TestMountMissingConfigErrorShape(t *testing.T) {
 func TestNotConnectedOperations(t *testing.T) {
 	d := &S3Driver{}
 
-	if _, err := d.Stat(1, "/"); err == nil {
+	if _, err := d.Stat(context.Background(), 1, "/"); err == nil {
 		t.Error("Stat should fail on unconnected driver")
 	} else if !errors.Is(err, api.ErrNotConnected) {
 		t.Errorf("Stat: want ErrNotConnected, got %v", err)
 	}
 
-	if _, err := d.ListDir(1, "/"); err == nil {
+	if _, err := d.ListDir(context.Background(), 1, "/"); err == nil {
 		t.Error("ListDir should fail on unconnected driver")
 	} else if !errors.Is(err, api.ErrNotConnected) {
 		t.Errorf("ListDir: want ErrNotConnected, got %v", err)
 	}
 
-	if _, err := d.OpenFile(1, "/x"); err == nil {
+	if _, err := d.OpenFile(context.Background(), 1, "/x"); err == nil {
 		t.Error("OpenFile should fail on unconnected driver")
 	} else if !errors.Is(err, api.ErrNotConnected) {
 		t.Errorf("OpenFile: want ErrNotConnected, got %v", err)
 	}
 
-	if _, err := d.CreateFile(1, "/x"); err == nil {
+	if _, err := d.CreateFile(context.Background(), 1, "/x"); err == nil {
 		t.Error("CreateFile should fail on unconnected driver")
 	} else if !errors.Is(err, api.ErrNotConnected) {
 		t.Errorf("CreateFile: want ErrNotConnected, got %v", err)
 	}
 
-	if err := d.Mkdir(1, "/x"); err == nil {
+	if err := d.Mkdir(context.Background(), 1, "/x"); err == nil {
 		t.Error("Mkdir should fail on unconnected driver")
 	} else if !errors.Is(err, api.ErrNotConnected) {
 		t.Errorf("Mkdir: want ErrNotConnected, got %v", err)
 	}
 
-	if err := d.Remove(1, "/x"); err == nil {
+	if err := d.Remove(context.Background(), 1, "/x"); err == nil {
 		t.Error("Remove should fail on unconnected driver")
 	} else if !errors.Is(err, api.ErrNotConnected) {
 		t.Errorf("Remove: want ErrNotConnected, got %v", err)
 	}
 
-	if err := d.Rename(1, "/a", "/b"); err == nil {
+	if err := d.Rename(context.Background(), 1, "/a", "/b"); err == nil {
 		t.Error("Rename should fail on unconnected driver")
 	} else if !errors.Is(err, api.ErrNotConnected) {
 		t.Errorf("Rename: want ErrNotConnected, got %v", err)
@@ -217,10 +218,10 @@ func TestNotConnectedOperations(t *testing.T) {
 // the not-connected state.
 func TestUnmountUnmounted(t *testing.T) {
 	d := &S3Driver{}
-	if err := d.Unmount(1); err != nil {
+	if err := d.Unmount(context.Background(), 1); err != nil {
 		t.Fatalf("Unmount on fresh driver: %v", err)
 	}
-	if _, err := d.Stat(1, "/"); !errors.Is(err, api.ErrNotConnected) {
+	if _, err := d.Stat(context.Background(), 1, "/"); !errors.Is(err, api.ErrNotConnected) {
 		t.Errorf("Stat after Unmount: want ErrNotConnected, got %v", err)
 	}
 }

@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"errors"
 	"io"
 	"testing"
@@ -18,27 +19,27 @@ type fakeDriver struct {
 }
 
 func (f *fakeDriver) Name() string { return "fake" }
-func (f *fakeDriver) Mount(id int, c map[string]string) error {
+func (f *fakeDriver) Mount(_ context.Context, id int, c map[string]string) error {
 	f.mounted = true
 	f.lastMount = id
 	f.lastConfig = c
 	return f.mountErr
 }
-func (f *fakeDriver) Unmount(id int) error {
+func (f *fakeDriver) Unmount(_ context.Context, id int) error {
 	f.unmounted = true
 	return f.unmountErr
 }
-func (f *fakeDriver) Stat(int, string) (FileInfo, error)      { return FileInfo{}, nil }
-func (f *fakeDriver) ListDir(int, string) ([]FileInfo, error) { return nil, nil }
-func (f *fakeDriver) OpenFile(int, string) (io.ReadCloser, error) {
+func (f *fakeDriver) Stat(context.Context, int, string) (FileInfo, error)      { return FileInfo{}, nil }
+func (f *fakeDriver) ListDir(context.Context, int, string) ([]FileInfo, error) { return nil, nil }
+func (f *fakeDriver) OpenFile(context.Context, int, string) (io.ReadCloser, error) {
 	return nil, nil
 }
-func (f *fakeDriver) CreateFile(int, string) (io.WriteCloser, error) {
+func (f *fakeDriver) CreateFile(context.Context, int, string) (io.WriteCloser, error) {
 	return nil, nil
 }
-func (f *fakeDriver) Mkdir(int, string) error          { return nil }
-func (f *fakeDriver) Remove(int, string) error         { return nil }
-func (f *fakeDriver) Rename(int, string, string) error { return nil }
+func (f *fakeDriver) Mkdir(context.Context, int, string) error          { return nil }
+func (f *fakeDriver) Remove(context.Context, int, string) error         { return nil }
+func (f *fakeDriver) Rename(context.Context, int, string, string) error { return nil }
 
 // resetRegistry restores the registry after a test mutates it, so we
 // don't pollute global state for other tests in the package.
@@ -124,7 +125,7 @@ func TestMountManagerMountUnmount(t *testing.T) {
 
 	mm := NewMountManager()
 	cfg := map[string]string{"host": "example"}
-	if err := mm.Mount(100, 1, cfg); err != nil {
+	if err := mm.Mount(context.Background(), 100, 1, cfg); err != nil {
 		t.Fatalf("Mount: %v", err)
 	}
 	if !last.mounted || last.lastMount != 100 || last.lastConfig["host"] != "example" {
@@ -136,7 +137,7 @@ func TestMountManagerMountUnmount(t *testing.T) {
 		t.Fatal("Get(100) did not return mounted driver")
 	}
 
-	if err := mm.Unmount(100); err != nil {
+	if err := mm.Unmount(context.Background(), 100); err != nil {
 		t.Fatalf("Unmount: %v", err)
 	}
 	if !last.unmounted {
@@ -153,7 +154,7 @@ func TestMountManagerUnknownDriver(t *testing.T) {
 	registry = make(map[int]DriverFactory)
 
 	mm := NewMountManager()
-	err := mm.Mount(1, 999, nil)
+	err := mm.Mount(context.Background(), 1, 999, nil)
 	if !errors.Is(err, ErrUnknownDriverType) && err != ErrUnknownDriverType {
 		t.Fatalf("expected ErrUnknownDriverType, got %v", err)
 	}
@@ -167,7 +168,7 @@ func TestMountManagerMountError(t *testing.T) {
 	RegisterDriver(1, func() Driver { return &fakeDriver{mountErr: want} })
 
 	mm := NewMountManager()
-	if err := mm.Mount(1, 1, nil); err != want {
+	if err := mm.Mount(context.Background(), 1, 1, nil); err != want {
 		t.Fatalf("expected %v, got %v", want, err)
 	}
 	if _, ok := mm.Get(1); ok {
@@ -177,7 +178,7 @@ func TestMountManagerMountError(t *testing.T) {
 
 func TestMountManagerUnmountNotFound(t *testing.T) {
 	mm := NewMountManager()
-	if err := mm.Unmount(42); err != ErrMountNotFound {
+	if err := mm.Unmount(context.Background(), 42); err != ErrMountNotFound {
 		t.Fatalf("expected ErrMountNotFound, got %v", err)
 	}
 }

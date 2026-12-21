@@ -55,14 +55,14 @@ func pagedBucket(t *testing.T, pages []listPage) (*S3Driver, *atomic.Int64) {
 	}))
 	t.Cleanup(server.Close)
 	d := &S3Driver{}
-	if err := d.Mount(1, map[string]string{
+	if err := d.Mount(context.Background(), 1, map[string]string{
 		"endpoint": strings.TrimPrefix(server.URL, "http://"), "bucket": "bucket",
 		"access_key_id": "key", "secret_access_key": "secret",
 		"secure": "false", "use_path_style": "true",
 	}); err != nil {
 		t.Fatalf("mount: %v", err)
 	}
-	t.Cleanup(func() { _ = d.Unmount(1) })
+	t.Cleanup(func() { _ = d.Unmount(context.Background(), 1) })
 	return d, &listed
 }
 
@@ -87,7 +87,7 @@ func TestListingMergesPagesAndRepeatsNoName(t *testing.T) {
 		{keys: []string{"d/c"}, prefixes: []string{"d/c/", "d/e/"}},
 		{prefixes: []string{"d/e/"}},
 	})
-	entries, err := d.ListDir(1, "/d")
+	entries, err := d.ListDir(context.Background(), 1, "/d")
 	if err != nil {
 		t.Fatal(err)
 	}

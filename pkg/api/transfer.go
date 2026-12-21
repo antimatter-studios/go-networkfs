@@ -10,6 +10,7 @@
 package api
 
 import (
+	"context"
 	"errors"
 	"io"
 	"sync"
@@ -361,7 +362,7 @@ func (m *MountManager) OpenReader(mountID int, path string) (*Transfer, error) {
 		return nil, ErrMountNotFound
 	}
 	defer release()
-	reader, err := entry.driver.OpenFile(mountID, path)
+	reader, err := entry.driver.OpenFile(context.Background(), mountID, path)
 	if err != nil {
 		return nil, err
 	}
@@ -379,7 +380,7 @@ func (m *MountManager) OpenWriter(mountID int, path string) (*Transfer, error) {
 		return nil, ErrMountNotFound
 	}
 	defer release()
-	writer, err := entry.driver.CreateFile(mountID, path)
+	writer, err := entry.driver.CreateFile(context.Background(), mountID, path)
 	if err != nil {
 		return nil, err
 	}

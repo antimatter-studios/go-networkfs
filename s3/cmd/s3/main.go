@@ -23,6 +23,7 @@ typedef struct {
 import "C"
 
 import (
+	"context"
 	"encoding/json"
 	"io"
 	"math"
@@ -123,7 +124,7 @@ func s3_mount(mountID C.int, configJSON *C.char) C.int {
 	}
 	// A mount replaces the driver's connection, so open transfers end first.
 	mounts.DetachAll()
-	if err := driver.Mount(int(mountID), config); err != nil {
+	if err := driver.Mount(context.Background(), int(mountID), config); err != nil {
 		return 1
 	}
 	mounts.Attach(int(mountID), driver)
@@ -135,7 +136,7 @@ func s3_unmount(mountID C.int) C.int {
 	connecting.Lock()
 	defer connecting.Unlock()
 	mounts.DetachAll()
-	if err := driver.Unmount(int(mountID)); err != nil {
+	if err := driver.Unmount(context.Background(), int(mountID)); err != nil {
 		return 1
 	}
 	return 0
@@ -145,7 +146,7 @@ func s3_unmount(mountID C.int) C.int {
 //
 //export s3_stat
 func s3_stat(mountID C.int, path *C.char, outJSON **C.char) C.int {
-	info, err := driver.Stat(int(mountID), stringFromC(path))
+	info, err := driver.Stat(context.Background(), int(mountID), stringFromC(path))
 	if err != nil {
 		setOutString(outJSON, C.GoString(errorToC(err)))
 		return 1
@@ -158,7 +159,7 @@ func s3_stat(mountID C.int, path *C.char, outJSON **C.char) C.int {
 //
 //export s3_listdir
 func s3_listdir(mountID C.int, path *C.char, outJSON **C.char) C.int {
-	entries, err := driver.ListDir(int(mountID), stringFromC(path))
+	entries, err := driver.ListDir(context.Background(), int(mountID), stringFromC(path))
 	if err != nil {
 		setOutString(outJSON, C.GoString(errorToC(err)))
 		return 1
@@ -179,7 +180,7 @@ func s3_openfile(mountID C.int, path *C.char, out *C.ByteSlice) C.int {
 	}
 	out.data = nil
 	out.len = 0
-	reader, err := driver.OpenFile(int(mountID), stringFromC(path))
+	reader, err := driver.OpenFile(context.Background(), int(mountID), stringFromC(path))
 	if err != nil {
 		return 1
 	}
@@ -216,7 +217,7 @@ func s3_writefile(mountID C.int, path *C.char, data C.ByteSlice) C.int {
 
 //export s3_mkdir
 func s3_mkdir(mountID C.int, path *C.char) C.int {
-	if err := driver.Mkdir(int(mountID), stringFromC(path)); err != nil {
+	if err := driver.Mkdir(context.Background(), int(mountID), stringFromC(path)); err != nil {
 		return 1
 	}
 	return 0
@@ -224,7 +225,7 @@ func s3_mkdir(mountID C.int, path *C.char) C.int {
 
 //export s3_remove
 func s3_remove(mountID C.int, path *C.char) C.int {
-	if err := driver.Remove(int(mountID), stringFromC(path)); err != nil {
+	if err := driver.Remove(context.Background(), int(mountID), stringFromC(path)); err != nil {
 		return 1
 	}
 	return 0
@@ -232,7 +233,7 @@ func s3_remove(mountID C.int, path *C.char) C.int {
 
 //export s3_rename
 func s3_rename(mountID C.int, oldPath *C.char, newPath *C.char) C.int {
-	if err := driver.Rename(int(mountID), stringFromC(oldPath), stringFromC(newPath)); err != nil {
+	if err := driver.Rename(context.Background(), int(mountID), stringFromC(oldPath), stringFromC(newPath)); err != nil {
 		return 1
 	}
 	return 0

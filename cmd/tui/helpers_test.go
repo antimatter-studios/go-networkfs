@@ -9,6 +9,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"io"
 	"strings"
@@ -29,19 +30,23 @@ type fakeDriver struct {
 	openCall int
 }
 
-func (f *fakeDriver) Name() string                                { return "fake" }
-func (f *fakeDriver) Mount(int, map[string]string) error          { return nil }
-func (f *fakeDriver) Unmount(int) error                           { return nil }
-func (f *fakeDriver) Stat(int, string) (api.FileInfo, error)      { return f.stat, f.statErr }
-func (f *fakeDriver) ListDir(int, string) ([]api.FileInfo, error) { return f.entries, f.listErr }
-func (f *fakeDriver) Mkdir(int, string) error                     { return nil }
-func (f *fakeDriver) Remove(int, string) error                    { return nil }
-func (f *fakeDriver) Rename(int, string, string) error            { return nil }
-func (f *fakeDriver) CreateFile(int, string) (io.WriteCloser, error) {
+func (f *fakeDriver) Name() string                                        { return "fake" }
+func (f *fakeDriver) Mount(context.Context, int, map[string]string) error { return nil }
+func (f *fakeDriver) Unmount(context.Context, int) error                  { return nil }
+func (f *fakeDriver) Stat(context.Context, int, string) (api.FileInfo, error) {
+	return f.stat, f.statErr
+}
+func (f *fakeDriver) ListDir(context.Context, int, string) ([]api.FileInfo, error) {
+	return f.entries, f.listErr
+}
+func (f *fakeDriver) Mkdir(context.Context, int, string) error          { return nil }
+func (f *fakeDriver) Remove(context.Context, int, string) error         { return nil }
+func (f *fakeDriver) Rename(context.Context, int, string, string) error { return nil }
+func (f *fakeDriver) CreateFile(context.Context, int, string) (io.WriteCloser, error) {
 	return nil, errors.New("not supported")
 }
 
-func (f *fakeDriver) OpenFile(int, string) (io.ReadCloser, error) {
+func (f *fakeDriver) OpenFile(context.Context, int, string) (io.ReadCloser, error) {
 	f.openCall++
 	if f.openErr != nil {
 		return nil, f.openErr

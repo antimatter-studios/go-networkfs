@@ -19,6 +19,7 @@
 package webdav
 
 import (
+	"context"
 	"crypto/rand"
 	"strings"
 	"testing"
@@ -39,26 +40,26 @@ func exerciseDigestMountWithPathInURL(t *testing.T, server integrationServer, ta
 	// The directory the second mount is rooted at, made through a mount at
 	// the server's root, where the digest uri and the request URI agree.
 	top := &WebDAVDriver{}
-	if err := top.Mount(1, cfg); err != nil {
+	if err := top.Mount(context.Background(), 1, cfg); err != nil {
 		t.Fatalf("mount %s: %v", root, err)
 	}
 	dir := "/" + tag + "-path-" + strings.ToLower(rand.Text()[:10])
-	if err := top.Mkdir(1, dir+"/"); err != nil {
+	if err := top.Mkdir(context.Background(), 1, dir+"/"); err != nil {
 		t.Fatalf("mkdir %s: %v", dir, err)
 	}
 	t.Cleanup(func() {
-		_ = top.Remove(1, dir+"/")
-		_ = top.Unmount(1)
+		_ = top.Remove(context.Background(), 1, dir+"/")
+		_ = top.Unmount(context.Background(), 1)
 	})
 
 	cfg["url"] = strings.TrimSuffix(root, "/") + dir
 	d := &WebDAVDriver{}
-	if err := d.Mount(1, cfg); err != nil {
+	if err := d.Mount(context.Background(), 1, cfg); err != nil {
 		t.Fatalf("mount %s: %v", cfg["url"], err)
 	}
-	t.Cleanup(func() { _ = d.Unmount(1) })
+	t.Cleanup(func() { _ = d.Unmount(context.Background(), 1) })
 
-	if err := d.Mkdir(1, "/sub/"); err != nil {
+	if err := d.Mkdir(context.Background(), 1, "/sub/"); err != nil {
 		t.Fatalf("mkdir /sub under %s: %v", cfg["url"], err)
 	}
 	for _, name := range []string{"/sub/file.txt", "/sub/with space.txt"} {
@@ -69,7 +70,7 @@ func exerciseDigestMountWithPathInURL(t *testing.T, server integrationServer, ta
 		if got := contents(t, d, 1, name); string(got) != tag {
 			t.Errorf("read %s: %q", name, got)
 		}
-		if err := d.Remove(1, name); err != nil {
+		if err := d.Remove(context.Background(), 1, name); err != nil {
 			t.Fatalf("remove %s: %v", name, err)
 		}
 		absent(t, d, 1, name)
@@ -92,24 +93,24 @@ func exerciseDigestDirectoryWithoutTrailingSlash(t *testing.T, server integratio
 	t.Helper()
 	cfg := integrationConfig(t, server)
 	d := &WebDAVDriver{}
-	if err := d.Mount(1, cfg); err != nil {
+	if err := d.Mount(context.Background(), 1, cfg); err != nil {
 		t.Fatalf("mount %s: %v", cfg["url"], err)
 	}
 	dir := "/" + tag + "-slash-" + strings.ToLower(rand.Text()[:10])
-	if err := d.Mkdir(1, dir+"/"); err != nil {
+	if err := d.Mkdir(context.Background(), 1, dir+"/"); err != nil {
 		t.Fatalf("mkdir %s: %v", dir, err)
 	}
 	t.Cleanup(func() {
-		_ = d.Remove(1, dir+"/")
-		_ = d.Unmount(1)
+		_ = d.Remove(context.Background(), 1, dir+"/")
+		_ = d.Unmount(context.Background(), 1)
 	})
 	from, to := dir+"/from", dir+"/to"
-	if err := d.Mkdir(1, from+"/"); err != nil {
+	if err := d.Mkdir(context.Background(), 1, from+"/"); err != nil {
 		t.Fatalf("mkdir %s: %v", from, err)
 	}
 	save(t, d, 1, from+"/inside.txt", []byte("inside"))
 
-	info, err := d.Stat(1, from)
+	info, err := d.Stat(context.Background(), 1, from)
 	if err != nil {
 		t.Fatalf("stat %s: %v", from, err)
 	}
@@ -118,14 +119,14 @@ func exerciseDigestDirectoryWithoutTrailingSlash(t *testing.T, server integratio
 	}
 
 	// lighttpd answers "MOVE /dir/from" with 308 to "/dir/from/".
-	if err := d.Rename(1, from, to); err != nil {
+	if err := d.Rename(context.Background(), 1, from, to); err != nil {
 		t.Fatalf("rename %s to %s: %v", from, to, err)
 	}
 	absent(t, d, 1, from)
 	if got := contents(t, d, 1, to+"/inside.txt"); string(got) != "inside" {
 		t.Fatalf("the rename carried %q", got)
 	}
-	if err := d.Remove(1, to); err != nil {
+	if err := d.Remove(context.Background(), 1, to); err != nil {
 		t.Fatalf("remove %s: %v", to, err)
 	}
 	absent(t, d, 1, to)

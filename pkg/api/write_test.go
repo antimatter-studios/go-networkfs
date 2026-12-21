@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"errors"
 	"io"
 	"testing"
@@ -12,7 +13,7 @@ type uploadDriver struct {
 	err    error
 }
 
-func (driver uploadDriver) CreateFile(int, string) (io.WriteCloser, error) {
+func (driver uploadDriver) CreateFile(context.Context, int, string) (io.WriteCloser, error) {
 	return driver.writer, driver.err
 }
 

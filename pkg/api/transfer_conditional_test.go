@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"errors"
 	"io"
 	"testing"
@@ -148,7 +149,7 @@ func TestUnmountAbandonsAConditionalUpload(t *testing.T) {
 	target := &revisionSink{}
 	_, m, handles := conditionalMount(target)
 	h, _ := handles.OpenWriteIf(1, "/f", "")
-	if err := m.Unmount(1); err != nil {
+	if err := m.Unmount(context.Background(), 1); err != nil {
 		t.Fatal(err)
 	}
 	if revision, err := handles.CommitIf(h); !errors.Is(err, ErrTransferEnded) || revision != "" {

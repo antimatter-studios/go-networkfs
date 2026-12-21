@@ -59,22 +59,16 @@ int     fs_seek(int64_t handle, int64_t off, int whence, int64_t* new_off);
 int     fs_close(int64_t handle);
 ```
 
-### 4. Propagate `context.Context` end-to-end · M
-No method on [pkg/api.Driver](../pkg/api/driver.go) accepts a context,
-so there's no way to cancel a hanging `RETR` or bound a `ListDir`. TUI
-and future consumers need this.
-
-**Fix:** extend the interface (this is the one moment to break it — we
-have one real implementation):
-
-```go
-Mount(ctx context.Context, mountID int, cfg map[string]string) error
-Stat(ctx context.Context, mountID int, path string) (FileInfo, error)
-...
-```
-
-Drivers wrap the underlying client calls; c-archive wrappers create a
-context per call with a configurable deadline.
+### 4. Propagate `context.Context` end-to-end · M — DONE
+Every method on [pkg/api.Driver](../pkg/api/driver.go) takes a
+`context.Context` first, as does `api.MountManager`. Every driver passes it
+to its blocking client calls; cancelling or expiring the context returns an
+error wrapping `context.Canceled` or `context.DeadlineExceeded` promptly,
+and the mount remains usable. The unified C ABI creates a context per call,
+with a deadline configured by `deadline_ms` in the mount config,
+`networkfs_set_deadline_ms`, or `NETWORKFS_CALL_TIMEOUT_MS`, and returns
+code `4` when it expires. Tests cancel blocked `Stat`, `ListDir` and
+`OpenFile` calls against an httptest server.
 
 ### 5. Reconcile "one driver per mount" vs. the interface signature · S
 `ftpDriver` stores `client`, `host`, `rootPath` as instance fields, so it

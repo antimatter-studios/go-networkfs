@@ -1,6 +1,7 @@
 package onedrive
 
 import (
+	"context"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -50,17 +51,17 @@ func TestConcurrentTokenRefresh(t *testing.T) {
 	}))
 	defer server.Close()
 	driver := remountServer.Driver()
-	if err := driver.Mount(1, remountServer.Config(server.URL)); err != nil {
+	if err := driver.Mount(context.Background(), 1, remountServer.Config(server.URL)); err != nil {
 		t.Fatal(err)
 	}
-	defer driver.Unmount(1)
+	defer driver.Unmount(context.Background(), 1)
 	var calls sync.WaitGroup
 	for i := 0; i < 4; i++ {
 		calls.Add(1)
 		go func() {
 			defer calls.Done()
 			for range 20 {
-				if _, err := driver.ListDir(1, "/"); err != nil {
+				if _, err := driver.ListDir(context.Background(), 1, "/"); err != nil {
 					t.Error(err)
 					return
 				}

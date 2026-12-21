@@ -43,7 +43,7 @@ func ListDirFunc(ctx context.Context, driver Driver, mountID int, path string, y
 	if streamer, ok := driver.(DirStreamer); ok {
 		return streamer.ListDirFunc(ctx, mountID, path, yield)
 	}
-	entries, err := driver.ListDir(mountID, path)
+	entries, err := driver.ListDir(ctx, mountID, path)
 	if err != nil {
 		return err
 	}

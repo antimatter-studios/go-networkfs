@@ -20,6 +20,7 @@
 package webdav
 
 import (
+	"context"
 	"crypto/rand"
 	"net/http"
 	"regexp"
@@ -53,20 +54,20 @@ func exerciseDigestAlgorithm(t *testing.T, server integrationServer) []string {
 	t.Helper()
 	cfg := integrationConfig(t, server)
 	d := &WebDAVDriver{}
-	if err := d.Mount(1, cfg); err != nil {
+	if err := d.Mount(context.Background(), 1, cfg); err != nil {
 		t.Fatalf("mount %s: %v", cfg["url"], err)
 	}
-	t.Cleanup(func() { _ = d.Unmount(1) })
+	t.Cleanup(func() { _ = d.Unmount(context.Background(), 1) })
 	m, release := d.mounts.Acquire()
 	defer release()
 	recorder := &digestAlgorithmRecorder{base: m.transport}
 	m.client.SetTransport(recorder)
 
 	dir := "/sha256-" + strings.ToLower(rand.Text()[:10])
-	if err := d.Mkdir(1, dir); err != nil {
+	if err := d.Mkdir(context.Background(), 1, dir); err != nil {
 		t.Fatalf("mkdir %s: %v", dir, err)
 	}
-	t.Cleanup(func() { _ = d.Remove(1, dir) })
+	t.Cleanup(func() { _ = d.Remove(context.Background(), 1, dir) })
 
 	path := dir + "/digest.txt"
 	body := []byte("answered with SHA-256")
@@ -77,7 +78,7 @@ func exerciseDigestAlgorithm(t *testing.T, server integrationServer) []string {
 	if got := contents(t, d, 1, path); string(got) != string(body) {
 		t.Fatalf("read %s: %q, want %q", path, got, body)
 	}
-	if err := d.Remove(1, path); err != nil {
+	if err := d.Remove(context.Background(), 1, path); err != nil {
 		t.Fatalf("remove %s: %v", path, err)
 	}
 	absent(t, d, 1, path)

@@ -13,6 +13,7 @@ package gdrive
 // queries it issues and the cache it builds from them.
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -104,7 +105,7 @@ func (f *fakeDrive) listQueries() []string {
 func mountFake(t *testing.T, f *fakeDrive) *GDriveDriver {
 	t.Helper()
 	d := &GDriveDriver{}
-	err := d.Mount(1, map[string]string{
+	err := d.Mount(context.Background(), 1, map[string]string{
 		"client_id":     "cid",
 		"client_secret": "csec",
 		"refresh_token": "rtok",
@@ -113,7 +114,7 @@ func mountFake(t *testing.T, f *fakeDrive) *GDriveDriver {
 	if err != nil {
 		t.Fatalf("mount: %v", err)
 	}
-	t.Cleanup(func() { _ = d.Unmount(1) })
+	t.Cleanup(func() { _ = d.Unmount(context.Background(), 1) })
 	return d
 }
 
@@ -141,7 +142,7 @@ func TestMountValidatesSuppliedAccessToken(t *testing.T) {
 	f := newFakeDrive(t)
 
 	d := &GDriveDriver{}
-	err := d.Mount(1, map[string]string{
+	err := d.Mount(context.Background(), 1, map[string]string{
 		"client_id": "cid", "client_secret": "csec",
 		"refresh_token": "rtok", "access_token": "supplied",
 		"api_base_url": f.server.URL,
@@ -149,7 +150,7 @@ func TestMountValidatesSuppliedAccessToken(t *testing.T) {
 	if err != nil {
 		t.Fatalf("mount: %v", err)
 	}
-	t.Cleanup(func() { _ = d.Unmount(1) })
+	t.Cleanup(func() { _ = d.Unmount(context.Background(), 1) })
 
 	// A valid supplied token means no refresh is needed.
 	if f.tokens != 0 {
@@ -162,7 +163,7 @@ func TestMountRefreshesWhenSuppliedTokenIsRejected(t *testing.T) {
 	f.json("GET /oauth2/v1/tokeninfo", http.StatusBadRequest, `{"error":"invalid_token"}`)
 
 	d := &GDriveDriver{}
-	err := d.Mount(1, map[string]string{
+	err := d.Mount(context.Background(), 1, map[string]string{
 		"client_id": "cid", "client_secret": "csec",
 		"refresh_token": "rtok", "access_token": "stale",
 		"api_base_url": f.server.URL,
@@ -170,7 +171,7 @@ func TestMountRefreshesWhenSuppliedTokenIsRejected(t *testing.T) {
 	if err != nil {
 		t.Fatalf("mount: %v", err)
 	}
-	t.Cleanup(func() { _ = d.Unmount(1) })
+	t.Cleanup(func() { _ = d.Unmount(context.Background(), 1) })
 
 	if f.tokens != 1 {
 		t.Errorf("minted %d tokens, want 1 after the stale token was rejected", f.tokens)
@@ -182,12 +183,12 @@ func TestMountFailsWhenRefreshFails(t *testing.T) {
 	f.json("POST /token", http.StatusUnauthorized, `{"error":"invalid_grant"}`)
 
 	d := &GDriveDriver{}
-	err := d.Mount(1, map[string]string{
+	err := d.Mount(context.Background(), 1, map[string]string{
 		"client_id": "cid", "client_secret": "csec", "refresh_token": "bad",
 		"api_base_url": f.server.URL,
 	})
 	if err == nil {
-		_ = d.Unmount(1)
+		_ = d.Unmount(context.Background(), 1)
 		t.Fatal("mount succeeded with a rejected refresh token")
 	}
 }
@@ -212,7 +213,7 @@ func TestResolvePathWalksComponents(t *testing.T) {
 		`{"name":"a.txt","mimeType":"text/plain","size":"7","modifiedTime":"2026-01-02T03:04:05Z"}`)
 	d := mountFake(t, f)
 
-	fi, err := d.Stat(1, "/docs/a.txt")
+	fi, err := d.Stat(context.Background(), 1, "/docs/a.txt")
 	if err != nil {
 		t.Fatalf("Stat: %v", err)
 	}
@@ -240,12 +241,12 @@ func TestResolvePathCachesComponents(t *testing.T) {
 		`{"name":"docs","mimeType":"application/vnd.google-apps.folder"}`)
 	d := mountFake(t, f)
 
-	if _, err := d.Stat(1, "/docs"); err != nil {
+	if _, err := d.Stat(context.Background(), 1, "/docs"); err != nil {
 		t.Fatalf("first Stat: %v", err)
 	}
 	afterFirst := len(f.listQueries())
 
-	if _, err := d.Stat(1, "/docs"); err != nil {
+	if _, err := d.Stat(context.Background(), 1, "/docs"); err != nil {
 		t.Fatalf("second Stat: %v", err)
 	}
 	if got := len(f.listQueries()); got != afterFirst {
@@ -258,7 +259,7 @@ func TestStatRootNeedsNoRequest(t *testing.T) {
 	d := mountFake(t, f)
 	before := len(f.calls)
 
-	fi, err := d.Stat(1, "/")
+	fi, err := d.Stat(context.Background(), 1, "/")
 	if err != nil {
 		t.Fatalf("Stat: %v", err)
 	}
@@ -275,7 +276,7 @@ func TestStatMissingPathErrors(t *testing.T) {
 	f.json("GET /drive/v3/files", http.StatusOK, `{"files":[]}`)
 	d := mountFake(t, f)
 
-	if _, err := d.Stat(1, "/nope.txt"); err == nil {
+	if _, err := d.Stat(context.Background(), 1, "/nope.txt"); err == nil {
 		t.Error("Stat of a missing path succeeded")
 	}
 }
@@ -296,7 +297,7 @@ func TestListDirFollowsPageTokens(t *testing.T) {
 	})
 	d := mountFake(t, f)
 
-	entries, err := d.ListDir(1, "/")
+	entries, err := d.ListDir(context.Background(), 1, "/")
 	if err != nil {
 		t.Fatalf("ListDir: %v", err)
 	}
@@ -327,7 +328,7 @@ func TestOpenFileStreamsContent(t *testing.T) {
 		_, _ = io.WriteString(w, `{"mimeType":"text/plain"}`)
 	})
 
-	rc, err := d.OpenFile(1, "/a.txt")
+	rc, err := d.OpenFile(context.Background(), 1, "/a.txt")
 	if err != nil {
 		t.Fatalf("OpenFile: %v", err)
 	}
@@ -360,7 +361,7 @@ func TestOpenFileExportsGoogleDoc(t *testing.T) {
 	})
 	d := mountFake(t, f)
 
-	rc, err := d.OpenFile(1, "/doc")
+	rc, err := d.OpenFile(context.Background(), 1, "/doc")
 	if err != nil {
 		t.Fatalf("OpenFile: %v", err)
 	}
@@ -380,7 +381,7 @@ func TestMkdirPostsFolderMetadata(t *testing.T) {
 	f.json("POST /drive/v3/files", http.StatusOK, `{"id":"new-folder"}`)
 	d := mountFake(t, f)
 
-	if err := d.Mkdir(1, "/newdir"); err != nil {
+	if err := d.Mkdir(context.Background(), 1, "/newdir"); err != nil {
 		t.Fatalf("Mkdir: %v", err)
 	}
 
@@ -411,7 +412,7 @@ func TestRemoveDeletesResolvedID(t *testing.T) {
 	f.json("DELETE /drive/v3/files/id-gone", http.StatusNoContent, "")
 	d := mountFake(t, f)
 
-	if err := d.Remove(1, "/gone.txt"); err != nil {
+	if err := d.Remove(context.Background(), 1, "/gone.txt"); err != nil {
 		t.Fatalf("Remove: %v", err)
 	}
 	for _, c := range f.calls {
@@ -424,10 +425,10 @@ func TestRemoveDeletesResolvedID(t *testing.T) {
 
 func TestNotConnectedBeforeMount(t *testing.T) {
 	d := &GDriveDriver{}
-	if _, err := d.Stat(1, "/a"); err == nil {
+	if _, err := d.Stat(context.Background(), 1, "/a"); err == nil {
 		t.Error("Stat succeeded before Mount")
 	}
-	if _, err := d.ListDir(1, "/"); err == nil {
+	if _, err := d.ListDir(context.Background(), 1, "/"); err == nil {
 		t.Error("ListDir succeeded before Mount")
 	}
 }
@@ -442,7 +443,7 @@ func TestCreateFileUploadsNewFile(t *testing.T) {
 	f.json("POST /upload/drive/v3/files", http.StatusOK, `{"id":"new-id"}`)
 	d := mountFake(t, f)
 
-	w, err := d.CreateFile(1, "/fresh.txt")
+	w, err := d.CreateFile(context.Background(), 1, "/fresh.txt")
 	if err != nil {
 		t.Fatalf("CreateFile: %v", err)
 	}
@@ -485,7 +486,7 @@ func TestCreateFileUpdatesExistingFile(t *testing.T) {
 	f.json("PATCH /upload/drive/v3/files/existing-id", http.StatusOK, `{"id":"existing-id"}`)
 	d := mountFake(t, f)
 
-	w, err := d.CreateFile(1, "/there.txt")
+	w, err := d.CreateFile(context.Background(), 1, "/there.txt")
 	if err != nil {
 		t.Fatalf("CreateFile: %v", err)
 	}
@@ -518,7 +519,7 @@ func TestRenameWithinFolderSendsNameOnly(t *testing.T) {
 	f.json("PATCH /drive/v3/files/id-x", http.StatusOK, `{"id":"id-x"}`)
 	d := mountFake(t, f)
 
-	if err := d.Rename(1, "/dir/a.txt", "/dir/b.txt"); err != nil {
+	if err := d.Rename(context.Background(), 1, "/dir/a.txt", "/dir/b.txt"); err != nil {
 		t.Fatalf("Rename: %v", err)
 	}
 
@@ -553,7 +554,7 @@ func TestRenameAcrossFoldersMovesParents(t *testing.T) {
 	f.json("PATCH /drive/v3/files/id-file", http.StatusOK, `{"id":"id-file"}`)
 	d := mountFake(t, f)
 
-	if err := d.Rename(1, "/from/a.txt", "/to/a.txt"); err != nil {
+	if err := d.Rename(context.Background(), 1, "/from/a.txt", "/to/a.txt"); err != nil {
 		t.Fatalf("Rename: %v", err)
 	}
 
@@ -588,7 +589,7 @@ func TestAPIRetriesAfterUnauthorized(t *testing.T) {
 	})
 	d := mountFake(t, f)
 
-	if _, err := d.Stat(1, "/a.txt"); err != nil {
+	if _, err := d.Stat(context.Background(), 1, "/a.txt"); err != nil {
 		t.Fatalf("Stat: %v", err)
 	}
 	if calls < 2 {
@@ -606,7 +607,7 @@ func TestAPIErrorIsReported(t *testing.T) {
 		`{"error":{"message":"backend hiccup"}}`)
 	d := mountFake(t, f)
 
-	if _, err := d.Stat(1, "/a.txt"); err == nil {
+	if _, err := d.Stat(context.Background(), 1, "/a.txt"); err == nil {
 		t.Error("a 500 was reported as success")
 	}
 }
@@ -629,7 +630,7 @@ func TestStagedUploadReplaysAfterTokenRefresh(t *testing.T) {
 		_, _ = io.WriteString(w, `{"id":"uploaded"}`)
 	})
 	d := mountFake(t, f)
-	w, err := d.CreateFile(1, "/staged")
+	w, err := d.CreateFile(context.Background(), 1, "/staged")
 	if err != nil {
 		t.Fatal(err)
 	}

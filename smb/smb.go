@@ -96,7 +96,7 @@ func (d *SMBDriver) CheckConfig(config map[string]string) error {
 
 // Mount establishes the SMB connection, session and mounts the share.
 // Config expects: host, port, user, pass, share, root
-func (d *SMBDriver) Mount(mountID int, config map[string]string) error {
+func (d *SMBDriver) mount(mountID int, config map[string]string) error {
 	if err := d.CheckConfig(config); err != nil {
 		return err
 	}
@@ -178,7 +178,7 @@ func (d *smbMount) connect() error {
 }
 
 // Unmount tears down share then session then connection.
-func (d *SMBDriver) Unmount(mountID int) error {
+func (d *SMBDriver) unmount(mountID int) error {
 	return d.mounts.Clear()
 }
 
@@ -274,7 +274,7 @@ func (d *smbMount) cleanPath(path string) string {
 }
 
 // Stat returns file/directory metadata.
-func (d *SMBDriver) Stat(mountID int, path string) (api.FileInfo, error) {
+func (d *SMBDriver) stat(mountID int, path string) (api.FileInfo, error) {
 	m, release := d.mounts.Acquire()
 	if m == nil {
 		return api.FileInfo{}, api.ErrNotConnected
@@ -304,7 +304,7 @@ func (d *SMBDriver) Stat(mountID int, path string) (api.FileInfo, error) {
 }
 
 // ListDir returns entries in directory at path.
-func (d *SMBDriver) ListDir(mountID int, path string) ([]api.FileInfo, error) {
+func (d *SMBDriver) listdir(mountID int, path string) ([]api.FileInfo, error) {
 	m, release := d.mounts.Acquire()
 	if m == nil {
 		return nil, api.ErrNotConnected
@@ -423,7 +423,7 @@ func (d *SMBDriver) ListDirFunc(ctx context.Context, mountID int, path string, y
 }
 
 // OpenFile opens a file for reading.
-func (d *SMBDriver) OpenFile(mountID int, path string) (io.ReadCloser, error) {
+func (d *SMBDriver) openfile(mountID int, path string) (io.ReadCloser, error) {
 	m, release := d.mounts.Acquire()
 	if m == nil {
 		return nil, api.ErrNotConnected
@@ -449,7 +449,7 @@ func (d *SMBDriver) OpenFile(mountID int, path string) (io.ReadCloser, error) {
 }
 
 // CreateFile opens/truncates a file for writing.
-func (d *SMBDriver) CreateFile(mountID int, path string) (io.WriteCloser, error) {
+func (d *SMBDriver) createfile(mountID int, path string) (io.WriteCloser, error) {
 	m, release := d.mounts.Acquire()
 	if m == nil {
 		return nil, api.ErrNotConnected
@@ -480,7 +480,7 @@ func (d *SMBDriver) CreateFile(mountID int, path string) (io.WriteCloser, error)
 }
 
 // Mkdir creates a directory with 0755 perms.
-func (d *SMBDriver) Mkdir(mountID int, path string) error {
+func (d *SMBDriver) mkdir(mountID int, path string) error {
 	m, release := d.mounts.Acquire()
 	if m == nil {
 		return api.ErrNotConnected
@@ -494,7 +494,7 @@ func (d *SMBDriver) Mkdir(mountID int, path string) error {
 }
 
 // Remove deletes a file. If that fails (e.g. directory), tries RemoveAll.
-func (d *SMBDriver) Remove(mountID int, path string) error {
+func (d *SMBDriver) remove(mountID int, path string) error {
 	m, release := d.mounts.Acquire()
 	if m == nil {
 		return api.ErrNotConnected
@@ -521,7 +521,7 @@ func (d *SMBDriver) Remove(mountID int, path string) error {
 }
 
 // Rename moves or renames a file/directory.
-func (d *SMBDriver) Rename(mountID int, oldPath, newPath string) error {
+func (d *SMBDriver) rename(mountID int, oldPath, newPath string) error {
 	m, release := d.mounts.Acquire()
 	if m == nil {
 		return api.ErrNotConnected
@@ -546,4 +546,43 @@ type leasedFile struct {
 func (f *leasedFile) Close() error {
 	defer f.once.Do(f.release)
 	return f.File.Close()
+}
+
+// Context-aware api.Driver methods; each delegates the blocking call and
+// returns as soon as the context is cancelled.
+
+func (d *SMBDriver) Mount(ctx context.Context, mountID int, config map[string]string) error {
+	return api.AwaitErr(ctx, func() error { return d.mount(mountID, config) })
+}
+
+func (d *SMBDriver) Unmount(ctx context.Context, mountID int) error {
+	return api.AwaitErr(ctx, func() error { return d.unmount(mountID) })
+}
+
+func (d *SMBDriver) Stat(ctx context.Context, mountID int, path string) (api.FileInfo, error) {
+	return api.Await(ctx, func() (api.FileInfo, error) { return d.stat(mountID, path) })
+}
+
+func (d *SMBDriver) ListDir(ctx context.Context, mountID int, path string) ([]api.FileInfo, error) {
+	return api.Await(ctx, func() ([]api.FileInfo, error) { return d.listdir(mountID, path) })
+}
+
+func (d *SMBDriver) OpenFile(ctx context.Context, mountID int, path string) (io.ReadCloser, error) {
+	return api.Await(ctx, func() (io.ReadCloser, error) { return d.openfile(mountID, path) })
+}
+
+func (d *SMBDriver) CreateFile(ctx context.Context, mountID int, path string) (io.WriteCloser, error) {
+	return api.Await(ctx, func() (io.WriteCloser, error) { return d.createfile(mountID, path) })
+}
+
+func (d *SMBDriver) Mkdir(ctx context.Context, mountID int, path string) error {
+	return api.AwaitErr(ctx, func() error { return d.mkdir(mountID, path) })
+}
+
+func (d *SMBDriver) Remove(ctx context.Context, mountID int, path string) error {
+	return api.AwaitErr(ctx, func() error { return d.remove(mountID, path) })
+}
+
+func (d *SMBDriver) Rename(ctx context.Context, mountID int, oldPath, newPath string) error {
+	return api.AwaitErr(ctx, func() error { return d.rename(mountID, oldPath, newPath) })
 }

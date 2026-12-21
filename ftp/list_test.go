@@ -84,7 +84,7 @@ func TestStreamedListingNests(t *testing.T) {
 	walk = func(dir string) error {
 		return d.ListDirFunc(context.Background(), 7, dir, func(e api.FileInfo) error {
 			paths = append(paths, e.Path)
-			if _, err := d.Stat(7, e.Path); err != nil {
+			if _, err := d.Stat(context.Background(), 7, e.Path); err != nil {
 				return err
 			}
 			return walk(e.Path)
@@ -212,10 +212,10 @@ func mountScripted(t *testing.T, s *scriptedFTP) *FTPDriver {
 	t.Helper()
 	host, port, _ := net.SplitHostPort(s.serve(t))
 	d := &FTPDriver{}
-	if err := d.Mount(7, map[string]string{"host": host, "port": port, "user": "u", "pass": "p", "root": "/"}); err != nil {
+	if err := d.Mount(context.Background(), 7, map[string]string{"host": host, "port": port, "user": "u", "pass": "p", "root": "/"}); err != nil {
 		t.Fatalf("mount: %v", err)
 	}
-	t.Cleanup(func() { _ = d.Unmount(7) })
+	t.Cleanup(func() { _ = d.Unmount(context.Background(), 7) })
 	return d
 }
 
