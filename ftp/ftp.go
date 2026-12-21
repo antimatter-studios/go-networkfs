@@ -83,18 +83,58 @@ func portFrom(config map[string]string) (int, error) {
 	return port, nil
 }
 
+// poolSizeFrom reads pool_size, or the default when the key is absent.
+func poolSizeFrom(config map[string]string) (int, error) {
+	raw := strings.TrimSpace(config["pool_size"])
+	if raw == "" {
+		return defaultPoolSize, nil
+	}
+	size, err := strconv.Atoi(raw)
+	if err != nil || size <= 0 {
+		return 0, &api.DriverError{
+			Code:    10,
+			Message: fmt.Sprintf("config pool_size must be a positive integer, got %q", raw),
+		}
+	}
+	return size, nil
+}
+
+// keepaliveIntervalFrom reads keepalive_interval, or the default when the
+// key is absent.
+func keepaliveIntervalFrom(config map[string]string) (time.Duration, error) {
+	raw := strings.TrimSpace(config["keepalive_interval"])
+	if raw == "" {
+		return defaultKeepaliveInterval, nil
+	}
+	interval, err := time.ParseDuration(raw)
+	if err != nil || interval <= 0 {
+		return 0, &api.DriverError{
+			Code:    10,
+			Message: fmt.Sprintf("config keepalive_interval must be a positive duration, got %q", raw),
+		}
+	}
+	return interval, nil
+}
+
 // CheckConfig implements api.ConfigChecker.
 func (d *FTPDriver) CheckConfig(config map[string]string) error {
 	if config["host"] == "" {
 		return fmt.Errorf("missing required field 'host' in mount config")
 	}
-	_, err := portFrom(config)
+	if _, err := portFrom(config); err != nil {
+		return err
+	}
+	if _, err := poolSizeFrom(config); err != nil {
+		return err
+	}
+	_, err := keepaliveIntervalFrom(config)
 	return err
 }
 
 // Mount establishes FTP connection.
 //
-// Config expects: host, port, user, pass, root, ftps.
+// Config expects: host, port, user, pass, root, ftps, pool_size,
+// keepalive_interval.
 //
 // Errors are classified into human-readable categories so callers can
 // tell apart "host is wrong" from "credentials are wrong" from "remote
@@ -118,13 +158,21 @@ func (d *FTPDriver) mount(config map[string]string) error {
 	if err != nil {
 		return err
 	}
+	poolSize, err := poolSizeFrom(config)
+	if err != nil {
+		return err
+	}
+	keepalive, err := keepaliveIntervalFrom(config)
+	if err != nil {
+		return err
+	}
 
 	ftps := config["ftps"] == "true" || config["ftps"] == "1"
 
 	stats := &api.MountStats{}
 	ending := newWaits()
 	address := net.JoinHostPort(strings.TrimPrefix(strings.TrimSuffix(host, "]"), "["), strconv.Itoa(port))
-	client, err := connect(address, user, pass, ftps, stats, ending)
+	client, err := connect(address, user, pass, ftps, stats, ending, poolSize, keepalive)
 	if err != nil {
 		return classifyFTPConnectError(err, host, port, user)
 	}
@@ -230,7 +278,7 @@ func classifyFTPPathError(err error, path string) error {
 }
 
 // connect opens the first FTP client and starts a pool for the mount.
-func connect(addr, user, pass string, ftps bool, stats *api.MountStats, ending *waits) (*pool, error) {
+func connect(addr, user, pass string, ftps bool, stats *api.MountStats, ending *waits, poolSize int, keepalive time.Duration) (*pool, error) {
 	// We always inject our own dial function so the returned net.Conn is
 	// wrapped in api.CountingConn before the FTP library installs its
 	// protocol layer on top. The library routes *every* connection
@@ -280,7 +328,7 @@ func connect(addr, user, pass string, ftps bool, stats *api.MountStats, ending *
 		cfg.TLSMode = goftp.TLSImplicit
 	}
 
-	return newPool(cfg, addr, ending)
+	return newPool(cfg, addr, ending, poolSize, keepalive)
 }
 
 // CancelWaits implements api.WaitCanceller for the wait for a connection.
@@ -348,7 +396,7 @@ func (d *FTPDriver) reconnect(failed *pool) (*pool, error) {
 		return current, nil
 	}
 	_ = current.Close()
-	next, err := newPool(current.config, current.addr, current.waits)
+	next, err := newPool(current.config, current.addr, current.waits, current.size, current.keepalive)
 	d.client = next
 	return next, err
 }
