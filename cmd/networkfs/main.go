@@ -5,7 +5,7 @@
 // networkfs_stat, networkfs_listdir, networkfs_openfile, networkfs_writefile,
 // networkfs_mkdir, networkfs_remove, networkfs_rename, networkfs_writefile_if,
 // networkfs_writefile_if_revision, networkfs_remove_if, networkfs_rename_if,
-// networkfs_same_revision,
+// networkfs_same_revision, networkfs_readlink, networkfs_symlink,
 // networkfs_get_thumbnail, networkfs_free.
 //
 // Unlike the per-driver libraries (libftp.a, libsftp.a, etc.), this archive
@@ -507,6 +507,72 @@ func networkfs_rename_if(mountID C.int, oldPath *C.char, newPath *C.char, oldRev
 func networkfs_same_revision(a *C.char, b *C.char) C.int {
 	if api.SameRevision(stringFromC(a), stringFromC(b)) {
 		return 1
+	}
+	return 0
+}
+
+// Returns the target stored in the symbolic link at path via outTarget
+// (caller must free with networkfs_free). On failure, *outTarget is NULL.
+// On non-zero return, *outErr carries a message to free with
+// networkfs_free:
+//
+//	0  success
+//	1  failure: bad arguments, unmounted ID, or a transport/server error
+//	2  the driver does not support reading symbolic links; nothing was sent
+//	4  the context deadline expired
+//
+//export networkfs_readlink
+func networkfs_readlink(mountID C.int, path *C.char, outTarget **C.char, outErr **C.char) C.int {
+	if outTarget != nil {
+		*outTarget = nil
+	}
+	if outErr != nil {
+		*outErr = nil
+	}
+	driver, release, ok := manager.Acquire(int(mountID))
+	if !ok {
+		setOutString(outErr, "mount not found")
+		return 1
+	}
+	defer release()
+	ctx, cancel := callContext(int(mountID))
+	defer cancel()
+	target, err := api.Readlink(ctx, driver, stringFromC(path))
+	if err != nil {
+		setOutString(outErr, err.Error())
+		if errors.Is(err, api.ErrNotSupported) {
+			return 2
+		}
+		return contextStatus(err)
+	}
+	setOutString(outTarget, target)
+	return 0
+}
+
+// Creates a symbolic link at linkPath whose stored target is target. target
+// is stored verbatim, so a relative target is resolved by the server from
+// linkPath's directory. On non-zero return, *outErr carries a message to
+// free with networkfs_free. Return codes are networkfs_readlink's.
+//
+//export networkfs_symlink
+func networkfs_symlink(mountID C.int, target *C.char, linkPath *C.char, outErr **C.char) C.int {
+	if outErr != nil {
+		*outErr = nil
+	}
+	driver, release, ok := manager.Acquire(int(mountID))
+	if !ok {
+		setOutString(outErr, "mount not found")
+		return 1
+	}
+	defer release()
+	ctx, cancel := callContext(int(mountID))
+	defer cancel()
+	if err := api.Symlink(ctx, driver, stringFromC(target), stringFromC(linkPath)); err != nil {
+		setOutString(outErr, err.Error())
+		if errors.Is(err, api.ErrNotSupported) {
+			return 2
+		}
+		return contextStatus(err)
 	}
 	return 0
 }

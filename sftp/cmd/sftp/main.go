@@ -3,7 +3,7 @@
 // Builds as: go build -buildmode=c-archive -o libsftp.a ./sftp/cmd/sftp
 // Exports: sftp_version, sftp_mount, sftp_unmount, sftp_stat, sftp_listdir,
 // sftp_openfile, sftp_writefile, sftp_mkdir, sftp_remove, sftp_rename,
-// sftp_free.
+// sftp_readlink, sftp_symlink, sftp_free.
 //
 // NOTE: cgo marshaling helpers (StringFromC, JSONToC, SetOutString, …)
 // are intentionally inlined here rather than imported from
@@ -30,6 +30,7 @@ import "C"
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"math"
 	"unsafe"
@@ -244,8 +245,53 @@ func sftp_rename(mountID C.int, oldPath *C.char, newPath *C.char) C.int {
 	return 0
 }
 
+// Returns the target stored in the symbolic link at path via outTarget
+// (caller must free with sftp_free). On failure, *outTarget is NULL.
+// On non-zero return, *outErr carries a message to free with sftp_free.
+// Returns 0 on success, 1 on failure, 2 when the driver does not support
+// symbolic links, and 4 when the context deadline expired.
+//
+//export sftp_readlink
+func sftp_readlink(mountID C.int, path *C.char, outTarget **C.char, outErr **C.char) C.int {
+	if outTarget != nil {
+		*outTarget = nil
+	}
+	if outErr != nil {
+		*outErr = nil
+	}
+	target, err := api.Readlink(context.Background(), driver, stringFromC(path))
+	if err != nil {
+		setOutString(outErr, err.Error())
+		if errors.Is(err, api.ErrNotSupported) {
+			return 2
+		}
+		return 1
+	}
+	setOutString(outTarget, target)
+	return 0
+}
+
+// Creates a symbolic link at linkPath whose stored target is target. target
+// is stored verbatim. On non-zero return, *outErr carries a message to free
+// with sftp_free. Return codes are sftp_readlink's.
+//
+//export sftp_symlink
+func sftp_symlink(mountID C.int, target *C.char, linkPath *C.char, outErr **C.char) C.int {
+	if outErr != nil {
+		*outErr = nil
+	}
+	if err := api.Symlink(context.Background(), driver, stringFromC(target), stringFromC(linkPath)); err != nil {
+		setOutString(outErr, err.Error())
+		if errors.Is(err, api.ErrNotSupported) {
+			return 2
+		}
+		return 1
+	}
+	return 0
+}
+
 // Frees memory allocated by sftp_stat, sftp_listdir, sftp_openfile,
-// sftp_writefile, sftp_version. Safe to call with NULL.
+// sftp_writefile, sftp_readlink, sftp_version. Safe to call with NULL.
 //
 //export sftp_free
 func sftp_free(ptr *C.char) {
