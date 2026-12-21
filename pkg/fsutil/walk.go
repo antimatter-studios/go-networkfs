@@ -30,17 +30,17 @@ type WalkFunc func(path string, info api.FileInfo, err error) error
 // Errors from ListDir are reported to fn with a zeroed FileInfo. If fn
 // returns SkipDir the subtree is skipped; any other non-nil return
 // aborts the whole walk and propagates up.
-func Walk(d api.Driver, mountID int, root string, fn WalkFunc) error {
-	info, err := d.Stat(context.Background(), mountID, root)
+func Walk(d api.Driver, root string, fn WalkFunc) error {
+	info, err := d.Stat(context.Background(), root)
 	if err != nil {
 		// Surface the stat failure to the caller via fn, same as
 		// filepath.WalkDir does. fn decides whether to continue.
 		return fn(root, api.FileInfo{Path: root}, err)
 	}
-	return walk(d, mountID, info, fn)
+	return walk(d, info, fn)
 }
 
-func walk(d api.Driver, mountID int, info api.FileInfo, fn WalkFunc) error {
+func walk(d api.Driver, info api.FileInfo, fn WalkFunc) error {
 	// Emit the current entry first.
 	if err := fn(info.Path, info, nil); err != nil {
 		if errors.Is(err, SkipDir) && info.IsDir {
@@ -52,7 +52,7 @@ func walk(d api.Driver, mountID int, info api.FileInfo, fn WalkFunc) error {
 		return nil
 	}
 
-	entries, err := d.ListDir(context.Background(), mountID, info.Path)
+	entries, err := d.ListDir(context.Background(), info.Path)
 	if err != nil {
 		// Give fn a chance to swallow the error and keep walking peers.
 		if cbErr := fn(info.Path, info, err); cbErr != nil {
@@ -69,7 +69,7 @@ func walk(d api.Driver, mountID int, info api.FileInfo, fn WalkFunc) error {
 		if e.Path == "" {
 			e.Path = joinPath(info.Path, e.Name)
 		}
-		if err := walk(d, mountID, e, fn); err != nil {
+		if err := walk(d, e, fn); err != nil {
 			return err
 		}
 	}

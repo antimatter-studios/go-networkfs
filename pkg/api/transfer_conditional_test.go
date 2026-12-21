@@ -23,13 +23,13 @@ type conditionalTransferDriver struct {
 	refuse    error
 }
 
-func (d *conditionalTransferDriver) CreateFileIfMatch(_ int, _, revision string) (io.WriteCloser, error) {
+func (d *conditionalTransferDriver) CreateFileIfMatch(_, revision string) (io.WriteCloser, error) {
 	d.revisions = append(d.revisions, revision)
 	return d.writer, d.refuse
 }
 
-func (d *conditionalTransferDriver) RemoveIfMatch(int, string, string) error { return nil }
-func (d *conditionalTransferDriver) RenameIfMatch(int, string, string, string, string) error {
+func (d *conditionalTransferDriver) RemoveIfMatch(string, string) error { return nil }
+func (d *conditionalTransferDriver) RenameIfMatch(string, string, string, string) error {
 	return nil
 }
 

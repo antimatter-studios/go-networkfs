@@ -160,10 +160,10 @@ func wrapTmux(s string) string {
 // file, sniffs its content type, and returns a ready-to-render preview.
 // tmux controls whether image escape sequences get wrapped in DCS
 // passthrough so tmux forwards them to the real terminal.
-func buildPreview(d api.Driver, mountID int, remotePath, name string, size int64, proto imageProtocol, tmux bool) preview {
+func buildPreview(d api.Driver, remotePath, name string, size int64, proto imageProtocol, tmux bool) preview {
 	p := preview{name: name, size: size}
 
-	rc, err := d.OpenFile(context.Background(), mountID, remotePath)
+	rc, err := d.OpenFile(context.Background(), remotePath)
 	if err != nil {
 		p.kind = previewError
 		p.err = fmt.Errorf("open: %w", err)

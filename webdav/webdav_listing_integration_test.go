@@ -18,11 +18,11 @@ import (
 func TestIntegrationListingMatchesGowebdav(t *testing.T) {
 	eachServer(t, func(t *testing.T, server integrationServer) {
 		a, _, dir := integrationClients(t, server)
-		if err := a.Mkdir(context.Background(), 1, dir+"/sub dir"); err != nil {
+		if err := a.Mkdir(context.Background(), dir+"/sub dir"); err != nil {
 			t.Fatalf("mkdir: %v", err)
 		}
-		save(t, a, 1, dir+"/plain.txt", []byte("plain"))
-		save(t, a, 1, dir+"/ü ñ.bin", []byte("unicode"))
+		save(t, a, dir+"/plain.txt", []byte("plain"))
+		save(t, a, dir+"/ü ñ.bin", []byte("unicode"))
 
 		byPath := func(entries []api.FileInfo) []api.FileInfo {
 			slices.SortFunc(entries, func(x, y api.FileInfo) int { return strings.Compare(x.Path, y.Path) })
@@ -34,7 +34,7 @@ func TestIntegrationListingMatchesGowebdav(t *testing.T) {
 			if err != nil {
 				t.Fatalf("gowebdav %s: %v", path, err)
 			}
-			got, err := a.ListDir(context.Background(), 1, path)
+			got, err := a.ListDir(context.Background(), path)
 			if err != nil || !slices.Equal(byPath(got), byPath(want)) {
 				t.Errorf("%s: listed %+v, %v\ngowebdav %+v", path, got, err, want)
 			}
@@ -45,7 +45,7 @@ func TestIntegrationListingMatchesGowebdav(t *testing.T) {
 				t.Fatalf("gowebdav stat %s: %v", path, err)
 			}
 			// A weak tag may have turned strong between the two requests.
-			got, err := a.Stat(context.Background(), 1, path)
+			got, err := a.Stat(context.Background(), path)
 			if got.Revision != want.Revision && api.SameRevision(got.Revision, want.Revision) {
 				got.Revision = want.Revision
 			}
@@ -53,13 +53,13 @@ func TestIntegrationListingMatchesGowebdav(t *testing.T) {
 				t.Errorf("%s: stat %+v, %v\ngowebdav %+v", path, got, err, want)
 			}
 		}
-		if _, err := a.Stat(context.Background(), 1, dir+"/missing"); err == nil {
+		if _, err := a.Stat(context.Background(), dir+"/missing"); err == nil {
 			t.Error("a missing file was described")
 		}
-		if _, err := a.ListDir(context.Background(), 1, dir+"/missing"); err == nil {
+		if _, err := a.ListDir(context.Background(), dir+"/missing"); err == nil {
 			t.Error("a missing directory listed")
 		}
-		if err := a.Remove(context.Background(), 1, dir); err != nil {
+		if err := a.Remove(context.Background(), dir); err != nil {
 			t.Fatalf("remove: %v", err)
 		}
 	})

@@ -23,25 +23,25 @@ var digestRedirectServer = integrationServer{name: "apache-digest", urlVar: "WEB
 func TestIntegrationDirectoryWithoutTrailingSlashBehindDigestAuth(t *testing.T) {
 	cfg := integrationConfig(t, digestRedirectServer)
 	d := &WebDAVDriver{}
-	if err := d.Mount(context.Background(), 1, cfg); err != nil {
+	if err := d.Mount(context.Background(), cfg); err != nil {
 		t.Fatalf("mount %s: %v", cfg["url"], err)
 	}
 	dir := "/digest-" + strings.ToLower(rand.Text()[:10])
-	if err := d.Mkdir(context.Background(), 1, dir); err != nil {
+	if err := d.Mkdir(context.Background(), dir); err != nil {
 		t.Fatalf("mkdir %s: %v", dir, err)
 	}
 	t.Cleanup(func() {
-		_ = d.Remove(context.Background(), 1, dir)
-		_ = d.Unmount(context.Background(), 1)
+		_ = d.Remove(context.Background(), dir)
+		_ = d.Unmount(context.Background())
 	})
 	from, to := dir+"/from", dir+"/to"
 
-	if err := d.Mkdir(context.Background(), 1, from); err != nil {
+	if err := d.Mkdir(context.Background(), from); err != nil {
 		t.Fatalf("mkdir %s: %v", from, err)
 	}
-	save(t, d, 1, from+"/inside.txt", []byte("inside"))
+	save(t, d, from+"/inside.txt", []byte("inside"))
 
-	info, err := d.Stat(context.Background(), 1, from)
+	info, err := d.Stat(context.Background(), from)
 	if err != nil {
 		t.Fatalf("stat %s: %v", from, err)
 	}
@@ -49,16 +49,16 @@ func TestIntegrationDirectoryWithoutTrailingSlashBehindDigestAuth(t *testing.T) 
 		t.Fatalf("stat %s reported a file", from)
 	}
 
-	if err := d.Rename(context.Background(), 1, from, to); err != nil {
+	if err := d.Rename(context.Background(), from, to); err != nil {
 		t.Fatalf("rename %s to %s: %v", from, to, err)
 	}
-	absent(t, d, 1, from)
-	if got := contents(t, d, 1, to+"/inside.txt"); string(got) != "inside" {
+	absent(t, d, from)
+	if got := contents(t, d, to+"/inside.txt"); string(got) != "inside" {
 		t.Fatalf("the rename carried %q", got)
 	}
 
-	if err := d.Remove(context.Background(), 1, to); err != nil {
+	if err := d.Remove(context.Background(), to); err != nil {
 		t.Fatalf("remove %s: %v", to, err)
 	}
-	absent(t, d, 1, to)
+	absent(t, d, to)
 }

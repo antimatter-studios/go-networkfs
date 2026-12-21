@@ -13,7 +13,7 @@ type uploadDriver struct {
 	err    error
 }
 
-func (driver uploadDriver) CreateFile(context.Context, int, string) (io.WriteCloser, error) {
+func (driver uploadDriver) CreateFile(context.Context, string) (io.WriteCloser, error) {
 	return driver.writer, driver.err
 }
 
@@ -47,7 +47,7 @@ func TestWriteFileReportsUploadFailures(t *testing.T) {
 	} {
 		t.Run(scenario.name, func(t *testing.T) {
 			writer := scenario.writer
-			err := WriteFile(uploadDriver{writer: &writer}, 1, "/save", []byte("data"))
+			err := WriteFile(uploadDriver{writer: &writer}, "/save", []byte("data"))
 			if !errors.Is(err, scenario.want) {
 				t.Fatalf("got %v, want %v", err, scenario.want)
 			}

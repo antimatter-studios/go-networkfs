@@ -14,7 +14,7 @@ type conditionalDriver struct {
 	err    error
 }
 
-func (d *conditionalDriver) CreateFileIfMatch(_ int, path, revision string) (io.WriteCloser, error) {
+func (d *conditionalDriver) CreateFileIfMatch(path, revision string) (io.WriteCloser, error) {
 	d.calls = append(d.calls, "create "+path+" "+revision)
 	if d.err != nil {
 		return nil, d.err
@@ -22,12 +22,12 @@ func (d *conditionalDriver) CreateFileIfMatch(_ int, path, revision string) (io.
 	return d.writer, nil
 }
 
-func (d *conditionalDriver) RemoveIfMatch(_ int, path, revision string) error {
+func (d *conditionalDriver) RemoveIfMatch(path, revision string) error {
 	d.calls = append(d.calls, "remove "+path+" "+revision)
 	return d.err
 }
 
-func (d *conditionalDriver) RenameIfMatch(_ int, oldPath, newPath, oldRevision, newRevision string) error {
+func (d *conditionalDriver) RenameIfMatch(oldPath, newPath, oldRevision, newRevision string) error {
 	d.calls = append(d.calls, "rename "+oldPath+" "+newPath+" "+oldRevision+" "+newRevision)
 	return d.err
 }
@@ -37,9 +37,9 @@ func (d *conditionalDriver) RenameIfMatch(_ int, oldPath, newPath, oldRevision, 
 func TestConditionalOperationsRefuseDriversWithoutSupport(t *testing.T) {
 	driver := &uploadDriver{err: errors.New("CreateFile must not be called")}
 	for what, err := range map[string]error{
-		"write":  WriteFileIfMatch(driver, 1, "/a", `"r"`, []byte("x")),
-		"remove": RemoveIfMatch(driver, 1, "/a", `"r"`),
-		"rename": RenameIfMatch(driver, 1, "/a", "/b", `"r"`, ""),
+		"write":  WriteFileIfMatch(driver, "/a", `"r"`, []byte("x")),
+		"remove": RemoveIfMatch(driver, "/a", `"r"`),
+		"rename": RenameIfMatch(driver, "/a", "/b", `"r"`, ""),
 	} {
 		if err != ErrConditionNotSupported {
 			t.Errorf("%s: got %v, want ErrConditionNotSupported", what, err)
@@ -50,13 +50,13 @@ func TestConditionalOperationsRefuseDriversWithoutSupport(t *testing.T) {
 func TestConditionalOperationsReachTheDriver(t *testing.T) {
 	writer := &uploadWriter{written: 1}
 	driver := &conditionalDriver{writer: writer}
-	if err := WriteFileIfMatch(driver, 1, "/a", `"r1"`, []byte("x")); err != nil {
+	if err := WriteFileIfMatch(driver, "/a", `"r1"`, []byte("x")); err != nil {
 		t.Fatal(err)
 	}
-	if err := RemoveIfMatch(driver, 1, "/b", `"r2"`); err != nil {
+	if err := RemoveIfMatch(driver, "/b", `"r2"`); err != nil {
 		t.Fatal(err)
 	}
-	if err := RenameIfMatch(driver, 1, "/c", "/d", `"r3"`, `"r4"`); err != nil {
+	if err := RenameIfMatch(driver, "/c", "/d", `"r3"`, `"r4"`); err != nil {
 		t.Fatal(err)
 	}
 	want := []string{`create /a "r1"`, `remove /b "r2"`, `rename /c /d "r3" "r4"`}
@@ -77,14 +77,14 @@ func TestConditionalOperationsReachTheDriver(t *testing.T) {
 // back from WriteFileIfMatch intact, as does one from opening the writer.
 func TestWriteFileIfMatchReportsRefusals(t *testing.T) {
 	writer := &uploadWriter{written: 1, closeErr: ErrPreconditionFailed}
-	if err := WriteFileIfMatch(&conditionalDriver{writer: writer}, 1, "/a", `"r"`, []byte("x")); !errors.Is(err, ErrPreconditionFailed) {
+	if err := WriteFileIfMatch(&conditionalDriver{writer: writer}, "/a", `"r"`, []byte("x")); !errors.Is(err, ErrPreconditionFailed) {
 		t.Errorf("close refusal: got %v", err)
 	}
-	if err := WriteFileIfMatch(&conditionalDriver{err: ErrRevisionRequired}, 1, "/a", `"r"`, []byte("x")); err != ErrRevisionRequired {
+	if err := WriteFileIfMatch(&conditionalDriver{err: ErrRevisionRequired}, "/a", `"r"`, []byte("x")); err != ErrRevisionRequired {
 		t.Errorf("open refusal: got %v", err)
 	}
 	short := &uploadWriter{written: 0}
-	if err := WriteFileIfMatch(&conditionalDriver{writer: short}, 1, "/a", `"r"`, []byte("x")); !errors.Is(err, io.ErrShortWrite) {
+	if err := WriteFileIfMatch(&conditionalDriver{writer: short}, "/a", `"r"`, []byte("x")); !errors.Is(err, io.ErrShortWrite) {
 		t.Errorf("short write: got %v", err)
 	}
 }
@@ -103,7 +103,7 @@ func (w *revisionWriter) Revision() string { return w.revision }
 // client's later edit (#84).
 func TestWriteFileIfMatchRevisionReturnsTheWritersRevision(t *testing.T) {
 	writer := &revisionWriter{uploadWriter: uploadWriter{written: 1}, revision: `"r2"`}
-	revision, err := WriteFileIfMatchRevision(&conditionalDriver{writer: writer}, 1, "/a", `"r1"`, []byte("x"))
+	revision, err := WriteFileIfMatchRevision(&conditionalDriver{writer: writer}, "/a", `"r1"`, []byte("x"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -120,18 +120,18 @@ func TestWriteFileIfMatchRevisionReturnsTheWritersRevision(t *testing.T) {
 // condition all return "".
 func TestWriteFileIfMatchRevisionReturnsNoneItCannotEstablish(t *testing.T) {
 	plain := &uploadWriter{written: 1}
-	if revision, err := WriteFileIfMatchRevision(&conditionalDriver{writer: plain}, 1, "/a", `"r"`, []byte("x")); err != nil || revision != "" {
+	if revision, err := WriteFileIfMatchRevision(&conditionalDriver{writer: plain}, "/a", `"r"`, []byte("x")); err != nil || revision != "" {
 		t.Errorf("writer without a revision: got %q, %v; want \"\", nil", revision, err)
 	}
 	refused := &revisionWriter{uploadWriter: uploadWriter{written: 1, closeErr: ErrPreconditionFailed}, revision: `"r2"`}
-	if revision, err := WriteFileIfMatchRevision(&conditionalDriver{writer: refused}, 1, "/a", `"r"`, []byte("x")); !errors.Is(err, ErrPreconditionFailed) || revision != "" {
+	if revision, err := WriteFileIfMatchRevision(&conditionalDriver{writer: refused}, "/a", `"r"`, []byte("x")); !errors.Is(err, ErrPreconditionFailed) || revision != "" {
 		t.Errorf("refused write: got %q, %v; want \"\", ErrPreconditionFailed", revision, err)
 	}
 	short := &revisionWriter{uploadWriter: uploadWriter{written: 0}, revision: `"r2"`}
-	if revision, err := WriteFileIfMatchRevision(&conditionalDriver{writer: short}, 1, "/a", `"r"`, []byte("x")); !errors.Is(err, io.ErrShortWrite) || revision != "" {
+	if revision, err := WriteFileIfMatchRevision(&conditionalDriver{writer: short}, "/a", `"r"`, []byte("x")); !errors.Is(err, io.ErrShortWrite) || revision != "" {
 		t.Errorf("short write: got %q, %v; want \"\", io.ErrShortWrite", revision, err)
 	}
-	if revision, err := WriteFileIfMatchRevision(&uploadDriver{}, 1, "/a", `"r"`, []byte("x")); err != ErrConditionNotSupported || revision != "" {
+	if revision, err := WriteFileIfMatchRevision(&uploadDriver{}, "/a", `"r"`, []byte("x")); err != ErrConditionNotSupported || revision != "" {
 		t.Errorf("unsupported driver: got %q, %v; want \"\", ErrConditionNotSupported", revision, err)
 	}
 }

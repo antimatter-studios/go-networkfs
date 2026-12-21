@@ -155,7 +155,7 @@ func TestStatFileOnLenientServer(t *testing.T) {
 	ft := startLenientFTPServer(t)
 	d := mount(t, &testFTP{addr: ft.addr})
 
-	info, err := d.Stat(context.Background(), 7, "/sub/a.txt")
+	info, err := d.Stat(context.Background(), "/sub/a.txt")
 	if err != nil {
 		t.Fatalf("Stat: %v", err)
 	}

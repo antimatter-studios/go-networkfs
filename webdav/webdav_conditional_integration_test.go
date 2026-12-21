@@ -116,34 +116,34 @@ func integrationClients(t *testing.T, server integrationServer) (a, b *WebDAVDri
 	t.Helper()
 	cfg := integrationConfig(t, server)
 	a, b = &WebDAVDriver{}, &WebDAVDriver{}
-	if err := a.Mount(context.Background(), 1, cfg); err != nil {
+	if err := a.Mount(context.Background(), cfg); err != nil {
 		t.Fatalf("mount client A: %v", err)
 	}
-	if err := b.Mount(context.Background(), 2, cfg); err != nil {
+	if err := b.Mount(context.Background(), cfg); err != nil {
 		t.Fatalf("mount client B: %v", err)
 	}
 	dir = "/conditional-" + strings.ToLower(rand.Text()[:10])
-	if err := a.Mkdir(context.Background(), 1, dir); err != nil {
+	if err := a.Mkdir(context.Background(), dir); err != nil {
 		t.Fatalf("mkdir %s: %v", dir, err)
 	}
 	t.Cleanup(func() {
-		_ = a.Remove(context.Background(), 1, dir)
-		_ = a.Unmount(context.Background(), 1)
-		_ = b.Unmount(context.Background(), 2)
+		_ = a.Remove(context.Background(), dir)
+		_ = a.Unmount(context.Background())
+		_ = b.Unmount(context.Background())
 	})
 	return a, b, dir
 }
 
-func save(t *testing.T, d *WebDAVDriver, id int, path string, data []byte) {
+func save(t *testing.T, d *WebDAVDriver, path string, data []byte) {
 	t.Helper()
-	if err := api.WriteFile(d, id, path, data); err != nil {
+	if err := api.WriteFile(d, path, data); err != nil {
 		t.Fatalf("write %s: %v", path, err)
 	}
 }
 
-func contents(t *testing.T, d *WebDAVDriver, id int, path string) []byte {
+func contents(t *testing.T, d *WebDAVDriver, path string) []byte {
 	t.Helper()
-	r, err := d.OpenFile(context.Background(), id, path)
+	r, err := d.OpenFile(context.Background(), path)
 	if err != nil {
 		t.Fatalf("open %s: %v", path, err)
 	}
@@ -155,36 +155,36 @@ func contents(t *testing.T, d *WebDAVDriver, id int, path string) []byte {
 	return data
 }
 
-func observe(t *testing.T, d *WebDAVDriver, id int, path string) api.FileInfo {
+func observe(t *testing.T, d *WebDAVDriver, path string) api.FileInfo {
 	t.Helper()
-	info := stat(t, d, id, path)
+	info := stat(t, d, path)
 	if info.Revision == "" {
 		t.Fatalf("stat %s reported no revision", path)
 	}
 	return info
 }
 
-func stat(t *testing.T, d *WebDAVDriver, id int, path string) api.FileInfo {
+func stat(t *testing.T, d *WebDAVDriver, path string) api.FileInfo {
 	t.Helper()
-	info, err := d.Stat(context.Background(), id, path)
+	info, err := d.Stat(context.Background(), path)
 	if err != nil {
 		t.Fatalf("stat %s: %v", path, err)
 	}
 	return info
 }
 
-func absent(t *testing.T, d *WebDAVDriver, id int, path string) {
+func absent(t *testing.T, d *WebDAVDriver, path string) {
 	t.Helper()
-	if _, err := d.Stat(context.Background(), id, path); err == nil {
+	if _, err := d.Stat(context.Background(), path); err == nil {
 		t.Fatalf("%s exists; want it absent", path)
 	}
 }
 
 // listing is the names in dir, which shows any temporary upload a refused
 // save left behind.
-func listing(t *testing.T, d *WebDAVDriver, id int, dir string) []string {
+func listing(t *testing.T, d *WebDAVDriver, dir string) []string {
 	t.Helper()
-	entries, err := d.ListDir(context.Background(), id, dir)
+	entries, err := d.ListDir(context.Background(), dir)
 	if err != nil {
 		t.Fatalf("list %s: %v", dir, err)
 	}
@@ -237,14 +237,14 @@ func TestIntegrationStaleSaveWithUnchangedSizeAndTimeConflicts(t *testing.T) {
 		// with the same second.
 		edits := [][]byte{[]byte("intervening edit  B"), []byte("intervening edit  C")}
 		stale := []byte("stale client's save")
-		save(t, a, 1, path, []byte("original contents A"))
-		observed := observe(t, a, 1, path)
+		save(t, a, path, []byte("original contents A"))
+		observed := observe(t, a, path)
 		deadline := time.Now().Add(5 * time.Second)
 		var intervening []byte
 		for write := 0; ; write++ {
 			intervening = edits[write%len(edits)]
-			save(t, b, 2, path, intervening)
-			after := observe(t, a, 1, path)
+			save(t, b, path, intervening)
+			after := observe(t, a, path)
 			if after.Size != observed.Size {
 				t.Fatalf("same-length writes changed the size: %d->%d", observed.Size, after.Size)
 			}
@@ -258,12 +258,12 @@ func TestIntegrationStaleSaveWithUnchangedSizeAndTimeConflicts(t *testing.T) {
 			observed = after
 		}
 
-		err := api.WriteFileIfMatch(a, 1, path, observed.Revision, stale)
+		err := api.WriteFileIfMatch(a, path, observed.Revision, stale)
 		wantConflict(t, "save over an intervening edit", err)
-		if got := contents(t, a, 1, path); !bytes.Equal(got, intervening) {
+		if got := contents(t, a, path); !bytes.Equal(got, intervening) {
 			t.Fatalf("refused save changed the file: %q", got)
 		}
-		if names := listing(t, a, 1, dir); len(names) != 1 {
+		if names := listing(t, a, dir); len(names) != 1 {
 			t.Fatalf("refused save left resources behind: %v", names)
 		}
 	})
@@ -273,43 +273,43 @@ func TestIntegrationConditionalSave(t *testing.T) {
 	eachServer(t, func(t *testing.T, server integrationServer) {
 		a, b, dir := integrationClients(t, server)
 		path := dir + "/notes.txt"
-		save(t, a, 1, path, []byte("first"))
+		save(t, a, path, []byte("first"))
 
 		// A save conditioned on the current revision goes through, and so does
 		// the next one conditioned on the revision after it.
-		observed := observe(t, a, 1, path)
+		observed := observe(t, a, path)
 		if !destinationConditionHolds(t, server, "save at the current revision",
-			api.WriteFileIfMatch(a, 1, path, observed.Revision, []byte("second"))) {
-			if got := contents(t, b, 2, path); string(got) != "first" {
+			api.WriteFileIfMatch(a, path, observed.Revision, []byte("second"))) {
+			if got := contents(t, b, path); string(got) != "first" {
 				t.Fatalf("refused save changed the file: %q", got)
 			}
 			return
 		}
-		if got := contents(t, b, 2, path); string(got) != "second" {
+		if got := contents(t, b, path); string(got) != "second" {
 			t.Fatalf("client B reads %q after A's save", got)
 		}
-		observed = observe(t, a, 1, path)
-		if err := api.WriteFileIfMatch(a, 1, path, observed.Revision, []byte("third, longer")); err != nil {
+		observed = observe(t, a, path)
+		if err := api.WriteFileIfMatch(a, path, observed.Revision, []byte("third, longer")); err != nil {
 			t.Fatalf("second save at the current revision: %v", err)
 		}
 
 		// B edits; A's save at the revision it held is refused and B's edit stays.
-		observed = observe(t, a, 1, path)
-		save(t, b, 2, path, []byte("B's edit"))
-		wantConflict(t, "save over B's edit", api.WriteFileIfMatch(a, 1, path, observed.Revision, []byte("A's stale save")))
-		if got := contents(t, a, 1, path); string(got) != "B's edit" {
+		observed = observe(t, a, path)
+		save(t, b, path, []byte("B's edit"))
+		wantConflict(t, "save over B's edit", api.WriteFileIfMatch(a, path, observed.Revision, []byte("A's stale save")))
+		if got := contents(t, a, path); string(got) != "B's edit" {
 			t.Fatalf("refused save changed the file: %q", got)
 		}
 
 		// B removes the file; A's save at the revision it held does not bring
 		// it back.
-		observed = observe(t, a, 1, path)
-		if err := b.Remove(context.Background(), 2, path); err != nil {
+		observed = observe(t, a, path)
+		if err := b.Remove(context.Background(), path); err != nil {
 			t.Fatal(err)
 		}
-		wantConflict(t, "save over B's removal", api.WriteFileIfMatch(a, 1, path, observed.Revision, []byte("resurrected")))
-		absent(t, a, 1, path)
-		if names := listing(t, a, 1, dir); len(names) != 0 {
+		wantConflict(t, "save over B's removal", api.WriteFileIfMatch(a, path, observed.Revision, []byte("resurrected")))
+		absent(t, a, path)
+		if names := listing(t, a, dir); len(names) != 0 {
 			t.Fatalf("refused saves left resources behind: %v", names)
 		}
 	})
@@ -321,14 +321,14 @@ func TestIntegrationConditionalCreate(t *testing.T) {
 		path := dir + "/new.txt"
 
 		// An empty revision creates a file only where none exists.
-		if err := api.WriteFileIfMatch(a, 1, path, "", []byte("created by A")); err != nil {
+		if err := api.WriteFileIfMatch(a, path, "", []byte("created by A")); err != nil {
 			t.Fatalf("create where nothing exists: %v", err)
 		}
-		wantConflict(t, "create over A's file", api.WriteFileIfMatch(b, 2, path, "", []byte("created by B")))
-		if got := contents(t, b, 2, path); string(got) != "created by A" {
+		wantConflict(t, "create over A's file", api.WriteFileIfMatch(b, path, "", []byte("created by B")))
+		if got := contents(t, b, path); string(got) != "created by A" {
 			t.Fatalf("refused create changed the file: %q", got)
 		}
-		if names := listing(t, a, 1, dir); len(names) != 1 {
+		if names := listing(t, a, dir); len(names) != 1 {
 			t.Fatalf("refused create left resources behind: %v", names)
 		}
 	})
@@ -338,53 +338,53 @@ func TestIntegrationConditionalRemove(t *testing.T) {
 	eachServer(t, func(t *testing.T, server integrationServer) {
 		a, b, dir := integrationClients(t, server)
 		path := dir + "/remove.txt"
-		save(t, a, 1, path, []byte("version 1"))
+		save(t, a, path, []byte("version 1"))
 
-		observed := observe(t, a, 1, path)
-		save(t, b, 2, path, []byte("version 2"))
-		wantConflict(t, "remove after B's edit", a.RemoveIfMatch(1, path, observed.Revision))
-		if got := contents(t, a, 1, path); string(got) != "version 2" {
+		observed := observe(t, a, path)
+		save(t, b, path, []byte("version 2"))
+		wantConflict(t, "remove after B's edit", a.RemoveIfMatch(path, observed.Revision))
+		if got := contents(t, a, path); string(got) != "version 2" {
 			t.Fatalf("refused remove changed the file: %q", got)
 		}
 
-		observed = observe(t, a, 1, path)
-		if err := a.RemoveIfMatch(1, path, observed.Revision); err != nil {
+		observed = observe(t, a, path)
+		if err := a.RemoveIfMatch(path, observed.Revision); err != nil {
 			t.Fatalf("remove at the current revision: %v", err)
 		}
-		absent(t, b, 2, path)
+		absent(t, b, path)
 
 		// Removing what B already removed is a conflict too: the file A
 		// observed is not there to remove.
-		save(t, a, 1, path, []byte("again"))
-		observed = observe(t, a, 1, path)
-		if err := b.Remove(context.Background(), 2, path); err != nil {
+		save(t, a, path, []byte("again"))
+		observed = observe(t, a, path)
+		if err := b.Remove(context.Background(), path); err != nil {
 			t.Fatal(err)
 		}
-		wantConflict(t, "remove after B's removal", a.RemoveIfMatch(1, path, observed.Revision))
+		wantConflict(t, "remove after B's removal", a.RemoveIfMatch(path, observed.Revision))
 
 		// A directory is removed at its own revision, on a server that gives
 		// a directory one. On one that does not, a directory has no revision
 		// to remove it at, and a conditional remove without one is refused
 		// before anything is sent.
 		sub := dir + "/sub"
-		if err := a.Mkdir(context.Background(), 1, sub); err != nil {
+		if err := a.Mkdir(context.Background(), sub); err != nil {
 			t.Fatal(err)
 		}
 		if !server.collectionRevisions {
-			if info := stat(t, a, 1, sub); info.Revision != "" {
+			if info := stat(t, a, sub); info.Revision != "" {
 				t.Fatalf("%s reported revision %q for a directory; integrationServers says it reports none", server.name, info.Revision)
 			}
-			if err := a.RemoveIfMatch(1, sub, ""); !errors.Is(err, api.ErrRevisionRequired) {
+			if err := a.RemoveIfMatch(sub, ""); !errors.Is(err, api.ErrRevisionRequired) {
 				t.Fatalf("remove a directory with no revision: got %v, want ErrRevisionRequired", err)
 			}
-			stat(t, a, 1, sub)
+			stat(t, a, sub)
 			return
 		}
-		observed = observe(t, a, 1, sub)
-		if err := a.RemoveIfMatch(1, sub, observed.Revision); err != nil {
+		observed = observe(t, a, sub)
+		if err := a.RemoveIfMatch(sub, observed.Revision); err != nil {
 			t.Fatalf("remove a directory at its revision: %v", err)
 		}
-		absent(t, a, 1, sub)
+		absent(t, a, sub)
 	})
 }
 
@@ -394,60 +394,60 @@ func TestIntegrationConditionalRename(t *testing.T) {
 	eachServer(t, func(t *testing.T, server integrationServer) {
 		a, b, dir := integrationClients(t, server)
 		from, to := dir+"/draft.txt", dir+"/final.txt"
-		save(t, a, 1, from, []byte("draft"))
+		save(t, a, from, []byte("draft"))
 
 		// B edits the source; A's rename at the old revision is refused and
 		// the namespace is as B left it.
-		observed := observe(t, a, 1, from)
-		save(t, b, 2, from, []byte("draft edited by B"))
-		wantConflict(t, "rename after B's edit", a.RenameIfMatch(1, from, to, observed.Revision, ""))
-		if got := contents(t, a, 1, from); string(got) != "draft edited by B" {
+		observed := observe(t, a, from)
+		save(t, b, from, []byte("draft edited by B"))
+		wantConflict(t, "rename after B's edit", a.RenameIfMatch(from, to, observed.Revision, ""))
+		if got := contents(t, a, from); string(got) != "draft edited by B" {
 			t.Fatalf("refused rename changed the source: %q", got)
 		}
-		absent(t, a, 1, to)
+		absent(t, a, to)
 
 		// B creates the destination; a rename that expects it free is refused.
-		observed = observe(t, a, 1, from)
-		save(t, b, 2, to, []byte("B's final"))
-		wantConflict(t, "rename onto B's new file", a.RenameIfMatch(1, from, to, observed.Revision, ""))
-		if got := contents(t, a, 1, to); string(got) != "B's final" {
+		observed = observe(t, a, from)
+		save(t, b, to, []byte("B's final"))
+		wantConflict(t, "rename onto B's new file", a.RenameIfMatch(from, to, observed.Revision, ""))
+		if got := contents(t, a, to); string(got) != "B's final" {
 			t.Fatalf("refused rename replaced the destination: %q", got)
 		}
-		if got := contents(t, a, 1, from); string(got) != "draft edited by B" {
+		if got := contents(t, a, from); string(got) != "draft edited by B" {
 			t.Fatalf("refused rename moved the source: %q", got)
 		}
 
 		// A observes both; B edits the destination; A's replacing rename is
 		// refused.
-		observedFrom, observedTo := observe(t, a, 1, from), observe(t, a, 1, to)
-		save(t, b, 2, to, []byte("B's final, revised"))
-		wantConflict(t, "rename over B's edited destination", a.RenameIfMatch(1, from, to, observedFrom.Revision, observedTo.Revision))
-		if got := contents(t, a, 1, to); string(got) != "B's final, revised" {
+		observedFrom, observedTo := observe(t, a, from), observe(t, a, to)
+		save(t, b, to, []byte("B's final, revised"))
+		wantConflict(t, "rename over B's edited destination", a.RenameIfMatch(from, to, observedFrom.Revision, observedTo.Revision))
+		if got := contents(t, a, to); string(got) != "B's final, revised" {
 			t.Fatalf("refused rename replaced the destination: %q", got)
 		}
 
 		// At current revisions the replacing rename goes through.
-		observedFrom, observedTo = observe(t, a, 1, from), observe(t, a, 1, to)
+		observedFrom, observedTo = observe(t, a, from), observe(t, a, to)
 		if !destinationConditionHolds(t, server, "replacing rename at current revisions",
-			a.RenameIfMatch(1, from, to, observedFrom.Revision, observedTo.Revision)) {
-			if got := contents(t, a, 1, to); string(got) != "B's final, revised" {
+			a.RenameIfMatch(from, to, observedFrom.Revision, observedTo.Revision)) {
+			if got := contents(t, a, to); string(got) != "B's final, revised" {
 				t.Fatalf("refused rename replaced the destination: %q", got)
 			}
 			return
 		}
-		absent(t, b, 2, from)
-		if got := contents(t, b, 2, to); string(got) != "draft edited by B" {
+		absent(t, b, from)
+		if got := contents(t, b, to); string(got) != "draft edited by B" {
 			t.Fatalf("rename landed %q", got)
 		}
 
 		// And a rename to a free path at the current revision goes through.
-		observed = observe(t, a, 1, to)
+		observed = observe(t, a, to)
 		moved := dir + "/archived.txt"
-		if err := a.RenameIfMatch(1, to, moved, observed.Revision, ""); err != nil {
+		if err := a.RenameIfMatch(to, moved, observed.Revision, ""); err != nil {
 			t.Fatalf("rename to a free path: %v", err)
 		}
-		absent(t, a, 1, to)
-		if got := contents(t, b, 2, moved); string(got) != "draft edited by B" {
+		absent(t, a, to)
+		if got := contents(t, b, moved); string(got) != "draft edited by B" {
 			t.Fatalf("rename landed %q", got)
 		}
 	})
@@ -464,28 +464,28 @@ func TestIntegrationConditionalRenameIntoARemovedDirectory(t *testing.T) {
 	eachServer(t, func(t *testing.T, server integrationServer) {
 		a, b, dir := integrationClients(t, server)
 		from, target := dir+"/draft.txt", dir+"/target"
-		save(t, a, 1, from, []byte("draft"))
-		if err := a.Mkdir(context.Background(), 1, target); err != nil {
+		save(t, a, from, []byte("draft"))
+		if err := a.Mkdir(context.Background(), target); err != nil {
 			t.Fatal(err)
 		}
 
-		observed := observe(t, a, 1, from)
-		stat(t, a, 1, target)
-		if err := b.Remove(context.Background(), 2, target); err != nil {
+		observed := observe(t, a, from)
+		stat(t, a, target)
+		if err := b.Remove(context.Background(), target); err != nil {
 			t.Fatal(err)
 		}
-		err := a.RenameIfMatch(1, from, target+"/final.txt", observed.Revision, "")
+		err := a.RenameIfMatch(from, target+"/final.txt", observed.Revision, "")
 		switch {
 		case err == nil:
 			t.Fatal("rename into the directory B removed succeeded")
 		case server.missingParentConflict && !errors.Is(err, api.ErrNotFound):
 			t.Fatalf("rename into the directory B removed: got %v, want ErrNotFound from the 409", err)
 		}
-		absent(t, b, 2, target)
-		if got := contents(t, b, 2, from); string(got) != "draft" {
+		absent(t, b, target)
+		if got := contents(t, b, from); string(got) != "draft" {
 			t.Fatalf("refused rename changed the source: %q", got)
 		}
-		if names := listing(t, b, 2, dir); len(names) != 1 {
+		if names := listing(t, b, dir); len(names) != 1 {
 			t.Fatalf("refused rename changed the namespace: %v", names)
 		}
 	})
@@ -503,7 +503,7 @@ func TestIntegrationConditionalSaveReturnsItsRevision(t *testing.T) {
 		a, b, dir := integrationClients(t, server)
 		path := dir + "/revisions.txt"
 
-		created, err := api.WriteFileIfMatchRevision(a, 1, path, "", []byte("created by A"))
+		created, err := api.WriteFileIfMatchRevision(a, path, "", []byte("created by A"))
 		if err != nil {
 			t.Fatalf("create where nothing exists: %v", err)
 		}
@@ -512,14 +512,14 @@ func TestIntegrationConditionalSaveReturnsItsRevision(t *testing.T) {
 		}
 
 		// The returned revision is the file's: the server accepts a save at it.
-		saved, err := api.WriteFileIfMatchRevision(a, 1, path, created, []byte("saved by A"))
+		saved, err := api.WriteFileIfMatchRevision(a, path, created, []byte("saved by A"))
 		if !destinationConditionHolds(t, server, "save at the revision the create returned", err) {
 			return
 		}
 		if saved == "" {
 			t.Fatal("a conditional save returned no revision")
 		}
-		resaved, err := api.WriteFileIfMatchRevision(a, 1, path, saved, []byte("saved by A again"))
+		resaved, err := api.WriteFileIfMatchRevision(a, path, saved, []byte("saved by A again"))
 		if err != nil {
 			t.Fatalf("save at the revision the previous save returned: %v", err)
 		}
@@ -528,22 +528,22 @@ func TestIntegrationConditionalSaveReturnsItsRevision(t *testing.T) {
 		}
 
 		// B saves. What a stat would now report is B's revision, not A's.
-		save(t, b, 2, path, []byte("B's edit"))
-		if observed := observe(t, a, 1, path); observed.Revision == resaved {
+		save(t, b, path, []byte("B's edit"))
+		if observed := observe(t, a, path); observed.Revision == resaved {
 			t.Fatalf("B's save left the revision at %q, the one A's save returned", resaved)
 		}
 
 		// A's next save, at the revision its own save returned, is refused, and
 		// B's edit stays.
-		stale, err := api.WriteFileIfMatchRevision(a, 1, path, resaved, []byte("A's stale save"))
+		stale, err := api.WriteFileIfMatchRevision(a, path, resaved, []byte("A's stale save"))
 		wantConflict(t, "save at the returned revision after B's edit", err)
 		if stale != "" {
 			t.Fatalf("a refused save returned revision %q", stale)
 		}
-		if got := contents(t, a, 1, path); string(got) != "B's edit" {
+		if got := contents(t, a, path); string(got) != "B's edit" {
 			t.Fatalf("refused save changed the file: %q", got)
 		}
-		if names := listing(t, a, 1, dir); len(names) != 1 {
+		if names := listing(t, a, dir); len(names) != 1 {
 			t.Fatalf("saves left resources behind: %v", names)
 		}
 	})
@@ -560,25 +560,25 @@ func TestIntegrationConditionalSaveIntoARemovedDirectory(t *testing.T) {
 		a, b, dir := integrationClients(t, server)
 		sub := dir + "/sub"
 		path := sub + "/notes.txt"
-		if err := a.Mkdir(context.Background(), 1, sub); err != nil {
+		if err := a.Mkdir(context.Background(), sub); err != nil {
 			t.Fatal(err)
 		}
-		save(t, a, 1, path, []byte("saved by A"))
-		observed := observe(t, a, 1, path)
-		if err := b.Remove(context.Background(), 2, sub); err != nil {
+		save(t, a, path, []byte("saved by A"))
+		observed := observe(t, a, path)
+		if err := b.Remove(context.Background(), sub); err != nil {
 			t.Fatal(err)
 		}
 
-		if err := api.WriteFileIfMatch(a, 1, path, observed.Revision, []byte("A's stale save")); err == nil {
+		if err := api.WriteFileIfMatch(a, path, observed.Revision, []byte("A's stale save")); err == nil {
 			t.Fatal("save at the observed revision into the directory B removed succeeded")
 		}
-		absent(t, b, 2, sub)
+		absent(t, b, sub)
 
-		if err := api.WriteFileIfMatch(a, 1, sub+"/new.txt", "", []byte("A's new file")); err == nil {
+		if err := api.WriteFileIfMatch(a, sub+"/new.txt", "", []byte("A's new file")); err == nil {
 			t.Fatal("create-only save into the directory B removed succeeded")
 		}
-		absent(t, b, 2, sub)
-		if names := listing(t, b, 2, dir); len(names) != 0 {
+		absent(t, b, sub)
+		if names := listing(t, b, dir); len(names) != 0 {
 			t.Fatalf("refused saves changed the namespace: %v", names)
 		}
 	})
@@ -594,31 +594,31 @@ func TestIntegrationStaleDirectoryRevisionConflicts(t *testing.T) {
 	eachServer(t, func(t *testing.T, server integrationServer) {
 		a, b, dir := integrationClients(t, server)
 		sub := dir + "/sub"
-		if err := a.Mkdir(context.Background(), 1, sub); err != nil {
+		if err := a.Mkdir(context.Background(), sub); err != nil {
 			t.Fatal(err)
 		}
 		if !server.collectionRevisions {
-			if info := stat(t, a, 1, sub); info.Revision != "" {
+			if info := stat(t, a, sub); info.Revision != "" {
 				t.Fatalf("%s reported revision %q for a directory; integrationServers says it reports none", server.name, info.Revision)
 			}
 			return
 		}
-		observed := observe(t, a, 1, sub)
+		observed := observe(t, a, sub)
 		time.Sleep(1100 * time.Millisecond) // a whole second, so a time-based tag must move
-		save(t, b, 2, sub+"/added-by-b.txt", []byte("B's file"))
-		if now := observe(t, b, 2, sub); now.Revision == observed.Revision {
+		save(t, b, sub+"/added-by-b.txt", []byte("B's file"))
+		if now := observe(t, b, sub); now.Revision == observed.Revision {
 			t.Fatalf("%s left the directory at revision %q after B added a file to it", server.name, now.Revision)
 		}
 
-		wantConflict(t, "remove a directory after B changed it", a.RemoveIfMatch(1, sub, observed.Revision))
-		if got := contents(t, b, 2, sub+"/added-by-b.txt"); string(got) != "B's file" {
+		wantConflict(t, "remove a directory after B changed it", a.RemoveIfMatch(sub, observed.Revision))
+		if got := contents(t, b, sub+"/added-by-b.txt"); string(got) != "B's file" {
 			t.Fatalf("refused remove changed B's file: %q", got)
 		}
 
 		moved := dir + "/moved"
-		wantConflict(t, "rename a directory after B changed it", a.RenameIfMatch(1, sub, moved, observed.Revision, ""))
-		absent(t, a, 1, moved)
-		if got := contents(t, b, 2, sub+"/added-by-b.txt"); string(got) != "B's file" {
+		wantConflict(t, "rename a directory after B changed it", a.RenameIfMatch(sub, moved, observed.Revision, ""))
+		absent(t, a, moved)
+		if got := contents(t, b, sub+"/added-by-b.txt"); string(got) != "B's file" {
 			t.Fatalf("refused rename moved B's file: %q", got)
 		}
 	})

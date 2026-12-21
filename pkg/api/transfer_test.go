@@ -93,15 +93,15 @@ type transferDriver struct {
 	observeAtUnmount func() int
 }
 
-func (d *transferDriver) OpenFile(context.Context, int, string) (io.ReadCloser, error) {
+func (d *transferDriver) OpenFile(context.Context, string) (io.ReadCloser, error) {
 	return d.reader, d.openErr
 }
 
-func (d *transferDriver) CreateFile(context.Context, int, string) (io.WriteCloser, error) {
+func (d *transferDriver) CreateFile(context.Context, string) (io.WriteCloser, error) {
 	return d.writer, d.openErr
 }
 
-func (d *transferDriver) Unmount(context.Context, int) error {
+func (d *transferDriver) Unmount(context.Context) error {
 	d.unmounts++
 	if d.observeAtUnmount != nil {
 		d.closedAtUnmount = d.observeAtUnmount()

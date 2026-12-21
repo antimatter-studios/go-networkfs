@@ -77,7 +77,7 @@ func TestListDirFailsOnAListingCutShort(t *testing.T) {
 		"loses its connection":           broken(multistatusOpen + self + a),
 	} {
 		t.Run(name, func(t *testing.T) {
-			entries, err := listingServer(t, answer).ListDir(context.Background(), 1, "/")
+			entries, err := listingServer(t, answer).ListDir(context.Background(), "/")
 			if err == nil {
 				t.Errorf("listed %d entries with no error", len(entries))
 			}
@@ -99,7 +99,7 @@ func TestListDirOfAWholeAnswer(t *testing.T) {
 			w.WriteHeader(http.StatusMultiStatus)
 			_, _ = io.WriteString(w, multistatusOpen+body+multistatusEnd)
 		})
-		entries, err := d.ListDir(context.Background(), 1, "/")
+		entries, err := d.ListDir(context.Background(), "/")
 		if err != nil || entries == nil || len(entries) != want {
 			t.Errorf("want %d entries: %#v, %v", want, entries, err)
 		}
@@ -116,7 +116,7 @@ func TestListDirFailsWithoutAServer(t *testing.T) {
 	go func() { _ = server.Serve(listener) }()
 	d := mount(t, "http://"+listener.Addr().String())
 	_ = server.Close()
-	if entries, err := d.ListDir(context.Background(), 1, "/"); err == nil || entries != nil {
+	if entries, err := d.ListDir(context.Background(), "/"); err == nil || entries != nil {
 		t.Errorf("%#v, %v", entries, err)
 	}
 }

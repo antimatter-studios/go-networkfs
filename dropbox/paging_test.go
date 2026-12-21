@@ -35,10 +35,10 @@ func pagedFolder(t *testing.T, status int, rest string) (*DropboxDriver, *[]stri
 	}))
 	t.Cleanup(server.Close)
 	d := &DropboxDriver{}
-	if err := d.Mount(context.Background(), 1, map[string]string{"access_token": "t", "api_base_url": server.URL}); err != nil {
+	if err := d.Mount(context.Background(), map[string]string{"access_token": "t", "api_base_url": server.URL}); err != nil {
 		t.Fatalf("mount: %v", err)
 	}
-	t.Cleanup(func() { _ = d.Unmount(context.Background(), 1) })
+	t.Cleanup(func() { _ = d.Unmount(context.Background()) })
 	routes = nil
 	return d, &routes
 }
@@ -46,7 +46,7 @@ func pagedFolder(t *testing.T, status int, rest string) (*DropboxDriver, *[]stri
 // A folder longer than one page is listed whole, by following the cursor.
 func TestListingFollowsTheCursor(t *testing.T) {
 	d, routes := pagedFolder(t, http.StatusOK, `{"entries":[{".tag":"folder","name":"c","id":"id:c"}],"cursor":"c2","has_more":false}`)
-	entries, err := d.ListDir(context.Background(), 1, "/dir")
+	entries, err := d.ListDir(context.Background(), "/dir")
 	if err != nil || len(entries) != 3 || entries[2].Path != "/dir/c" {
 		t.Fatalf("%v, %v", entries, err)
 	}
@@ -58,11 +58,11 @@ func TestListingFollowsTheCursor(t *testing.T) {
 func TestStoppingAListingFollowsNoCursor(t *testing.T) {
 	d, routes := pagedFolder(t, http.StatusOK, `{"entries":[],"cursor":"c2","has_more":false}`)
 	stop := errors.New("stop")
-	if err := d.ListDirFunc(context.Background(), 1, "/", func(api.FileInfo) error { return stop }); err != stop {
+	if err := d.ListDirFunc(context.Background(), "/", func(api.FileInfo) error { return stop }); err != stop {
 		t.Fatalf("stop: %v", err)
 	}
 	ctx, cancel := context.WithCancel(context.Background())
-	if err := d.ListDirFunc(ctx, 1, "/", func(api.FileInfo) error { cancel(); return nil }); !errors.Is(err, context.Canceled) {
+	if err := d.ListDirFunc(ctx, "/", func(api.FileInfo) error { cancel(); return nil }); !errors.Is(err, context.Canceled) {
 		t.Fatalf("cancel: %v", err)
 	}
 	if len(*routes) != 2 {
@@ -73,11 +73,11 @@ func TestStoppingAListingFollowsNoCursor(t *testing.T) {
 func TestListingReportsAFailedPage(t *testing.T) {
 	d, _ := pagedFolder(t, http.StatusConflict, `{"error_summary":"reset/","error":{".tag":"reset"}}`)
 	seen := 0
-	err := d.ListDirFunc(context.Background(), 1, "/", func(api.FileInfo) error { seen++; return nil })
+	err := d.ListDirFunc(context.Background(), "/", func(api.FileInfo) error { seen++; return nil })
 	if err == nil || seen != 2 {
 		t.Errorf("%v after %d entries", err, seen)
 	}
-	if entries, err := d.ListDir(context.Background(), 1, "/"); err == nil || entries != nil {
+	if entries, err := d.ListDir(context.Background(), "/"); err == nil || entries != nil {
 		t.Errorf("%v, %v", entries, err)
 	}
 }

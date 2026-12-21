@@ -30,23 +30,23 @@ type fakeDriver struct {
 	openCall int
 }
 
-func (f *fakeDriver) Name() string                                        { return "fake" }
-func (f *fakeDriver) Mount(context.Context, int, map[string]string) error { return nil }
-func (f *fakeDriver) Unmount(context.Context, int) error                  { return nil }
-func (f *fakeDriver) Stat(context.Context, int, string) (api.FileInfo, error) {
+func (f *fakeDriver) Name() string                                   { return "fake" }
+func (f *fakeDriver) Mount(context.Context, map[string]string) error { return nil }
+func (f *fakeDriver) Unmount(context.Context) error                  { return nil }
+func (f *fakeDriver) Stat(context.Context, string) (api.FileInfo, error) {
 	return f.stat, f.statErr
 }
-func (f *fakeDriver) ListDir(context.Context, int, string) ([]api.FileInfo, error) {
+func (f *fakeDriver) ListDir(context.Context, string) ([]api.FileInfo, error) {
 	return f.entries, f.listErr
 }
-func (f *fakeDriver) Mkdir(context.Context, int, string) error          { return nil }
-func (f *fakeDriver) Remove(context.Context, int, string) error         { return nil }
-func (f *fakeDriver) Rename(context.Context, int, string, string) error { return nil }
-func (f *fakeDriver) CreateFile(context.Context, int, string) (io.WriteCloser, error) {
+func (f *fakeDriver) Mkdir(context.Context, string) error          { return nil }
+func (f *fakeDriver) Remove(context.Context, string) error         { return nil }
+func (f *fakeDriver) Rename(context.Context, string, string) error { return nil }
+func (f *fakeDriver) CreateFile(context.Context, string) (io.WriteCloser, error) {
 	return nil, errors.New("not supported")
 }
 
-func (f *fakeDriver) OpenFile(context.Context, int, string) (io.ReadCloser, error) {
+func (f *fakeDriver) OpenFile(context.Context, string) (io.ReadCloser, error) {
 	f.openCall++
 	if f.openErr != nil {
 		return nil, f.openErr
@@ -131,7 +131,7 @@ func TestImageCommandsRun(t *testing.T) {
 func TestBuildPreviewText(t *testing.T) {
 	d := &fakeDriver{body: []byte("hello, this is plain text\n")}
 
-	p := buildPreview(d, 1, "/a.txt", "a.txt", 26, imgNone, false)
+	p := buildPreview(d, "/a.txt", "a.txt", 26, imgNone, false)
 	if p.kind != previewText {
 		t.Fatalf("kind %v, want text", p.kind)
 	}
@@ -147,7 +147,7 @@ func TestBuildPreviewBinary(t *testing.T) {
 	// A run of zero bytes sniffs as binary rather than text.
 	d := &fakeDriver{body: append([]byte{0x00, 0x01, 0x02}, bytes.Repeat([]byte{0}, 600)...)}
 
-	p := buildPreview(d, 1, "/a.bin", "a.bin", 603, imgNone, false)
+	p := buildPreview(d, "/a.bin", "a.bin", 603, imgNone, false)
 	if p.kind != previewBinary {
 		t.Errorf("kind %v, want binary", p.kind)
 	}
@@ -156,7 +156,7 @@ func TestBuildPreviewBinary(t *testing.T) {
 func TestBuildPreviewReportsOpenFailure(t *testing.T) {
 	d := &fakeDriver{openErr: errors.New("permission denied")}
 
-	p := buildPreview(d, 1, "/nope", "nope", 0, imgNone, false)
+	p := buildPreview(d, "/nope", "nope", 0, imgNone, false)
 	if p.kind != previewError {
 		t.Fatalf("kind %v, want error", p.kind)
 	}
@@ -175,7 +175,7 @@ func TestWriteRowMarksDirectories(t *testing.T) {
 		},
 	}
 
-	if err := printPath(&buf, d, 1, "/dir"); err != nil {
+	if err := printPath(&buf, d, "/dir"); err != nil {
 		t.Fatalf("printPath: %v", err)
 	}
 	out := buf.String()
@@ -198,7 +198,7 @@ func TestPrintPathOnFilePrintsOneRow(t *testing.T) {
 	var buf bytes.Buffer
 	d := &fakeDriver{stat: api.FileInfo{Name: "one.txt", Size: 7}}
 
-	if err := printPath(&buf, d, 1, "/one.txt"); err != nil {
+	if err := printPath(&buf, d, "/one.txt"); err != nil {
 		t.Fatalf("printPath: %v", err)
 	}
 	lines := strings.Split(strings.TrimSpace(buf.String()), "\n")
@@ -211,12 +211,12 @@ func TestPrintPathReportsErrors(t *testing.T) {
 	var buf bytes.Buffer
 
 	statFail := &fakeDriver{statErr: errors.New("gone")}
-	if err := printPath(&buf, statFail, 1, "/x"); err == nil {
+	if err := printPath(&buf, statFail, "/x"); err == nil {
 		t.Error("printPath succeeded despite a stat failure")
 	}
 
 	listFail := &fakeDriver{stat: api.FileInfo{IsDir: true}, listErr: errors.New("denied")}
-	if err := printPath(&buf, listFail, 1, "/x"); err == nil {
+	if err := printPath(&buf, listFail, "/x"); err == nil {
 		t.Error("printPath succeeded despite a list failure")
 	}
 }

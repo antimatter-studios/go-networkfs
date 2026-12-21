@@ -105,7 +105,7 @@ func (d *GDriveDriver) CheckConfig(config map[string]string) error {
 //	client_secret  - OAuth2 client secret (required)
 //	refresh_token  - long-lived refresh token (required)
 //	access_token   - optional short-lived token; refreshed on first 401
-func (d *GDriveDriver) mount(mountID int, config map[string]string) error {
+func (d *GDriveDriver) mount(config map[string]string) error {
 	if err := d.CheckConfig(config); err != nil {
 		return err
 	}
@@ -159,12 +159,12 @@ func (d *GDriveDriver) mount(mountID int, config map[string]string) error {
 
 // Unmount closes the mount's idle connections, and the others as their
 // requests finish.
-func (d *GDriveDriver) unmount(mountID int) error {
+func (d *GDriveDriver) unmount() error {
 	return d.mounts.Clear()
 }
 
 // Stat retrieves file/directory metadata.
-func (d *GDriveDriver) stat(mountID int, path string) (api.FileInfo, error) {
+func (d *GDriveDriver) stat(path string) (api.FileInfo, error) {
 	m, release := d.mounts.Acquire()
 	if m == nil {
 		return api.FileInfo{}, api.ErrNotConnected
@@ -208,15 +208,15 @@ func (d *GDriveDriver) stat(mountID int, path string) (api.FileInfo, error) {
 }
 
 // ListDir returns entries in a directory.
-func (d *GDriveDriver) listdir(mountID int, path string) ([]api.FileInfo, error) {
+func (d *GDriveDriver) listdir(path string) ([]api.FileInfo, error) {
 	return api.CollectDir(func(yield func(api.FileInfo) error) error {
-		return d.ListDirFunc(context.Background(), mountID, path, yield)
+		return d.ListDirFunc(context.Background(), path, yield)
 	})
 }
 
 // ListDirFunc implements api.DirStreamer. Drive lets one folder hold several
 // files of one name, and each is yielded.
-func (d *GDriveDriver) ListDirFunc(ctx context.Context, mountID int, path string, yield func(api.FileInfo) error) error {
+func (d *GDriveDriver) ListDirFunc(ctx context.Context, path string, yield func(api.FileInfo) error) error {
 	m, release := d.mounts.Acquire()
 	if m == nil {
 		return api.ErrNotConnected
@@ -299,7 +299,7 @@ func (d *GDriveDriver) ListDirFunc(ctx context.Context, mountID int, path string
 
 // OpenFile returns a reader for file contents. Google Docs types are
 // exported (PDF/CSV/PNG) since they are not directly downloadable.
-func (d *GDriveDriver) openfile(mountID int, path string) (io.ReadCloser, error) {
+func (d *GDriveDriver) openfile(path string) (io.ReadCloser, error) {
 	m, release := d.mounts.Acquire()
 	if m == nil {
 		return nil, api.ErrNotConnected
@@ -368,7 +368,7 @@ func (w *gdriveWriter) Close() error {
 	return w.buf.Finish(func(data *io.SectionReader) error { return w.mount.uploadFile(w.path, data) })
 }
 
-func (d *GDriveDriver) createfile(mountID int, path string) (io.WriteCloser, error) {
+func (d *GDriveDriver) createfile(path string) (io.WriteCloser, error) {
 	m, release := d.mounts.Acquire()
 	if m == nil {
 		return nil, api.ErrNotConnected
@@ -378,7 +378,7 @@ func (d *GDriveDriver) createfile(mountID int, path string) (io.WriteCloser, err
 }
 
 // Mkdir creates a directory.
-func (d *GDriveDriver) mkdir(mountID int, path string) error {
+func (d *GDriveDriver) mkdir(path string) error {
 	m, release := d.mounts.Acquire()
 	if m == nil {
 		return api.ErrNotConnected
@@ -412,7 +412,7 @@ func (d *GDriveDriver) mkdir(mountID int, path string) error {
 // Remove deletes a file or directory (moves to trash in Drive terms,
 // but Drive's DELETE permanently removes — we use DELETE for symmetry
 // with other drivers).
-func (d *GDriveDriver) remove(mountID int, path string) error {
+func (d *GDriveDriver) remove(path string) error {
 	m, release := d.mounts.Acquire()
 	if m == nil {
 		return api.ErrNotConnected
@@ -435,7 +435,7 @@ func (d *GDriveDriver) remove(mountID int, path string) error {
 
 // Rename moves and/or renames a file or directory. Drive requires a
 // PATCH with addParents/removeParents when the parent changes.
-func (d *GDriveDriver) rename(mountID int, oldPath, newPath string) error {
+func (d *GDriveDriver) rename(oldPath, newPath string) error {
 	m, release := d.mounts.Acquire()
 	if m == nil {
 		return api.ErrNotConnected
@@ -488,7 +488,7 @@ func (d *GDriveDriver) rename(mountID int, oldPath, newPath string) error {
 // Returns a clear error when the file has no thumbnailLink (folders,
 // freshly uploaded files Drive hasn't generated a preview for yet,
 // non-previewable types like raw binaries).
-func (d *GDriveDriver) getthumbnail(mountID int, path string, sizePx int) ([]byte, error) {
+func (d *GDriveDriver) getthumbnail(path string, sizePx int) ([]byte, error) {
 	m, release := d.mounts.Acquire()
 	if m == nil {
 		return nil, api.ErrNotConnected
@@ -1005,42 +1005,42 @@ func strOrDefault(v interface{}, def string) string {
 // Context-aware api.Driver methods; each delegates the blocking call and
 // returns as soon as the context is cancelled.
 
-func (d *GDriveDriver) Mount(ctx context.Context, mountID int, config map[string]string) error {
-	return api.AwaitErr(ctx, func() error { return d.mount(mountID, config) })
+func (d *GDriveDriver) Mount(ctx context.Context, config map[string]string) error {
+	return api.AwaitErr(ctx, func() error { return d.mount(config) })
 }
 
-func (d *GDriveDriver) Unmount(ctx context.Context, mountID int) error {
-	return api.AwaitErr(ctx, func() error { return d.unmount(mountID) })
+func (d *GDriveDriver) Unmount(ctx context.Context) error {
+	return api.AwaitErr(ctx, func() error { return d.unmount() })
 }
 
-func (d *GDriveDriver) Stat(ctx context.Context, mountID int, path string) (api.FileInfo, error) {
-	return api.Await(ctx, func() (api.FileInfo, error) { return d.stat(mountID, path) })
+func (d *GDriveDriver) Stat(ctx context.Context, path string) (api.FileInfo, error) {
+	return api.Await(ctx, func() (api.FileInfo, error) { return d.stat(path) })
 }
 
-func (d *GDriveDriver) ListDir(ctx context.Context, mountID int, path string) ([]api.FileInfo, error) {
-	return api.Await(ctx, func() ([]api.FileInfo, error) { return d.listdir(mountID, path) })
+func (d *GDriveDriver) ListDir(ctx context.Context, path string) ([]api.FileInfo, error) {
+	return api.Await(ctx, func() ([]api.FileInfo, error) { return d.listdir(path) })
 }
 
-func (d *GDriveDriver) OpenFile(ctx context.Context, mountID int, path string) (io.ReadCloser, error) {
-	return api.Await(ctx, func() (io.ReadCloser, error) { return d.openfile(mountID, path) })
+func (d *GDriveDriver) OpenFile(ctx context.Context, path string) (io.ReadCloser, error) {
+	return api.Await(ctx, func() (io.ReadCloser, error) { return d.openfile(path) })
 }
 
-func (d *GDriveDriver) CreateFile(ctx context.Context, mountID int, path string) (io.WriteCloser, error) {
-	return api.Await(ctx, func() (io.WriteCloser, error) { return d.createfile(mountID, path) })
+func (d *GDriveDriver) CreateFile(ctx context.Context, path string) (io.WriteCloser, error) {
+	return api.Await(ctx, func() (io.WriteCloser, error) { return d.createfile(path) })
 }
 
-func (d *GDriveDriver) Mkdir(ctx context.Context, mountID int, path string) error {
-	return api.AwaitErr(ctx, func() error { return d.mkdir(mountID, path) })
+func (d *GDriveDriver) Mkdir(ctx context.Context, path string) error {
+	return api.AwaitErr(ctx, func() error { return d.mkdir(path) })
 }
 
-func (d *GDriveDriver) Remove(ctx context.Context, mountID int, path string) error {
-	return api.AwaitErr(ctx, func() error { return d.remove(mountID, path) })
+func (d *GDriveDriver) Remove(ctx context.Context, path string) error {
+	return api.AwaitErr(ctx, func() error { return d.remove(path) })
 }
 
-func (d *GDriveDriver) Rename(ctx context.Context, mountID int, oldPath, newPath string) error {
-	return api.AwaitErr(ctx, func() error { return d.rename(mountID, oldPath, newPath) })
+func (d *GDriveDriver) Rename(ctx context.Context, oldPath, newPath string) error {
+	return api.AwaitErr(ctx, func() error { return d.rename(oldPath, newPath) })
 }
 
-func (d *GDriveDriver) GetThumbnail(ctx context.Context, mountID int, path string, sizePx int) ([]byte, error) {
-	return api.Await(ctx, func() ([]byte, error) { return d.getthumbnail(mountID, path, sizePx) })
+func (d *GDriveDriver) GetThumbnail(ctx context.Context, path string, sizePx int) ([]byte, error) {
+	return api.Await(ctx, func() ([]byte, error) { return d.getthumbnail(path, sizePx) })
 }

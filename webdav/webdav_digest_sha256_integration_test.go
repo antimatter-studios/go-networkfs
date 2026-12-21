@@ -54,34 +54,34 @@ func exerciseDigestAlgorithm(t *testing.T, server integrationServer) []string {
 	t.Helper()
 	cfg := integrationConfig(t, server)
 	d := &WebDAVDriver{}
-	if err := d.Mount(context.Background(), 1, cfg); err != nil {
+	if err := d.Mount(context.Background(), cfg); err != nil {
 		t.Fatalf("mount %s: %v", cfg["url"], err)
 	}
-	t.Cleanup(func() { _ = d.Unmount(context.Background(), 1) })
+	t.Cleanup(func() { _ = d.Unmount(context.Background()) })
 	m, release := d.mounts.Acquire()
 	defer release()
 	recorder := &digestAlgorithmRecorder{base: m.transport}
 	m.client.SetTransport(recorder)
 
 	dir := "/sha256-" + strings.ToLower(rand.Text()[:10])
-	if err := d.Mkdir(context.Background(), 1, dir); err != nil {
+	if err := d.Mkdir(context.Background(), dir); err != nil {
 		t.Fatalf("mkdir %s: %v", dir, err)
 	}
-	t.Cleanup(func() { _ = d.Remove(context.Background(), 1, dir) })
+	t.Cleanup(func() { _ = d.Remove(context.Background(), dir) })
 
 	path := dir + "/digest.txt"
 	body := []byte("answered with SHA-256")
-	save(t, d, 1, path, body)
-	if info := stat(t, d, 1, path); info.Size != int64(len(body)) || info.IsDir {
+	save(t, d, path, body)
+	if info := stat(t, d, path); info.Size != int64(len(body)) || info.IsDir {
 		t.Fatalf("stat %s: size %d, dir %v; want a %d-byte file", path, info.Size, info.IsDir, len(body))
 	}
-	if got := contents(t, d, 1, path); string(got) != string(body) {
+	if got := contents(t, d, path); string(got) != string(body) {
 		t.Fatalf("read %s: %q, want %q", path, got, body)
 	}
-	if err := d.Remove(context.Background(), 1, path); err != nil {
+	if err := d.Remove(context.Background(), path); err != nil {
 		t.Fatalf("remove %s: %v", path, err)
 	}
-	absent(t, d, 1, path)
+	absent(t, d, path)
 	return recorder.named()
 }
 

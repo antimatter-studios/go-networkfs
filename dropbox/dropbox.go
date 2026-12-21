@@ -135,7 +135,7 @@ func (d *DropboxDriver) CheckConfig(config map[string]string) error {
 	}
 }
 
-func (d *DropboxDriver) mount(mountID int, config map[string]string) error {
+func (d *DropboxDriver) mount(config map[string]string) error {
 	if err := d.CheckConfig(config); err != nil {
 		return err
 	}
@@ -206,7 +206,7 @@ func (d *DropboxDriver) mount(mountID int, config map[string]string) error {
 
 // Unmount closes the mount's idle connections, and the others as their
 // requests finish.
-func (d *DropboxDriver) unmount(mountID int) error {
+func (d *DropboxDriver) unmount() error {
 	return d.mounts.Clear()
 }
 
@@ -268,7 +268,7 @@ func isInvalidGrant(err error) bool {
 }
 
 // Stat retrieves file/directory info
-func (d *DropboxDriver) stat(mountID int, path string) (api.FileInfo, error) {
+func (d *DropboxDriver) stat(path string) (api.FileInfo, error) {
 	m, release := d.mounts.Acquire()
 	if m == nil {
 		return api.FileInfo{}, api.ErrNotConnected
@@ -319,15 +319,15 @@ func (d *DropboxDriver) stat(mountID int, path string) (api.FileInfo, error) {
 }
 
 // ListDir returns directory entries
-func (d *DropboxDriver) listdir(mountID int, path string) ([]api.FileInfo, error) {
+func (d *DropboxDriver) listdir(path string) ([]api.FileInfo, error) {
 	return api.CollectDir(func(yield func(api.FileInfo) error) error {
-		return d.ListDirFunc(context.Background(), mountID, path, yield)
+		return d.ListDirFunc(context.Background(), path, yield)
 	})
 }
 
 // ListDirFunc implements api.DirStreamer, following list_folder's cursor
 // until Dropbox reports no more.
-func (d *DropboxDriver) ListDirFunc(ctx context.Context, mountID int, path string, yield func(api.FileInfo) error) error {
+func (d *DropboxDriver) ListDirFunc(ctx context.Context, path string, yield func(api.FileInfo) error) error {
 	m, release := d.mounts.Acquire()
 	if m == nil {
 		return api.ErrNotConnected
@@ -378,7 +378,7 @@ func (d *DropboxDriver) ListDirFunc(ctx context.Context, mountID int, path strin
 }
 
 // OpenFile returns a reader for file contents
-func (d *DropboxDriver) openfile(mountID int, path string) (io.ReadCloser, error) {
+func (d *DropboxDriver) openfile(path string) (io.ReadCloser, error) {
 	m, release := d.mounts.Acquire()
 	if m == nil {
 		return nil, api.ErrNotConnected
@@ -484,7 +484,7 @@ func (m *dropboxMount) uploadSession(path string, data *io.SectionReader) error 
 	return wrapDbxError(err)
 }
 
-func (d *DropboxDriver) createfile(mountID int, path string) (io.WriteCloser, error) {
+func (d *DropboxDriver) createfile(path string) (io.WriteCloser, error) {
 	m, release := d.mounts.Acquire()
 	if m == nil {
 		return nil, api.ErrNotConnected
@@ -499,7 +499,7 @@ func (d *DropboxDriver) createfile(mountID int, path string) (io.WriteCloser, er
 }
 
 // Mkdir creates a directory
-func (d *DropboxDriver) mkdir(mountID int, path string) error {
+func (d *DropboxDriver) mkdir(path string) error {
 	m, release := d.mounts.Acquire()
 	if m == nil {
 		return api.ErrNotConnected
@@ -512,7 +512,7 @@ func (d *DropboxDriver) mkdir(mountID int, path string) error {
 }
 
 // Remove deletes a file or directory (Dropbox's DeleteV2 handles both)
-func (d *DropboxDriver) remove(mountID int, path string) error {
+func (d *DropboxDriver) remove(path string) error {
 	m, release := d.mounts.Acquire()
 	if m == nil {
 		return api.ErrNotConnected
@@ -525,7 +525,7 @@ func (d *DropboxDriver) remove(mountID int, path string) error {
 }
 
 // Rename moves/renames a file or directory
-func (d *DropboxDriver) rename(mountID int, oldPath, newPath string) error {
+func (d *DropboxDriver) rename(oldPath, newPath string) error {
 	m, release := d.mounts.Acquire()
 	if m == nil {
 		return api.ErrNotConnected
@@ -565,7 +565,7 @@ func thumbnailBucketTag(sizePx int) string {
 
 // GetThumbnail implements api.Thumbnailer for Dropbox using the
 // files/get_thumbnail_v2 endpoint. Returns JPEG bytes.
-func (d *DropboxDriver) getthumbnail(mountID int, path string, sizePx int) ([]byte, error) {
+func (d *DropboxDriver) getthumbnail(path string, sizePx int) ([]byte, error) {
 	m, release := d.mounts.Acquire()
 	if m == nil {
 		return nil, api.ErrNotConnected
@@ -596,42 +596,42 @@ func (d *DropboxDriver) getthumbnail(mountID int, path string, sizePx int) ([]by
 // Context-aware api.Driver methods; each delegates the blocking call and
 // returns as soon as the context is cancelled.
 
-func (d *DropboxDriver) Mount(ctx context.Context, mountID int, config map[string]string) error {
-	return api.AwaitErr(ctx, func() error { return d.mount(mountID, config) })
+func (d *DropboxDriver) Mount(ctx context.Context, config map[string]string) error {
+	return api.AwaitErr(ctx, func() error { return d.mount(config) })
 }
 
-func (d *DropboxDriver) Unmount(ctx context.Context, mountID int) error {
-	return api.AwaitErr(ctx, func() error { return d.unmount(mountID) })
+func (d *DropboxDriver) Unmount(ctx context.Context) error {
+	return api.AwaitErr(ctx, func() error { return d.unmount() })
 }
 
-func (d *DropboxDriver) Stat(ctx context.Context, mountID int, path string) (api.FileInfo, error) {
-	return api.Await(ctx, func() (api.FileInfo, error) { return d.stat(mountID, path) })
+func (d *DropboxDriver) Stat(ctx context.Context, path string) (api.FileInfo, error) {
+	return api.Await(ctx, func() (api.FileInfo, error) { return d.stat(path) })
 }
 
-func (d *DropboxDriver) ListDir(ctx context.Context, mountID int, path string) ([]api.FileInfo, error) {
-	return api.Await(ctx, func() ([]api.FileInfo, error) { return d.listdir(mountID, path) })
+func (d *DropboxDriver) ListDir(ctx context.Context, path string) ([]api.FileInfo, error) {
+	return api.Await(ctx, func() ([]api.FileInfo, error) { return d.listdir(path) })
 }
 
-func (d *DropboxDriver) OpenFile(ctx context.Context, mountID int, path string) (io.ReadCloser, error) {
-	return api.Await(ctx, func() (io.ReadCloser, error) { return d.openfile(mountID, path) })
+func (d *DropboxDriver) OpenFile(ctx context.Context, path string) (io.ReadCloser, error) {
+	return api.Await(ctx, func() (io.ReadCloser, error) { return d.openfile(path) })
 }
 
-func (d *DropboxDriver) CreateFile(ctx context.Context, mountID int, path string) (io.WriteCloser, error) {
-	return api.Await(ctx, func() (io.WriteCloser, error) { return d.createfile(mountID, path) })
+func (d *DropboxDriver) CreateFile(ctx context.Context, path string) (io.WriteCloser, error) {
+	return api.Await(ctx, func() (io.WriteCloser, error) { return d.createfile(path) })
 }
 
-func (d *DropboxDriver) Mkdir(ctx context.Context, mountID int, path string) error {
-	return api.AwaitErr(ctx, func() error { return d.mkdir(mountID, path) })
+func (d *DropboxDriver) Mkdir(ctx context.Context, path string) error {
+	return api.AwaitErr(ctx, func() error { return d.mkdir(path) })
 }
 
-func (d *DropboxDriver) Remove(ctx context.Context, mountID int, path string) error {
-	return api.AwaitErr(ctx, func() error { return d.remove(mountID, path) })
+func (d *DropboxDriver) Remove(ctx context.Context, path string) error {
+	return api.AwaitErr(ctx, func() error { return d.remove(path) })
 }
 
-func (d *DropboxDriver) Rename(ctx context.Context, mountID int, oldPath, newPath string) error {
-	return api.AwaitErr(ctx, func() error { return d.rename(mountID, oldPath, newPath) })
+func (d *DropboxDriver) Rename(ctx context.Context, oldPath, newPath string) error {
+	return api.AwaitErr(ctx, func() error { return d.rename(oldPath, newPath) })
 }
 
-func (d *DropboxDriver) GetThumbnail(ctx context.Context, mountID int, path string, sizePx int) ([]byte, error) {
-	return api.Await(ctx, func() ([]byte, error) { return d.getthumbnail(mountID, path, sizePx) })
+func (d *DropboxDriver) GetThumbnail(ctx context.Context, path string, sizePx int) ([]byte, error) {
+	return api.Await(ctx, func() ([]byte, error) { return d.getthumbnail(path, sizePx) })
 }

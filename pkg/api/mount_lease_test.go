@@ -13,7 +13,7 @@ type leaseDriver struct {
 	unmounted atomic.Bool
 }
 
-func (d *leaseDriver) Unmount(context.Context, int) error {
+func (d *leaseDriver) Unmount(context.Context) error {
 	d.unmounted.Store(true)
 	return nil
 }

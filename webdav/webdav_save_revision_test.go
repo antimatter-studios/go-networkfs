@@ -68,11 +68,11 @@ func TestConditionalSaveReturnsTheRevisionOfWhatItWrote(t *testing.T) {
 	url, _ := acceptingServer(t, nil)
 	d := mount(t, url)
 
-	created, err := api.WriteFileIfMatchRevision(d, 1, "/doc.txt", "", []byte("created"))
+	created, err := api.WriteFileIfMatchRevision(d, "/doc.txt", "", []byte("created"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	info, err := d.Stat(context.Background(), 1, "/doc.txt")
+	info, err := d.Stat(context.Background(), "/doc.txt")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -80,11 +80,11 @@ func TestConditionalSaveReturnsTheRevisionOfWhatItWrote(t *testing.T) {
 		t.Fatalf("create returned revision %q; Stat reports %q", created, info.Revision)
 	}
 
-	saved, err := api.WriteFileIfMatchRevision(d, 1, "/doc.txt", created, []byte("saved again, longer"))
+	saved, err := api.WriteFileIfMatchRevision(d, "/doc.txt", created, []byte("saved again, longer"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	info, err = d.Stat(context.Background(), 1, "/doc.txt")
+	info, err = d.Stat(context.Background(), "/doc.txt")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -105,7 +105,7 @@ func TestConditionalSaveReturnsNoRevisionWhenTheMoveChangesIt(t *testing.T) {
 	})
 	d := mount(t, url)
 
-	revision, err := api.WriteFileIfMatchRevision(d, 1, "/doc.txt", "", []byte("created"))
+	revision, err := api.WriteFileIfMatchRevision(d, "/doc.txt", "", []byte("created"))
 	if err != nil {
 		t.Fatalf("the save went through and must say so: %v", err)
 	}
@@ -128,11 +128,11 @@ func TestConditionalSaveNeverReturnsAnotherClientsRevision(t *testing.T) {
 	})
 	d := mount(t, url)
 
-	revision, err := api.WriteFileIfMatchRevision(d, 1, "/doc.txt", "", []byte("created"))
+	revision, err := api.WriteFileIfMatchRevision(d, "/doc.txt", "", []byte("created"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	info, err := d.Stat(context.Background(), 1, "/doc.txt")
+	info, err := d.Stat(context.Background(), "/doc.txt")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -172,11 +172,11 @@ func TestConditionalSaveRevisionIsConfirmedByA412ToItsHead(t *testing.T) {
 	t.Cleanup(sabre.Close)
 	d := mount(t, sabre.URL)
 
-	created, err := api.WriteFileIfMatchRevision(d, 1, "/doc.txt", "", []byte("created"))
+	created, err := api.WriteFileIfMatchRevision(d, "/doc.txt", "", []byte("created"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	info, err := d.Stat(context.Background(), 1, "/doc.txt")
+	info, err := d.Stat(context.Background(), "/doc.txt")
 	if err != nil {
 		t.Fatal(err)
 	}

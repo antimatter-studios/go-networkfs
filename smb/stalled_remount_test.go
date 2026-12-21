@@ -54,20 +54,20 @@ func TestIntegrationRemountClosesStalledSession(t *testing.T) {
 		t.Fatal(err)
 	}
 	d := &SMBDriver{}
-	if err := d.Mount(context.Background(), 1, old); err != nil {
+	if err := d.Mount(context.Background(), old); err != nil {
 		t.Fatal(err)
 	}
 	stall.Store(true)
 	done := make(chan struct{})
 	var mountErr error
 	go func() {
-		mountErr = d.Mount(context.Background(), 1, cfg)
+		mountErr = d.Mount(context.Background(), cfg)
 		close(done)
 	}()
 	defer func() {
 		_ = upstream.Close()
 		<-done
-		_ = d.Unmount(context.Background(), 1)
+		_ = d.Unmount(context.Background())
 	}()
 	select {
 	case <-done:

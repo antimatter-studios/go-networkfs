@@ -135,27 +135,27 @@ func (s *digestServer) noneRejected(t *testing.T) {
 func TestDigestMountWithPathInURL(t *testing.T) {
 	server := startDigestServer(t, "/remote/dav", "testuser", "testpass")
 	d := &WebDAVDriver{}
-	if err := d.Mount(context.Background(), 1, map[string]string{"url": server.URL + "/remote/dav", "user": "testuser", "pass": "testpass"}); err != nil {
+	if err := d.Mount(context.Background(), map[string]string{"url": server.URL + "/remote/dav", "user": "testuser", "pass": "testpass"}); err != nil {
 		server.noneRejected(t)
 		t.Fatalf("mount: %v", err)
 	}
-	t.Cleanup(func() { _ = d.Unmount(context.Background(), 1) })
+	t.Cleanup(func() { _ = d.Unmount(context.Background()) })
 
 	for _, name := range []string{"/plain.txt", "/with space.txt"} {
-		if err := api.WriteFile(d, 1, name, []byte("digest")); err != nil {
+		if err := api.WriteFile(d, name, []byte("digest")); err != nil {
 			t.Fatalf("write %s: %v", name, err)
 		}
-		info, err := d.Stat(context.Background(), 1, name)
+		info, err := d.Stat(context.Background(), name)
 		if err != nil {
 			t.Fatalf("stat %s: %v", name, err)
 		}
 		if info.Size != int64(len("digest")) {
 			t.Errorf("stat %s: size %d", name, info.Size)
 		}
-		if err := d.Remove(context.Background(), 1, name); err != nil {
+		if err := d.Remove(context.Background(), name); err != nil {
 			t.Fatalf("remove %s: %v", name, err)
 		}
-		if _, err := d.Stat(context.Background(), 1, name); err == nil {
+		if _, err := d.Stat(context.Background(), name); err == nil {
 			t.Errorf("%s survived its removal", name)
 		}
 	}

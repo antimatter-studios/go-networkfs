@@ -54,13 +54,13 @@ func TestRegisteredInGlobalRegistry(t *testing.T) {
 
 func TestMountMissingAccessToken(t *testing.T) {
 	d := &DropboxDriver{}
-	if err := d.Mount(context.Background(), 1, map[string]string{}); err == nil {
+	if err := d.Mount(context.Background(), map[string]string{}); err == nil {
 		t.Error("empty config should error (missing access_token)")
 	}
-	if err := d.Mount(context.Background(), 1, nil); err == nil {
+	if err := d.Mount(context.Background(), nil); err == nil {
 		t.Error("nil config should error")
 	}
-	if err := d.Mount(context.Background(), 1, map[string]string{"access_token": ""}); err == nil {
+	if err := d.Mount(context.Background(), map[string]string{"access_token": ""}); err == nil {
 		t.Error("blank access_token should error")
 	}
 }
@@ -70,7 +70,7 @@ func TestMountMissingAccessToken(t *testing.T) {
 // rely on it.
 func TestMountMissingAccessTokenErrorShape(t *testing.T) {
 	d := &DropboxDriver{}
-	err := d.Mount(context.Background(), 1, map[string]string{})
+	err := d.Mount(context.Background(), map[string]string{})
 	if err == nil {
 		t.Fatal("expected error")
 	}
@@ -88,43 +88,43 @@ func TestMountMissingAccessTokenErrorShape(t *testing.T) {
 func TestNotConnectedOperations(t *testing.T) {
 	d := &DropboxDriver{}
 
-	if _, err := d.Stat(context.Background(), 1, "/"); err == nil {
+	if _, err := d.Stat(context.Background(), "/"); err == nil {
 		t.Error("Stat should fail on unconnected driver")
 	} else if !errors.Is(err, api.ErrNotConnected) {
 		t.Errorf("Stat: want ErrNotConnected, got %v", err)
 	}
 
-	if _, err := d.ListDir(context.Background(), 1, "/"); err == nil {
+	if _, err := d.ListDir(context.Background(), "/"); err == nil {
 		t.Error("ListDir should fail on unconnected driver")
 	} else if !errors.Is(err, api.ErrNotConnected) {
 		t.Errorf("ListDir: want ErrNotConnected, got %v", err)
 	}
 
-	if _, err := d.OpenFile(context.Background(), 1, "/x"); err == nil {
+	if _, err := d.OpenFile(context.Background(), "/x"); err == nil {
 		t.Error("OpenFile should fail on unconnected driver")
 	} else if !errors.Is(err, api.ErrNotConnected) {
 		t.Errorf("OpenFile: want ErrNotConnected, got %v", err)
 	}
 
-	if _, err := d.CreateFile(context.Background(), 1, "/x"); err == nil {
+	if _, err := d.CreateFile(context.Background(), "/x"); err == nil {
 		t.Error("CreateFile should fail on unconnected driver")
 	} else if !errors.Is(err, api.ErrNotConnected) {
 		t.Errorf("CreateFile: want ErrNotConnected, got %v", err)
 	}
 
-	if err := d.Mkdir(context.Background(), 1, "/x"); err == nil {
+	if err := d.Mkdir(context.Background(), "/x"); err == nil {
 		t.Error("Mkdir should fail on unconnected driver")
 	} else if !errors.Is(err, api.ErrNotConnected) {
 		t.Errorf("Mkdir: want ErrNotConnected, got %v", err)
 	}
 
-	if err := d.Remove(context.Background(), 1, "/x"); err == nil {
+	if err := d.Remove(context.Background(), "/x"); err == nil {
 		t.Error("Remove should fail on unconnected driver")
 	} else if !errors.Is(err, api.ErrNotConnected) {
 		t.Errorf("Remove: want ErrNotConnected, got %v", err)
 	}
 
-	if err := d.Rename(context.Background(), 1, "/a", "/b"); err == nil {
+	if err := d.Rename(context.Background(), "/a", "/b"); err == nil {
 		t.Error("Rename should fail on unconnected driver")
 	} else if !errors.Is(err, api.ErrNotConnected) {
 		t.Errorf("Rename: want ErrNotConnected, got %v", err)
@@ -134,11 +134,11 @@ func TestNotConnectedOperations(t *testing.T) {
 // Unmount is safe to call on a never-mounted driver and must not panic.
 func TestUnmountUnmounted(t *testing.T) {
 	d := &DropboxDriver{}
-	if err := d.Unmount(context.Background(), 1); err != nil {
+	if err := d.Unmount(context.Background()); err != nil {
 		t.Fatalf("Unmount on fresh driver: %v", err)
 	}
 	// Still not connected afterwards.
-	if _, err := d.Stat(context.Background(), 1, "/"); err == nil {
+	if _, err := d.Stat(context.Background(), "/"); err == nil {
 		t.Error("Stat should still fail after Unmount")
 	}
 }

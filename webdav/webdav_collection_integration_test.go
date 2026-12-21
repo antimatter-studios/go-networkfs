@@ -17,15 +17,15 @@ func TestIntegrationDirectoryWithoutTrailingSlash(t *testing.T) {
 		a, b, dir := integrationClients(t, server)
 		from, to, renamed := dir+"/from", dir+"/to", dir+"/renamed"
 
-		if err := a.Mkdir(context.Background(), 1, from); err != nil {
+		if err := a.Mkdir(context.Background(), from); err != nil {
 			t.Fatalf("mkdir %s: %v", from, err)
 		}
-		if err := a.Mkdir(context.Background(), 1, from); err != nil {
+		if err := a.Mkdir(context.Background(), from); err != nil {
 			t.Fatalf("mkdir of the existing %s: %v", from, err)
 		}
-		save(t, a, 1, from+"/inside.txt", []byte("inside"))
+		save(t, a, from+"/inside.txt", []byte("inside"))
 
-		info, err := b.Stat(context.Background(), 2, from)
+		info, err := b.Stat(context.Background(), from)
 		if err != nil {
 			t.Fatalf("stat %s: %v", from, err)
 		}
@@ -33,34 +33,34 @@ func TestIntegrationDirectoryWithoutTrailingSlash(t *testing.T) {
 			t.Fatalf("stat %s reported a file", from)
 		}
 
-		if err := a.Rename(context.Background(), 1, from, to); err != nil {
+		if err := a.Rename(context.Background(), from, to); err != nil {
 			t.Fatalf("rename %s to %s: %v", from, to, err)
 		}
-		absent(t, b, 2, from)
-		if got := contents(t, b, 2, to+"/inside.txt"); string(got) != "inside" {
+		absent(t, b, from)
+		if got := contents(t, b, to+"/inside.txt"); string(got) != "inside" {
 			t.Fatalf("the rename carried %q", got)
 		}
 
 		// A conditional rename needs the directory's revision, and only a
 		// server that gives a directory one can take it.
 		if server.collectionRevisions {
-			observed := observe(t, a, 1, to)
-			if err := a.RenameIfMatch(1, to, renamed, observed.Revision, ""); err != nil {
+			observed := observe(t, a, to)
+			if err := a.RenameIfMatch(to, renamed, observed.Revision, ""); err != nil {
 				t.Fatalf("conditional rename %s to %s: %v", to, renamed, err)
 			}
 		} else {
-			if info := stat(t, a, 1, to); info.Revision != "" {
+			if info := stat(t, a, to); info.Revision != "" {
 				t.Fatalf("%s reported revision %q for a directory; integrationServers says it reports none", server.name, info.Revision)
 			}
-			if err := a.Rename(context.Background(), 1, to, renamed); err != nil {
+			if err := a.Rename(context.Background(), to, renamed); err != nil {
 				t.Fatalf("rename %s to %s: %v", to, renamed, err)
 			}
 		}
-		absent(t, b, 2, to)
+		absent(t, b, to)
 
-		if err := a.Remove(context.Background(), 1, renamed); err != nil {
+		if err := a.Remove(context.Background(), renamed); err != nil {
 			t.Fatalf("remove %s: %v", renamed, err)
 		}
-		absent(t, b, 2, renamed)
+		absent(t, b, renamed)
 	})
 }

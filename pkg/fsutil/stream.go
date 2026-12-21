@@ -32,10 +32,10 @@ func (e *callerError) Unwrap() error { return e.err }
 // Entries iterates over the directory at path. A failure to list it is
 // yielded once, last, with a zero FileInfo: entries before it are real, and
 // the directory has not been listed whole.
-func Entries(ctx context.Context, d api.Driver, mountID int, path string) iter.Seq2[api.FileInfo, error] {
+func Entries(ctx context.Context, d api.Driver, path string) iter.Seq2[api.FileInfo, error] {
 	return func(yield func(api.FileInfo, error) bool) {
 		stopped := false
-		err := api.ListDirFunc(ctx, d, mountID, path, func(entry api.FileInfo) error {
+		err := api.ListDirFunc(ctx, d, path, func(entry api.FileInfo) error {
 			if !yield(entry, nil) {
 				stopped = true
 				return errStop
@@ -57,18 +57,18 @@ func Entries(ctx context.Context, d api.Driver, mountID int, path string) iter.S
 // reported to fn a second time with the error, after whatever was already
 // visited under it. Returning nil or SkipDir carries on with its siblings. A
 // cancelled ctx is returned without being offered to fn.
-func WalkStream(ctx context.Context, d api.Driver, mountID int, root string, fn WalkFunc) error {
+func WalkStream(ctx context.Context, d api.Driver, root string, fn WalkFunc) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	info, err := d.Stat(context.Background(), mountID, root)
+	info, err := d.Stat(context.Background(), root)
 	if err != nil {
 		return fn(root, api.FileInfo{Path: root}, err)
 	}
-	return walkStream(ctx, d, mountID, info, fn)
+	return walkStream(ctx, d, info, fn)
 }
 
-func walkStream(ctx context.Context, d api.Driver, mountID int, info api.FileInfo, fn WalkFunc) error {
+func walkStream(ctx context.Context, d api.Driver, info api.FileInfo, fn WalkFunc) error {
 	if err := fn(info.Path, info, nil); err != nil {
 		if errors.Is(err, SkipDir) && info.IsDir {
 			return nil
@@ -79,11 +79,11 @@ func walkStream(ctx context.Context, d api.Driver, mountID int, info api.FileInf
 		return nil
 	}
 
-	err := api.ListDirFunc(ctx, d, mountID, info.Path, func(entry api.FileInfo) error {
+	err := api.ListDirFunc(ctx, d, info.Path, func(entry api.FileInfo) error {
 		if entry.Path == "" {
 			entry.Path = joinPath(info.Path, entry.Name)
 		}
-		if err := walkStream(ctx, d, mountID, entry, fn); err != nil {
+		if err := walkStream(ctx, d, entry, fn); err != nil {
 			return &callerError{err}
 		}
 		return nil
@@ -107,9 +107,9 @@ func walkStream(ctx context.Context, d api.Driver, mountID int, info api.FileInf
 // them. A directory that fails to list is yielded again with the error, and
 // the iteration carries on; a cancelled ctx is yielded last. Breaking out of
 // the loop stops all listing.
-func WalkSeq(ctx context.Context, d api.Driver, mountID int, root string) iter.Seq2[api.FileInfo, error] {
+func WalkSeq(ctx context.Context, d api.Driver, root string) iter.Seq2[api.FileInfo, error] {
 	return func(yield func(api.FileInfo, error) bool) {
-		err := WalkStream(ctx, d, mountID, root, func(_ string, info api.FileInfo, err error) error {
+		err := WalkStream(ctx, d, root, func(_ string, info api.FileInfo, err error) error {
 			if !yield(info, err) {
 				return errStop
 			}
@@ -127,7 +127,7 @@ func WalkSeq(ctx context.Context, d api.Driver, mountID int, root string) iter.S
 // Unlike Glob, which passes over a directory it cannot list, it yields that
 // failure, with an empty path, and carries on. A malformed pattern is yielded
 // before anything is listed.
-func GlobSeq(ctx context.Context, d api.Driver, mountID int, root, pattern string) iter.Seq2[string, error] {
+func GlobSeq(ctx context.Context, d api.Driver, root, pattern string) iter.Seq2[string, error] {
 	return func(yield func(string, error) bool) {
 		matchPat, recursive := strings.CutPrefix(pattern, "**/")
 		if _, err := path.Match(matchPat, ""); err != nil {
@@ -140,7 +140,7 @@ func GlobSeq(ctx context.Context, d api.Driver, mountID int, root, pattern strin
 		}
 		if !recursive {
 			root := normaliseRoot(root)
-			for entry, err := range Entries(ctx, d, mountID, root) {
+			for entry, err := range Entries(ctx, d, root) {
 				if err != nil {
 					yield("", err)
 					return
@@ -154,7 +154,7 @@ func GlobSeq(ctx context.Context, d api.Driver, mountID int, root, pattern strin
 			}
 			return
 		}
-		for info, err := range WalkSeq(ctx, d, mountID, root) {
+		for info, err := range WalkSeq(ctx, d, root) {
 			switch {
 			case err != nil:
 				if !yield("", err) {

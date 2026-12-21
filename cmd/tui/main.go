@@ -167,7 +167,6 @@ type model struct {
 
 	// browser
 	driver    api.Driver
-	mountID   int
 	cwd       string
 	entries   []api.FileInfo
 	browseIdx int
@@ -377,8 +376,7 @@ func (m model) mount() (tea.Model, tea.Cmd) {
 			config[f.key] = v
 		}
 	}
-	m.mountID = 1
-	if err := drv.Mount(context.Background(), m.mountID, config); err != nil {
+	if err := drv.Mount(context.Background(), config); err != nil {
 		m.status = "mount failed: " + err.Error()
 		return m, nil
 	}
@@ -399,9 +397,9 @@ type entriesMsg struct {
 type previewMsg struct{ preview preview }
 
 func (m model) refreshCmd() tea.Cmd {
-	d, id, path := m.driver, m.mountID, m.cwd
+	d, path := m.driver, m.cwd
 	return func() tea.Msg {
-		e, err := d.ListDir(context.Background(), id, path)
+		e, err := d.ListDir(context.Background(), path)
 		return entriesMsg{entries: e, err: err}
 	}
 }
@@ -445,12 +443,12 @@ func (m model) rightPanelTopLeft() (row, col int) {
 }
 
 func (m model) previewCmd(e api.FileInfo) tea.Cmd {
-	d, id := m.driver, m.mountID
+	d := m.driver
 	remote := joinPath(m.cwd, e.Name)
 	proto := m.imgProto
 	tmux := m.imgTmux
 	return func() tea.Msg {
-		return previewMsg{preview: buildPreview(d, id, remote, e.Name, e.Size, proto, tmux)}
+		return previewMsg{preview: buildPreview(d, remote, e.Name, e.Size, proto, tmux)}
 	}
 }
 
@@ -527,7 +525,7 @@ func (m model) onBrowserKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	switch msg.String() {
 	case "q":
 		if m.driver != nil {
-			_ = m.driver.Unmount(context.Background(), m.mountID)
+			_ = m.driver.Unmount(context.Background())
 		}
 		return m, tea.Quit
 
@@ -788,15 +786,15 @@ func main() {
 	if !ok {
 		die(fmt.Errorf("no driver registered for type %d", driverType))
 	}
-	if err := drv.Mount(context.Background(), 1, config); err != nil {
+	if err := drv.Mount(context.Background(), config); err != nil {
 		die(fmt.Errorf("mount %s: %w", *account, err))
 	}
 
 	// With positional paths → non-interactive list+print+exit.
 	if flag.NArg() > 0 {
-		defer drv.Unmount(context.Background(), 1)
+		defer drv.Unmount(context.Background())
 		for _, p := range flag.Args() {
-			if err := printPath(os.Stdout, drv, 1, p); err != nil {
+			if err := printPath(os.Stdout, drv, p); err != nil {
 				fmt.Fprintln(os.Stderr, "networkfs:", err)
 				os.Exit(1)
 			}
@@ -805,15 +803,14 @@ func main() {
 	}
 
 	// No paths → jump straight to the browser, skip the form.
-	entries, err := drv.ListDir(context.Background(), 1, "/")
+	entries, err := drv.ListDir(context.Background(), "/")
 	if err != nil {
-		_ = drv.Unmount(context.Background(), 1)
+		_ = drv.Unmount(context.Background())
 		die(err)
 	}
 	m := initialModel()
 	m.selectedDriver = driverType
 	m.driver = drv
-	m.mountID = 1
 	m.cwd = "/"
 	m.entries = entries
 	m.screen = screenBrowser
@@ -905,8 +902,8 @@ func die(err error) {
 //
 // Columns: type(d/-) \t size \t name  — one row per entry.
 // Size for directories is reported as "-".
-func printPath(w io.Writer, d api.Driver, mountID int, p string) error {
-	info, err := d.Stat(context.Background(), mountID, p)
+func printPath(w io.Writer, d api.Driver, p string) error {
+	info, err := d.Stat(context.Background(), p)
 	if err != nil {
 		return fmt.Errorf("stat %s: %w", p, err)
 	}
@@ -918,7 +915,7 @@ func printPath(w io.Writer, d api.Driver, mountID int, p string) error {
 		return writeRow(tw, info)
 	}
 
-	entries, err := d.ListDir(context.Background(), mountID, p)
+	entries, err := d.ListDir(context.Background(), p)
 	if err != nil {
 		return fmt.Errorf("list %s: %w", p, err)
 	}

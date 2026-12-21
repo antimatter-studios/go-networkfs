@@ -33,38 +33,38 @@ func TestDriverTypeID(t *testing.T) {
 
 func TestNotConnectedOperations(t *testing.T) {
 	d := &SMBDriver{}
-	if _, err := d.Stat(context.Background(), 1, "/"); err == nil {
+	if _, err := d.Stat(context.Background(), "/"); err == nil {
 		t.Error("Stat should fail")
 	}
-	if _, err := d.ListDir(context.Background(), 1, "/"); err == nil {
+	if _, err := d.ListDir(context.Background(), "/"); err == nil {
 		t.Error("ListDir should fail")
 	}
-	if _, err := d.OpenFile(context.Background(), 1, "/x"); err == nil {
+	if _, err := d.OpenFile(context.Background(), "/x"); err == nil {
 		t.Error("OpenFile should fail")
 	}
-	if _, err := d.CreateFile(context.Background(), 1, "/x"); err == nil {
+	if _, err := d.CreateFile(context.Background(), "/x"); err == nil {
 		t.Error("CreateFile should fail")
 	}
-	if err := d.Mkdir(context.Background(), 1, "/x"); err == nil {
+	if err := d.Mkdir(context.Background(), "/x"); err == nil {
 		t.Error("Mkdir should fail")
 	}
-	if err := d.Remove(context.Background(), 1, "/x"); err == nil {
+	if err := d.Remove(context.Background(), "/x"); err == nil {
 		t.Error("Remove should fail")
 	}
-	if err := d.Rename(context.Background(), 1, "/a", "/b"); err == nil {
+	if err := d.Rename(context.Background(), "/a", "/b"); err == nil {
 		t.Error("Rename should fail")
 	}
 }
 
 func TestMountValidation(t *testing.T) {
 	d := &SMBDriver{}
-	if err := d.Mount(context.Background(), 1, map[string]string{}); err == nil {
+	if err := d.Mount(context.Background(), map[string]string{}); err == nil {
 		t.Error("missing host should fail")
 	}
-	if err := d.Mount(context.Background(), 1, map[string]string{"host": "x"}); err == nil {
+	if err := d.Mount(context.Background(), map[string]string{"host": "x"}); err == nil {
 		t.Error("missing share should fail")
 	}
-	err := d.Mount(context.Background(), 1, map[string]string{
+	err := d.Mount(context.Background(), map[string]string{
 		"host": "x", "share": "s", "user": "u", "port": "bad",
 	})
 	if err == nil {
@@ -76,7 +76,7 @@ func TestMountValidation(t *testing.T) {
 // DriverError. Uses an unlikely port on localhost.
 func TestMountDialFailurePropagates(t *testing.T) {
 	d := &SMBDriver{}
-	err := d.Mount(context.Background(), 1, map[string]string{
+	err := d.Mount(context.Background(), map[string]string{
 		"host":  "127.0.0.1",
 		"port":  "1", // reserved/unused on most systems
 		"share": "x",
@@ -84,7 +84,7 @@ func TestMountDialFailurePropagates(t *testing.T) {
 		"pass":  "x",
 	})
 	if err == nil {
-		_ = d.Unmount(context.Background(), 1)
+		_ = d.Unmount(context.Background())
 		t.Fatal("dial to port 1 should fail")
 	}
 	var drvErr *api.DriverError
@@ -112,10 +112,10 @@ func TestImplementsStatsProvider(t *testing.T) {
 // times and before/without Mount.
 func TestUnmountIsIdempotent(t *testing.T) {
 	d := &SMBDriver{}
-	if err := d.Unmount(context.Background(), 1); err != nil {
+	if err := d.Unmount(context.Background()); err != nil {
 		t.Fatalf("unmount on unmounted driver: %v", err)
 	}
-	if err := d.Unmount(context.Background(), 1); err != nil {
+	if err := d.Unmount(context.Background()); err != nil {
 		t.Fatalf("second unmount: %v", err)
 	}
 }

@@ -11,19 +11,19 @@ import (
 // detector reports below is in MountManager, not in the driver.
 type statsDriver struct{ stats MountStats }
 
-func (d *statsDriver) Name() string                                                 { return "stats" }
-func (d *statsDriver) Mount(context.Context, int, map[string]string) error          { return nil }
-func (d *statsDriver) Unmount(context.Context, int) error                           { return nil }
-func (d *statsDriver) Stat(context.Context, int, string) (FileInfo, error)          { return FileInfo{}, nil }
-func (d *statsDriver) ListDir(context.Context, int, string) ([]FileInfo, error)     { return nil, nil }
-func (d *statsDriver) OpenFile(context.Context, int, string) (io.ReadCloser, error) { return nil, nil }
-func (d *statsDriver) CreateFile(context.Context, int, string) (io.WriteCloser, error) {
+func (d *statsDriver) Name() string                                            { return "stats" }
+func (d *statsDriver) Mount(context.Context, map[string]string) error          { return nil }
+func (d *statsDriver) Unmount(context.Context) error                           { return nil }
+func (d *statsDriver) Stat(context.Context, string) (FileInfo, error)          { return FileInfo{}, nil }
+func (d *statsDriver) ListDir(context.Context, string) ([]FileInfo, error)     { return nil, nil }
+func (d *statsDriver) OpenFile(context.Context, string) (io.ReadCloser, error) { return nil, nil }
+func (d *statsDriver) CreateFile(context.Context, string) (io.WriteCloser, error) {
 	return nil, nil
 }
-func (d *statsDriver) Mkdir(context.Context, int, string) error          { return nil }
-func (d *statsDriver) Remove(context.Context, int, string) error         { return nil }
-func (d *statsDriver) Rename(context.Context, int, string, string) error { return nil }
-func (d *statsDriver) Stats() *MountStats                                { return &d.stats }
+func (d *statsDriver) Mkdir(context.Context, string) error          { return nil }
+func (d *statsDriver) Remove(context.Context, string) error         { return nil }
+func (d *statsDriver) Rename(context.Context, string, string) error { return nil }
+func (d *statsDriver) Stats() *MountStats                           { return &d.stats }
 
 // Mount state is shared by every mount ID (#69).
 //
@@ -66,7 +66,7 @@ func TestMountManagerLifecycleIsConcurrencySafe(t *testing.T) {
 				t.Error("mount 1 vanished while mount 2 cycled")
 				return
 			}
-			if _, err := d.Stat(context.Background(), 1, "/"); err != nil {
+			if _, err := d.Stat(context.Background(), "/"); err != nil {
 				t.Errorf("stat through mount 1: %v", err)
 				return
 			}

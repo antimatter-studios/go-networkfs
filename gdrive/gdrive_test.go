@@ -180,7 +180,7 @@ func TestDriverRegistered(t *testing.T) {
 func TestNotConnectedGuards(t *testing.T) {
 	t.Run("Stat", func(t *testing.T) {
 		d := &GDriveDriver{}
-		if _, err := d.Stat(context.Background(), 1, "/foo"); err == nil {
+		if _, err := d.Stat(context.Background(), "/foo"); err == nil {
 			t.Fatalf("Stat: want error, got nil")
 		} else if err != api.ErrNotConnected {
 			t.Fatalf("Stat: want api.ErrNotConnected, got %v", err)
@@ -188,7 +188,7 @@ func TestNotConnectedGuards(t *testing.T) {
 	})
 	t.Run("ListDir", func(t *testing.T) {
 		d := &GDriveDriver{}
-		if _, err := d.ListDir(context.Background(), 1, "/"); err == nil {
+		if _, err := d.ListDir(context.Background(), "/"); err == nil {
 			t.Fatalf("ListDir: want error, got nil")
 		} else if err != api.ErrNotConnected {
 			t.Fatalf("ListDir: want api.ErrNotConnected, got %v", err)
@@ -196,7 +196,7 @@ func TestNotConnectedGuards(t *testing.T) {
 	})
 	t.Run("OpenFile", func(t *testing.T) {
 		d := &GDriveDriver{}
-		if _, err := d.OpenFile(context.Background(), 1, "/foo"); err == nil {
+		if _, err := d.OpenFile(context.Background(), "/foo"); err == nil {
 			t.Fatalf("OpenFile: want error, got nil")
 		} else if err != api.ErrNotConnected {
 			t.Fatalf("OpenFile: want api.ErrNotConnected, got %v", err)
@@ -204,7 +204,7 @@ func TestNotConnectedGuards(t *testing.T) {
 	})
 	t.Run("CreateFile", func(t *testing.T) {
 		d := &GDriveDriver{}
-		if _, err := d.CreateFile(context.Background(), 1, "/foo"); err == nil {
+		if _, err := d.CreateFile(context.Background(), "/foo"); err == nil {
 			t.Fatalf("CreateFile: want error, got nil")
 		} else if err != api.ErrNotConnected {
 			t.Fatalf("CreateFile: want api.ErrNotConnected, got %v", err)
@@ -212,7 +212,7 @@ func TestNotConnectedGuards(t *testing.T) {
 	})
 	t.Run("Mkdir", func(t *testing.T) {
 		d := &GDriveDriver{}
-		if err := d.Mkdir(context.Background(), 1, "/foo"); err == nil {
+		if err := d.Mkdir(context.Background(), "/foo"); err == nil {
 			t.Fatalf("Mkdir: want error, got nil")
 		} else if err != api.ErrNotConnected {
 			t.Fatalf("Mkdir: want api.ErrNotConnected, got %v", err)
@@ -220,7 +220,7 @@ func TestNotConnectedGuards(t *testing.T) {
 	})
 	t.Run("Remove", func(t *testing.T) {
 		d := &GDriveDriver{}
-		if err := d.Remove(context.Background(), 1, "/foo"); err == nil {
+		if err := d.Remove(context.Background(), "/foo"); err == nil {
 			t.Fatalf("Remove: want error, got nil")
 		} else if err != api.ErrNotConnected {
 			t.Fatalf("Remove: want api.ErrNotConnected, got %v", err)
@@ -228,7 +228,7 @@ func TestNotConnectedGuards(t *testing.T) {
 	})
 	t.Run("Rename", func(t *testing.T) {
 		d := &GDriveDriver{}
-		if err := d.Rename(context.Background(), 1, "/foo", "/bar"); err == nil {
+		if err := d.Rename(context.Background(), "/foo", "/bar"); err == nil {
 			t.Fatalf("Rename: want error, got nil")
 		} else if err != api.ErrNotConnected {
 			t.Fatalf("Rename: want api.ErrNotConnected, got %v", err)
@@ -251,7 +251,7 @@ func TestMountRequiresConfig(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			d := &GDriveDriver{}
-			if err := d.Mount(context.Background(), 1, tc.config); err == nil {
+			if err := d.Mount(context.Background(), tc.config); err == nil {
 				t.Fatalf("Mount(%v): want error, got nil", tc.config)
 			}
 		})
@@ -263,7 +263,7 @@ func TestMountRequiresConfig(t *testing.T) {
 // contract the driver must uphold; it captures current behaviour.
 func TestUnmountOnUnmounted(t *testing.T) {
 	d := &GDriveDriver{}
-	if err := d.Unmount(context.Background(), 1); err != nil {
+	if err := d.Unmount(context.Background()); err != nil {
 		t.Fatalf("Unmount on unmounted driver: want nil, got %v", err)
 	}
 }
@@ -523,7 +523,7 @@ func TestRewriteThumbnailSize(t *testing.T) {
 // TestGetThumbnailNotConnected guards the early-return path.
 func TestGetThumbnailNotConnected(t *testing.T) {
 	d := &GDriveDriver{}
-	if _, err := d.GetThumbnail(context.Background(), 1, "/foo", 256); err != api.ErrNotConnected {
+	if _, err := d.GetThumbnail(context.Background(), "/foo", 256); err != api.ErrNotConnected {
 		t.Fatalf("GetThumbnail unconnected: got %v, want ErrNotConnected", err)
 	}
 }

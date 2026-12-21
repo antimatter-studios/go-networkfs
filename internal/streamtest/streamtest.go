@@ -22,13 +22,13 @@ type driver struct {
 	written            []byte
 }
 
-func (d *driver) OpenFile(context.Context, int, string) (io.ReadCloser, error) { return reader{}, nil }
+func (d *driver) OpenFile(context.Context, string) (io.ReadCloser, error) { return reader{}, nil }
 
-func (d *driver) CreateFile(context.Context, int, string) (io.WriteCloser, error) {
+func (d *driver) CreateFile(context.Context, string) (io.WriteCloser, error) {
 	return &writer{d}, nil
 }
 
-func (d *driver) Unmount(context.Context, int) error { return nil }
+func (d *driver) Unmount(context.Context) error { return nil }
 
 // reader never ends.
 type reader struct{}

@@ -35,31 +35,31 @@ type Driver interface {
 
 	// Mount establishes a connection to the remote filesystem
 	// config contains driver-specific connection parameters
-	Mount(ctx context.Context, mountID int, config map[string]string) error
+	Mount(ctx context.Context, config map[string]string) error
 
 	// Unmount closes the connection and cleans up resources
-	Unmount(ctx context.Context, mountID int) error
+	Unmount(ctx context.Context) error
 
 	// Stat retrieves file/directory metadata
-	Stat(ctx context.Context, mountID int, path string) (FileInfo, error)
+	Stat(ctx context.Context, path string) (FileInfo, error)
 
 	// ListDir returns entries in a directory
-	ListDir(ctx context.Context, mountID int, path string) ([]FileInfo, error)
+	ListDir(ctx context.Context, path string) ([]FileInfo, error)
 
 	// OpenFile returns a ReadCloser for file contents
-	OpenFile(ctx context.Context, mountID int, path string) (io.ReadCloser, error)
+	OpenFile(ctx context.Context, path string) (io.ReadCloser, error)
 
 	// CreateFile creates/truncates a file for writing
-	CreateFile(ctx context.Context, mountID int, path string) (io.WriteCloser, error)
+	CreateFile(ctx context.Context, path string) (io.WriteCloser, error)
 
 	// Mkdir creates a directory
-	Mkdir(ctx context.Context, mountID int, path string) error
+	Mkdir(ctx context.Context, path string) error
 
 	// Remove deletes a file or directory
-	Remove(ctx context.Context, mountID int, path string) error
+	Remove(ctx context.Context, path string) error
 
 	// Rename moves/renames a file or directory
-	Rename(ctx context.Context, mountID int, oldPath, newPath string) error
+	Rename(ctx context.Context, oldPath, newPath string) error
 }
 
 // Thumbnailer is an optional capability — drivers that can produce
@@ -73,7 +73,7 @@ type Thumbnailer interface {
 	// Implementations should pick the smallest provider-supported
 	// bucket >= sizePx (e.g. Dropbox's 32/64/128/256/480/640/960
 	// /1024/2048 buckets).
-	GetThumbnail(ctx context.Context, mountID int, path string, sizePx int) ([]byte, error)
+	GetThumbnail(ctx context.Context, path string, sizePx int) ([]byte, error)
 }
 
 // DriverFactory creates new Driver instances
@@ -126,9 +126,8 @@ type MountManager struct {
 // mountEntry is one mounted driver. Operations hold inUse for reading for as
 // long as they use the driver; teardown holds it for writing.
 type mountEntry struct {
-	mountID int
-	driver  Driver
-	inUse   sync.RWMutex
+	driver Driver
+	inUse  sync.RWMutex
 	// transfers are the streaming transfers open on this mount. They hold no
 	// lease: ending the mount abandons them.
 	transfers transferSet
@@ -177,7 +176,7 @@ func (e *mountEntry) retire(ctx context.Context) error {
 	e.inUse.Lock()
 	defer e.inUse.Unlock()
 	e.transfers.end()
-	return e.driver.Unmount(ctx, e.mountID)
+	return e.driver.Unmount(ctx)
 }
 
 func NewMountManager() *MountManager {
@@ -194,12 +193,12 @@ func (m *MountManager) Mount(ctx context.Context, mountID, driverType int, confi
 	if !ok {
 		return ErrUnknownDriverType
 	}
-	if err := driver.Mount(ctx, mountID, config); err != nil {
+	if err := driver.Mount(ctx, config); err != nil {
 		return err
 	}
 	m.mu.Lock()
 	old := m.mounts[mountID]
-	m.mounts[mountID] = &mountEntry{mountID: mountID, driver: driver}
+	m.mounts[mountID] = &mountEntry{driver: driver}
 	m.mu.Unlock()
 	if old != nil {
 		_ = old.retire(context.Background())
@@ -214,7 +213,7 @@ func (m *MountManager) Mount(ctx context.Context, mountID, driverType int, confi
 func (m *MountManager) Attach(mountID int, driver Driver) {
 	m.mu.Lock()
 	old := m.mounts[mountID]
-	m.mounts[mountID] = &mountEntry{mountID: mountID, driver: driver}
+	m.mounts[mountID] = &mountEntry{driver: driver}
 	m.mu.Unlock()
 	if old != nil {
 		if !sameDriver(old.driver, driver) {

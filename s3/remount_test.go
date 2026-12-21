@@ -42,11 +42,11 @@ func TestIntegrationRemount(t *testing.T) {
 		old["endpoint"] = proxy.Listener.Addr().String()
 		old["secure"] = "false"
 		driver := &S3Driver{}
-		defer driver.Unmount(context.Background(), 1)
-		if err := driver.Mount(context.Background(), 1, old); err != nil {
+		defer driver.Unmount(context.Background())
+		if err := driver.Mount(context.Background(), old); err != nil {
 			t.Fatal(err)
 		}
-		if err := driver.Mount(context.Background(), 1, config); err != nil {
+		if err := driver.Mount(context.Background(), config); err != nil {
 			t.Fatal(err)
 		}
 		select {
@@ -59,8 +59,8 @@ func TestIntegrationRemount(t *testing.T) {
 	t.Run("active", func(t *testing.T) {
 		driver := mountIntegration(t)
 		path := uniqueDir(t)
-		defer driver.Remove(context.Background(), 1, path)
-		writer, err := driver.CreateFile(context.Background(), 1, path)
+		defer driver.Remove(context.Background(), path)
+		writer, err := driver.CreateFile(context.Background(), path)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -70,20 +70,20 @@ func TestIntegrationRemount(t *testing.T) {
 		}
 		next := maps.Clone(config)
 		next["prefix"] = normalizePrefix(config["prefix"]) + "new-mount"
-		if err := driver.Mount(context.Background(), 1, next); err != nil {
+		if err := driver.Mount(context.Background(), next); err != nil {
 			t.Fatal(err)
 		}
-		defer driver.Remove(context.Background(), 1, path)
+		defer driver.Remove(context.Background(), path)
 		if err := writer.Close(); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := driver.Stat(context.Background(), 1, path); err == nil {
+		if _, err := driver.Stat(context.Background(), path); err == nil {
 			t.Error("old upload was written to the replacement mount")
 		}
-		if err := driver.Mount(context.Background(), 1, config); err != nil {
+		if err := driver.Mount(context.Background(), config); err != nil {
 			t.Fatal(err)
 		}
-		if info, err := driver.Stat(context.Background(), 1, path); err != nil || info.Size != int64(len("old mount")) {
+		if info, err := driver.Stat(context.Background(), path); err != nil || info.Size != int64(len("old mount")) {
 			t.Errorf("stat on original mount: %+v, %v", info, err)
 		}
 	})
@@ -93,16 +93,16 @@ func TestIntegrationRemount(t *testing.T) {
 		stats := driver.Stats()
 		path := uniqueDir(t)
 		writeFile(t, driver, path, []byte("old mount"))
-		defer driver.Remove(context.Background(), 1, path)
+		defer driver.Remove(context.Background(), path)
 		bad := maps.Clone(config)
 		bad["bucket"] = "go-networkfs-remount-missing"
-		if err := driver.Mount(context.Background(), 1, bad); err == nil {
+		if err := driver.Mount(context.Background(), bad); err == nil {
 			t.Fatal("remount with missing bucket succeeded")
 		}
 		if driver.Stats() != stats {
 			t.Error("failed remount replaced the counters")
 		}
-		if _, err := driver.Stat(context.Background(), 1, path); err != nil {
+		if _, err := driver.Stat(context.Background(), path); err != nil {
 			t.Errorf("stat on original mount: %v", err)
 		}
 	})

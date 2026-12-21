@@ -99,7 +99,7 @@ func (g *fakeGraph) find(method, path string) *recordedRequest {
 func mountFake(t *testing.T, g *fakeGraph) *OneDriveDriver {
 	t.Helper()
 	d := &OneDriveDriver{}
-	err := d.Mount(context.Background(), 1, map[string]string{
+	err := d.Mount(context.Background(), map[string]string{
 		"client_id":     "cid",
 		"client_secret": "secret",
 		"refresh_token": "rtok",
@@ -108,7 +108,7 @@ func mountFake(t *testing.T, g *fakeGraph) *OneDriveDriver {
 	if err != nil {
 		t.Fatalf("mount: %v", err)
 	}
-	t.Cleanup(func() { _ = d.Unmount(context.Background(), 1) })
+	t.Cleanup(func() { _ = d.Unmount(context.Background()) })
 	return d
 }
 
@@ -135,7 +135,7 @@ func TestMountFailsWhenTokenRefreshFails(t *testing.T) {
 	g.json("POST /token", http.StatusUnauthorized, `{"error":"invalid_grant"}`)
 
 	d := &OneDriveDriver{}
-	err := d.Mount(context.Background(), 1, map[string]string{
+	err := d.Mount(context.Background(), map[string]string{
 		"client_id": "cid", "refresh_token": "bad", "api_base_url": g.server.URL,
 	})
 	if err == nil {
@@ -152,7 +152,7 @@ func TestStatSendsBearerAndDecodesItem(t *testing.T) {
 		`{"name":"notes.txt","size":42,"lastModifiedDateTime":"2026-01-02T03:04:05Z","file":{"mimeType":"text/plain"}}`)
 	d := mountFake(t, g)
 
-	fi, err := d.Stat(context.Background(), 1, "/notes.txt")
+	fi, err := d.Stat(context.Background(), "/notes.txt")
 	if err != nil {
 		t.Fatalf("Stat: %v", err)
 	}
@@ -175,7 +175,7 @@ func TestStatReportsDirectory(t *testing.T) {
 		`{"name":"docs","size":999,"folder":{"childCount":2}}`)
 	d := mountFake(t, g)
 
-	fi, err := d.Stat(context.Background(), 1, "/docs")
+	fi, err := d.Stat(context.Background(), "/docs")
 	if err != nil {
 		t.Fatalf("Stat: %v", err)
 	}
@@ -202,7 +202,7 @@ func TestListDirFollowsPagination(t *testing.T) {
 	d := mountFake(t, g)
 	pageTwo = g.server.URL + "/v1.0/page2"
 
-	entries, err := d.ListDir(context.Background(), 1, "/docs")
+	entries, err := d.ListDir(context.Background(), "/docs")
 	if err != nil {
 		t.Fatalf("ListDir: %v", err)
 	}
@@ -225,7 +225,7 @@ func TestOpenFileReturnsBody(t *testing.T) {
 	g.json("GET /v1.0/me/drive/root:/a.txt:/content", http.StatusOK, "file contents")
 	d := mountFake(t, g)
 
-	rc, err := d.OpenFile(context.Background(), 1, "/a.txt")
+	rc, err := d.OpenFile(context.Background(), "/a.txt")
 	if err != nil {
 		t.Fatalf("OpenFile: %v", err)
 	}
@@ -245,7 +245,7 @@ func TestMkdirPostsFolderToParent(t *testing.T) {
 	g.json("POST /v1.0/me/drive/root:/docs:/children", http.StatusCreated, `{"name":"new"}`)
 	d := mountFake(t, g)
 
-	if err := d.Mkdir(context.Background(), 1, "/docs/new"); err != nil {
+	if err := d.Mkdir(context.Background(), "/docs/new"); err != nil {
 		t.Fatalf("Mkdir: %v", err)
 	}
 
@@ -273,7 +273,7 @@ func TestRemoveIssuesDelete(t *testing.T) {
 	g.json("DELETE /v1.0/me/drive/root:/a.txt", http.StatusNoContent, "")
 	d := mountFake(t, g)
 
-	if err := d.Remove(context.Background(), 1, "/a.txt"); err != nil {
+	if err := d.Remove(context.Background(), "/a.txt"); err != nil {
 		t.Fatalf("Remove: %v", err)
 	}
 	if g.find("DELETE", "/v1.0/me/drive/root:/a.txt") == nil {
@@ -299,7 +299,7 @@ func TestRenamePatchesNameAndParent(t *testing.T) {
 			g.json("PATCH "+tt.path, http.StatusOK, `{"name":"ok"}`)
 			d := mountFake(t, g)
 
-			if err := d.Rename(context.Background(), 1, tt.from, tt.to); err != nil {
+			if err := d.Rename(context.Background(), tt.from, tt.to); err != nil {
 				t.Fatalf("Rename: %v", err)
 			}
 			req := g.find("PATCH", tt.path)
@@ -326,7 +326,7 @@ func TestCreateFileUploadsContent(t *testing.T) {
 	g.json("PUT /v1.0/me/drive/root:/a.txt:/content", http.StatusCreated, `{"name":"a.txt","size":5}`)
 	d := mountFake(t, g)
 
-	w, err := d.CreateFile(context.Background(), 1, "/a.txt")
+	w, err := d.CreateFile(context.Background(), "/a.txt")
 	if err != nil {
 		t.Fatalf("CreateFile: %v", err)
 	}
@@ -362,7 +362,7 @@ func TestRetriesAfterUnauthorized(t *testing.T) {
 	})
 	d := mountFake(t, g)
 
-	fi, err := d.Stat(context.Background(), 1, "/a.txt")
+	fi, err := d.Stat(context.Background(), "/a.txt")
 	if err != nil {
 		t.Fatalf("Stat: %v", err)
 	}
@@ -381,7 +381,7 @@ func TestStatOnMissingItemErrors(t *testing.T) {
 	g := newFakeGraph(t)
 	d := mountFake(t, g)
 
-	if _, err := d.Stat(context.Background(), 1, "/nope.txt"); err == nil {
+	if _, err := d.Stat(context.Background(), "/nope.txt"); err == nil {
 		t.Error("Stat of a missing item succeeded")
 	}
 }
@@ -413,7 +413,7 @@ func TestLargeUploadUsesSessionAndOmitsAuthOnChunks(t *testing.T) {
 
 	payload := bytes.Repeat([]byte("x"), uploadMemCap+1024)
 
-	w, err := d.CreateFile(context.Background(), 1, "/big.bin")
+	w, err := d.CreateFile(context.Background(), "/big.bin")
 	if err != nil {
 		t.Fatalf("CreateFile: %v", err)
 	}
@@ -447,7 +447,7 @@ func TestSmallUploadUsesSinglePut(t *testing.T) {
 	g.json("PUT /v1.0/me/drive/root:/small.txt:/content", http.StatusCreated, `{"name":"small.txt"}`)
 	d := mountFake(t, g)
 
-	w, _ := d.CreateFile(context.Background(), 1, "/small.txt")
+	w, _ := d.CreateFile(context.Background(), "/small.txt")
 	if _, err := w.Write([]byte("tiny")); err != nil {
 		t.Fatalf("write: %v", err)
 	}
@@ -470,7 +470,7 @@ func TestUploadSessionWithoutURLFails(t *testing.T) {
 	g.json("POST /v1.0/me/drive/root:/big.bin:/createUploadSession", http.StatusOK, `{}`)
 	d := mountFake(t, g)
 
-	w, _ := d.CreateFile(context.Background(), 1, "/big.bin")
+	w, _ := d.CreateFile(context.Background(), "/big.bin")
 	if _, err := w.Write(bytes.Repeat([]byte("y"), uploadMemCap+16)); err != nil {
 		t.Fatalf("write: %v", err)
 	}
@@ -484,7 +484,7 @@ func TestWriteAfterCloseFails(t *testing.T) {
 	g.json("PUT /v1.0/me/drive/root:/a.txt:/content", http.StatusCreated, `{}`)
 	d := mountFake(t, g)
 
-	w, _ := d.CreateFile(context.Background(), 1, "/a.txt")
+	w, _ := d.CreateFile(context.Background(), "/a.txt")
 	if err := w.Close(); err != nil {
 		t.Fatalf("close: %v", err)
 	}

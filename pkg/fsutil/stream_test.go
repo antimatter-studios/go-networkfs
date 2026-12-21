@@ -63,8 +63,8 @@ func TestWalkStreamMatchesWalk(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			d := tree()
 			d.listErr, d.statErr = c.listErr, c.statErr
-			want, wantErr := visits(func(fn WalkFunc) error { return Walk(d, 1, "/", fn) }, c.answer)
-			got, gotErr := visits(func(fn WalkFunc) error { return WalkStream(context.Background(), d, 1, "/", fn) }, c.answer)
+			want, wantErr := visits(func(fn WalkFunc) error { return Walk(d, "/", fn) }, c.answer)
+			got, gotErr := visits(func(fn WalkFunc) error { return WalkStream(context.Background(), d, "/", fn) }, c.answer)
 			if !slices.Equal(got, want) || !errors.Is(gotErr, c.want) || !errors.Is(wantErr, c.want) {
 				t.Errorf("streamed %v, %v\nwalked   %v, %v", got, gotErr, want, wantErr)
 			}
@@ -83,12 +83,12 @@ func TestGlobSeqMatchesGlob(t *testing.T) {
 	d := tree()
 	for _, pattern := range []string{"*.txt", "**/*.txt", "**/*.log", "b", "**/?", "nothing"} {
 		for _, root := range []string{"/", "/b", "/b/d"} {
-			want, err := Glob(d, 1, root, pattern)
+			want, err := Glob(d, root, pattern)
 			if err != nil {
 				t.Fatal(err)
 			}
 			var got []string
-			for p, err := range GlobSeq(context.Background(), d, 1, root, pattern) {
+			for p, err := range GlobSeq(context.Background(), d, root, pattern) {
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -115,18 +115,18 @@ func TestSeqFailures(t *testing.T) {
 		}
 		return
 	}
-	paths, errs := collect(GlobSeq(context.Background(), d, 1, "/", "**/*.log"))
+	paths, errs := collect(GlobSeq(context.Background(), d, "/", "**/*.log"))
 	if !slices.Equal(paths, []string{"/c/three.log", "/z.log"}) || len(errs) != 1 || !errors.Is(errs[0], boom) {
 		t.Errorf("recursive: %v, %v", paths, errs)
 	}
-	if paths, errs = collect(GlobSeq(context.Background(), d, 1, "/b", "*")); len(paths) != 0 || len(errs) != 1 {
+	if paths, errs = collect(GlobSeq(context.Background(), d, "/b", "*")); len(paths) != 0 || len(errs) != 1 {
 		t.Errorf("one directory: %v, %v", paths, errs)
 	}
-	if paths, errs = collect(GlobSeq(context.Background(), d, 1, "/", "[")); len(paths) != 0 || len(errs) != 1 || !errors.Is(errs[0], path.ErrBadPattern) {
+	if paths, errs = collect(GlobSeq(context.Background(), d, "/", "[")); len(paths) != 0 || len(errs) != 1 || !errors.Is(errs[0], path.ErrBadPattern) {
 		t.Errorf("bad pattern: %v, %v", paths, errs)
 	}
 	var failed []string
-	for info, err := range WalkSeq(context.Background(), d, 1, "/") {
+	for info, err := range WalkSeq(context.Background(), d, "/") {
 		if err != nil {
 			failed = append(failed, info.Path)
 		}
@@ -139,7 +139,7 @@ func TestSeqFailures(t *testing.T) {
 	defer cancel()
 	var last error
 	count := 0
-	for _, err := range WalkSeq(ctx, d, 1, "/") {
+	for _, err := range WalkSeq(ctx, d, "/") {
 		count++
 		last = err
 		cancel()
@@ -147,7 +147,7 @@ func TestSeqFailures(t *testing.T) {
 	if !errors.Is(last, context.Canceled) || count != 2 {
 		t.Errorf("cancelled walk: %d yields, %v", count, last)
 	}
-	if err := WalkStream(ctx, d, 1, "/", nil); !errors.Is(err, context.Canceled) {
+	if err := WalkStream(ctx, d, "/", nil); !errors.Is(err, context.Canceled) {
 		t.Errorf("already cancelled: %v", err)
 	}
 }
@@ -159,11 +159,11 @@ type bigDriver struct {
 	dirs, per, page, pages int
 }
 
-func (d *bigDriver) Stat(_ context.Context, _ int, p string) (api.FileInfo, error) {
+func (d *bigDriver) Stat(_ context.Context, p string) (api.FileInfo, error) {
 	return api.FileInfo{Path: p, IsDir: true}, nil
 }
 
-func (d *bigDriver) ListDirFunc(ctx context.Context, _ int, p string, yield func(api.FileInfo) error) error {
+func (d *bigDriver) ListDirFunc(ctx context.Context, p string, yield func(api.FileInfo) error) error {
 	total, isDir := d.per, false
 	if p == "/" {
 		total, isDir = d.dirs, true
@@ -187,20 +187,20 @@ func (d *bigDriver) ListDirFunc(ctx context.Context, _ int, p string, yield func
 func TestBreakingOutRequestsNoFurtherPage(t *testing.T) {
 	for name, consume := range map[string]func(*bigDriver){
 		"entries": func(d *bigDriver) {
-			for range Entries(context.Background(), d, 1, "/") {
+			for range Entries(context.Background(), d, "/") {
 				break
 			}
 		},
 		"walk": func(d *bigDriver) {
 			seen := 0
-			for range WalkSeq(context.Background(), d, 1, "/") {
+			for range WalkSeq(context.Background(), d, "/") {
 				if seen++; seen == 5 {
 					break
 				}
 			}
 		},
 		"glob": func(d *bigDriver) {
-			for range GlobSeq(context.Background(), d, 1, "/", "*") {
+			for range GlobSeq(context.Background(), d, "/", "*") {
 				break
 			}
 		},
@@ -231,7 +231,7 @@ func TestWalkMemoryDoesNotGrowWithTheTree(t *testing.T) {
 		d := &bigDriver{dirs: 20, per: per, page: 1000}
 		total := 1 + 20 + 20*per
 		before, seen := heap(), 0
-		for _, err := range WalkSeq(context.Background(), d, 1, "/") {
+		for _, err := range WalkSeq(context.Background(), d, "/") {
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -243,7 +243,7 @@ func TestWalkMemoryDoesNotGrowWithTheTree(t *testing.T) {
 			t.Fatalf("walked %d of %d", seen, total)
 		}
 		before, seen = heap(), 0
-		for _, err := range GlobSeq(context.Background(), d, 1, "/", "**/n*") {
+		for _, err := range GlobSeq(context.Background(), d, "/", "**/n*") {
 			if err != nil {
 				t.Fatal(err)
 			}

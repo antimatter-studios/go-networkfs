@@ -53,12 +53,12 @@ func TestEscapedMountPrefixIsSentEscapedOnce(t *testing.T) {
 	url, requests := escapedPrefixServer(t)
 	const prefix = "/dav%20root/"
 	d := &WebDAVDriver{}
-	if err := d.Mount(context.Background(), 1, map[string]string{"url": url + "/dav%20root"}); err != nil {
+	if err := d.Mount(context.Background(), map[string]string{"url": url + "/dav%20root"}); err != nil {
 		t.Fatalf("mount: %v; the server saw %+v", err, requests())
 	}
-	t.Cleanup(func() { _ = d.Unmount(context.Background(), 1) })
+	t.Cleanup(func() { _ = d.Unmount(context.Background()) })
 
-	w, err := d.CreateFile(context.Background(), 1, "/a b.txt")
+	w, err := d.CreateFile(context.Background(), "/a b.txt")
 	if err != nil {
 		t.Fatalf("create: %v", err)
 	}
@@ -68,7 +68,7 @@ func TestEscapedMountPrefixIsSentEscapedOnce(t *testing.T) {
 	if err := w.Close(); err != nil {
 		t.Errorf("write through the escaped prefix: %v", err)
 	}
-	if rc, err := d.OpenFile(context.Background(), 1, "/a b.txt"); err != nil {
+	if rc, err := d.OpenFile(context.Background(), "/a b.txt"); err != nil {
 		t.Errorf("read through the escaped prefix: %v", err)
 	} else {
 		data, _ := io.ReadAll(rc)
@@ -77,15 +77,15 @@ func TestEscapedMountPrefixIsSentEscapedOnce(t *testing.T) {
 			t.Errorf("read %q through the escaped prefix; want %q", data, "hello")
 		}
 	}
-	if _, err := d.ListDir(context.Background(), 1, "/"); err != nil {
+	if _, err := d.ListDir(context.Background(), "/"); err != nil {
 		t.Errorf("list through the escaped prefix: %v", err)
 	}
-	if err := d.Rename(context.Background(), 1, "/a b.txt", "/b.txt"); err != nil {
+	if err := d.Rename(context.Background(), "/a b.txt", "/b.txt"); err != nil {
 		t.Errorf("rename through the escaped prefix: %v", err)
 	}
 	// golang.org/x/net/webdav cannot evaluate an entity tag in an If header
 	// and refuses it; only the URLs the request carried are under test.
-	_ = d.RenameIfMatch(1, "/b.txt", "/c.txt", `"r1"`, "")
+	_ = d.RenameIfMatch("/b.txt", "/c.txt", `"r1"`, "")
 
 	seen := map[string]bool{}
 	for _, r := range requests() {

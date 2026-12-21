@@ -129,7 +129,7 @@ func ftp_mount(mountID C.int, configJSON *C.char) C.int {
 	}
 	// A mount replaces the driver's connection, so open transfers end first.
 	mounts.DetachAll()
-	if err := driver.Mount(context.Background(), int(mountID), config); err != nil {
+	if err := driver.Mount(context.Background(), config); err != nil {
 		return 1 // Mount failed
 	}
 	mounts.Attach(int(mountID), driver)
@@ -141,7 +141,7 @@ func ftp_unmount(mountID C.int) C.int {
 	connecting.Lock()
 	defer connecting.Unlock()
 	mounts.DetachAll()
-	if err := driver.Unmount(context.Background(), int(mountID)); err != nil {
+	if err := driver.Unmount(context.Background()); err != nil {
 		return 1
 	}
 	return 0
@@ -151,7 +151,7 @@ func ftp_unmount(mountID C.int) C.int {
 //
 //export ftp_stat
 func ftp_stat(mountID C.int, path *C.char, outJSON **C.char) C.int {
-	info, err := driver.Stat(context.Background(), int(mountID), stringFromC(path))
+	info, err := driver.Stat(context.Background(), stringFromC(path))
 	if err != nil {
 		setOutString(outJSON, C.GoString(errorToC(err)))
 		return 1
@@ -164,7 +164,7 @@ func ftp_stat(mountID C.int, path *C.char, outJSON **C.char) C.int {
 //
 //export ftp_listdir
 func ftp_listdir(mountID C.int, path *C.char, outJSON **C.char) C.int {
-	entries, err := driver.ListDir(context.Background(), int(mountID), stringFromC(path))
+	entries, err := driver.ListDir(context.Background(), stringFromC(path))
 	if err != nil {
 		setOutString(outJSON, C.GoString(errorToC(err)))
 		return 1
@@ -185,7 +185,7 @@ func ftp_openfile(mountID C.int, path *C.char, out *C.ByteSlice) C.int {
 	}
 	out.data = nil
 	out.len = 0
-	reader, err := driver.OpenFile(context.Background(), int(mountID), stringFromC(path))
+	reader, err := driver.OpenFile(context.Background(), stringFromC(path))
 	if err != nil {
 		return 1
 	}
@@ -214,7 +214,7 @@ func ftp_writefile(mountID C.int, path *C.char, data C.ByteSlice) C.int {
 	if !ok {
 		return 1
 	}
-	if err := api.WriteFile(driver, int(mountID), stringFromC(path), goData); err != nil {
+	if err := api.WriteFile(driver, stringFromC(path), goData); err != nil {
 		return 1
 	}
 	return 0
@@ -222,7 +222,7 @@ func ftp_writefile(mountID C.int, path *C.char, data C.ByteSlice) C.int {
 
 //export ftp_mkdir
 func ftp_mkdir(mountID C.int, path *C.char) C.int {
-	if err := driver.Mkdir(context.Background(), int(mountID), stringFromC(path)); err != nil {
+	if err := driver.Mkdir(context.Background(), stringFromC(path)); err != nil {
 		return 1
 	}
 	return 0
@@ -230,7 +230,7 @@ func ftp_mkdir(mountID C.int, path *C.char) C.int {
 
 //export ftp_remove
 func ftp_remove(mountID C.int, path *C.char) C.int {
-	if err := driver.Remove(context.Background(), int(mountID), stringFromC(path)); err != nil {
+	if err := driver.Remove(context.Background(), stringFromC(path)); err != nil {
 		return 1
 	}
 	return 0
@@ -238,7 +238,7 @@ func ftp_remove(mountID C.int, path *C.char) C.int {
 
 //export ftp_rename
 func ftp_rename(mountID C.int, oldPath *C.char, newPath *C.char) C.int {
-	if err := driver.Rename(context.Background(), int(mountID), stringFromC(oldPath), stringFromC(newPath)); err != nil {
+	if err := driver.Rename(context.Background(), stringFromC(oldPath), stringFromC(newPath)); err != nil {
 		return 1
 	}
 	return 0

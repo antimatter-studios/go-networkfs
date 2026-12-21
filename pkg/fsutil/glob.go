@@ -17,14 +17,14 @@ import (
 // path.Match — Go's stdlib globs don't match across separators.
 //
 // Returned paths are in the same lexical order Walk produces.
-func Glob(d api.Driver, mountID int, root, pattern string) ([]string, error) {
+func Glob(d api.Driver, root, pattern string) ([]string, error) {
 	recursive := strings.HasPrefix(pattern, "**/")
 	matchPat := pattern
 	if recursive {
 		matchPat = strings.TrimPrefix(pattern, "**/")
 	}
 	var out []string
-	err := Walk(d, mountID, root, func(p string, info api.FileInfo, err error) error {
+	err := Walk(d, root, func(p string, info api.FileInfo, err error) error {
 		if err != nil {
 			return nil // keep walking; skip this subtree
 		}

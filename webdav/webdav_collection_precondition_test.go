@@ -51,16 +51,16 @@ func TestConditionOnTheRequestURIIsAlsoSentAsIfMatch(t *testing.T) {
 	d := mount(t, url)
 	const strong, weak = `"r1"`, `W/"r2"`
 
-	if err := d.RemoveIfMatch(1, "/dir", strong); err != nil {
+	if err := d.RemoveIfMatch("/dir", strong); err != nil {
 		t.Fatal(err)
 	}
-	if err := d.RenameIfMatch(1, "/dir", "/moved", strong, ""); err != nil {
+	if err := d.RenameIfMatch("/dir", "/moved", strong, ""); err != nil {
 		t.Fatal(err)
 	}
-	if err := d.RemoveIfMatch(1, "/dir", weak); err != nil {
+	if err := d.RemoveIfMatch("/dir", weak); err != nil {
 		t.Fatal(err)
 	}
-	if err := d.RenameIfMatch(1, "/dir", "/moved", weak, ""); err != nil {
+	if err := d.RenameIfMatch("/dir", "/moved", weak, ""); err != nil {
 		t.Fatal(err)
 	}
 	got := seen()
@@ -82,10 +82,10 @@ func TestConditionOnTheRequestURIIsAlsoSentAsIfMatch(t *testing.T) {
 func TestMoveAnsweredOKSucceeds(t *testing.T) {
 	url, _ := answeringServer(t, http.StatusOK)
 	d := mount(t, url)
-	if err := d.Rename(context.Background(), 1, "/dir", "/moved"); err != nil {
+	if err := d.Rename(context.Background(), "/dir", "/moved"); err != nil {
 		t.Errorf("Rename answered 200: %v", err)
 	}
-	if err := d.RenameIfMatch(1, "/dir", "/moved", `"r1"`, ""); err != nil {
+	if err := d.RenameIfMatch("/dir", "/moved", `"r1"`, ""); err != nil {
 		t.Errorf("RenameIfMatch answered 200: %v", err)
 	}
 }

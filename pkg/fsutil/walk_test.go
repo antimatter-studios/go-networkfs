@@ -21,20 +21,20 @@ type memDriver struct {
 	listErr map[string]error // path -> error to return from ListDir
 }
 
-func (m *memDriver) Name() string                                        { return "mem" }
-func (m *memDriver) Mount(context.Context, int, map[string]string) error { return nil }
-func (m *memDriver) Unmount(context.Context, int) error                  { return nil }
-func (m *memDriver) OpenFile(context.Context, int, string) (io.ReadCloser, error) {
+func (m *memDriver) Name() string                                   { return "mem" }
+func (m *memDriver) Mount(context.Context, map[string]string) error { return nil }
+func (m *memDriver) Unmount(context.Context) error                  { return nil }
+func (m *memDriver) OpenFile(context.Context, string) (io.ReadCloser, error) {
 	return nil, errors.New("unsupported")
 }
-func (m *memDriver) CreateFile(context.Context, int, string) (io.WriteCloser, error) {
+func (m *memDriver) CreateFile(context.Context, string) (io.WriteCloser, error) {
 	return nil, errors.New("unsupported")
 }
-func (m *memDriver) Mkdir(context.Context, int, string) error          { return nil }
-func (m *memDriver) Remove(context.Context, int, string) error         { return nil }
-func (m *memDriver) Rename(context.Context, int, string, string) error { return nil }
+func (m *memDriver) Mkdir(context.Context, string) error          { return nil }
+func (m *memDriver) Remove(context.Context, string) error         { return nil }
+func (m *memDriver) Rename(context.Context, string, string) error { return nil }
 
-func (m *memDriver) Stat(_ context.Context, _ int, path string) (api.FileInfo, error) {
+func (m *memDriver) Stat(_ context.Context, path string) (api.FileInfo, error) {
 	if err, ok := m.statErr[path]; ok {
 		return api.FileInfo{}, err
 	}
@@ -52,7 +52,7 @@ func (m *memDriver) Stat(_ context.Context, _ int, path string) (api.FileInfo, e
 	return api.FileInfo{}, errors.New("not found: " + path)
 }
 
-func (m *memDriver) ListDir(_ context.Context, _ int, path string) ([]api.FileInfo, error) {
+func (m *memDriver) ListDir(_ context.Context, path string) ([]api.FileInfo, error) {
 	if err, ok := m.listErr[path]; ok {
 		return nil, err
 	}
@@ -112,7 +112,7 @@ func newTree() *memDriver {
 func TestWalkVisitsEveryEntryOnce(t *testing.T) {
 	d := newTree()
 	var seen []string
-	err := Walk(d, 1, "/", func(path string, _ api.FileInfo, err error) error {
+	err := Walk(d, "/", func(path string, _ api.FileInfo, err error) error {
 		if err != nil {
 			t.Errorf("unexpected err on %s: %v", path, err)
 		}
@@ -138,7 +138,7 @@ func TestWalkVisitsEveryEntryOnce(t *testing.T) {
 func TestWalkSkipDirSkipsSubtree(t *testing.T) {
 	d := newTree()
 	var seen []string
-	err := Walk(d, 1, "/", func(path string, info api.FileInfo, _ error) error {
+	err := Walk(d, "/", func(path string, info api.FileInfo, _ error) error {
 		seen = append(seen, path)
 		if info.IsDir && path == "/sub" {
 			return SkipDir
@@ -168,7 +168,7 @@ func TestWalkSkipDirSkipsSubtree(t *testing.T) {
 func TestWalkPropagatesCallbackError(t *testing.T) {
 	d := newTree()
 	want := errors.New("stop now")
-	err := Walk(d, 1, "/", func(path string, _ api.FileInfo, _ error) error {
+	err := Walk(d, "/", func(path string, _ api.FileInfo, _ error) error {
 		if path == "/sub/b.txt" {
 			return want
 		}
@@ -183,7 +183,7 @@ func TestWalkStatErrorGoesToCallback(t *testing.T) {
 	d := newTree()
 	d.statErr = map[string]error{"/": errors.New("boom")}
 	var gotErr error
-	err := Walk(d, 1, "/", func(_ string, _ api.FileInfo, e error) error {
+	err := Walk(d, "/", func(_ string, _ api.FileInfo, e error) error {
 		gotErr = e
 		return e
 	})
@@ -203,7 +203,7 @@ func TestWalkListErrorIsRecoverable(t *testing.T) {
 	d.listErr = map[string]error{"/sub": errors.New("bad list")}
 	var listErrSeen bool
 	var visited []string
-	err := Walk(d, 1, "/", func(path string, _ api.FileInfo, err error) error {
+	err := Walk(d, "/", func(path string, _ api.FileInfo, err error) error {
 		if err != nil {
 			listErrSeen = true
 			return nil // recover
@@ -231,7 +231,7 @@ func TestWalkListErrorIsRecoverable(t *testing.T) {
 func TestWalkNonDirRoot(t *testing.T) {
 	d := newTree()
 	var seen []string
-	err := Walk(d, 1, "/a.txt", func(path string, _ api.FileInfo, _ error) error {
+	err := Walk(d, "/a.txt", func(path string, _ api.FileInfo, _ error) error {
 		seen = append(seen, path)
 		return nil
 	})
@@ -262,7 +262,7 @@ func TestSkipDirOnNonDirIsStopMarker(t *testing.T) {
 	// Returning SkipDir on a non-directory entry must NOT swallow — it
 	// has no skippable subtree, so we treat it as an abort signal.
 	d := newTree()
-	err := Walk(d, 1, "/", func(path string, info api.FileInfo, _ error) error {
+	err := Walk(d, "/", func(path string, info api.FileInfo, _ error) error {
 		if path == "/a.txt" {
 			return SkipDir
 		}

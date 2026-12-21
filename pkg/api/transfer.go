@@ -362,7 +362,7 @@ func (m *MountManager) OpenReader(mountID int, path string) (*Transfer, error) {
 		return nil, ErrMountNotFound
 	}
 	defer release()
-	reader, err := entry.driver.OpenFile(context.Background(), mountID, path)
+	reader, err := entry.driver.OpenFile(context.Background(), path)
 	if err != nil {
 		return nil, err
 	}
@@ -380,7 +380,7 @@ func (m *MountManager) OpenWriter(mountID int, path string) (*Transfer, error) {
 		return nil, ErrMountNotFound
 	}
 	defer release()
-	writer, err := entry.driver.CreateFile(context.Background(), mountID, path)
+	writer, err := entry.driver.CreateFile(context.Background(), path)
 	if err != nil {
 		return nil, err
 	}
@@ -405,7 +405,7 @@ func (m *MountManager) OpenWriterIfMatch(mountID int, path, revision string) (*T
 	if !ok {
 		return nil, ErrConditionNotSupported
 	}
-	writer, err := conditional.CreateFileIfMatch(mountID, path, revision)
+	writer, err := conditional.CreateFileIfMatch(path, revision)
 	if err != nil {
 		return nil, err
 	}

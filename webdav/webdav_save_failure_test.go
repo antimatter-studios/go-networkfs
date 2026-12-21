@@ -53,7 +53,7 @@ func TestSaveFailurePreservesExistingFile(t *testing.T) {
 			}))
 			t.Cleanup(server.Close)
 			driver := mount(t, server.URL)
-			writer, err := driver.CreateFile(context.Background(), 1, "/save.bin")
+			writer, err := driver.CreateFile(context.Background(), "/save.bin")
 			if err != nil {
 				t.Fatal(err)
 			}

@@ -85,7 +85,7 @@ func (d *S3Driver) CheckConfig(config map[string]string) error {
 //	secure            - "true"/"false"; default "true" (HTTPS)
 //	prefix            - optional key prefix treated as the filesystem root
 //	use_path_style    - "true" forces path-style addressing (MinIO etc.)
-func (d *S3Driver) mount(mountID int, config map[string]string) error {
+func (d *S3Driver) mount(config map[string]string) error {
 	if err := d.CheckConfig(config); err != nil {
 		return err
 	}
@@ -154,12 +154,12 @@ func (d *S3Driver) mount(mountID int, config map[string]string) error {
 }
 
 // Unmount retires the client and closes its idle HTTP connections.
-func (d *S3Driver) unmount(mountID int) error {
+func (d *S3Driver) unmount() error {
 	return d.mounts.Clear()
 }
 
 // Stat retrieves file/directory metadata.
-func (d *S3Driver) stat(mountID int, path string) (api.FileInfo, error) {
+func (d *S3Driver) stat(path string) (api.FileInfo, error) {
 	m, release := d.mounts.Acquire()
 	if m == nil {
 		return api.FileInfo{}, api.ErrNotConnected
@@ -211,9 +211,9 @@ func (d *S3Driver) stat(mountID int, path string) (api.FileInfo, error) {
 }
 
 // ListDir returns a directory whole: ListDirFunc collected.
-func (d *S3Driver) listdir(mountID int, path string) ([]api.FileInfo, error) {
+func (d *S3Driver) listdir(path string) ([]api.FileInfo, error) {
 	return api.CollectDir(func(yield func(api.FileInfo) error) error {
-		return d.ListDirFunc(context.Background(), mountID, path, yield)
+		return d.ListDirFunc(context.Background(), path, yield)
 	})
 }
 
@@ -223,7 +223,7 @@ const listPageSize = 1000
 // ListDirFunc implements api.DirStreamer. Objects and common prefixes are
 // yielded together in the order of their keys. A file and a directory of one
 // name are reported once, as the file.
-func (d *S3Driver) ListDirFunc(ctx context.Context, mountID int, path string, yield func(api.FileInfo) error) error {
+func (d *S3Driver) ListDirFunc(ctx context.Context, path string, yield func(api.FileInfo) error) error {
 	m, release := d.mounts.Acquire()
 	if m == nil {
 		return api.ErrNotConnected
@@ -327,7 +327,7 @@ func (n *listedNames) first(rel string) bool {
 }
 
 // OpenFile returns a streaming reader for the object.
-func (d *S3Driver) openfile(mountID int, path string) (io.ReadCloser, error) {
+func (d *S3Driver) openfile(path string) (io.ReadCloser, error) {
 	m, release := d.mounts.Acquire()
 	if m == nil {
 		return nil, api.ErrNotConnected
@@ -410,7 +410,7 @@ func (w *s3Writer) Close() error {
 	})
 }
 
-func (d *S3Driver) createfile(mountID int, path string) (io.WriteCloser, error) {
+func (d *S3Driver) createfile(path string) (io.WriteCloser, error) {
 	m, release := d.mounts.Acquire()
 	if m == nil {
 		return nil, api.ErrNotConnected
@@ -420,7 +420,7 @@ func (d *S3Driver) createfile(mountID int, path string) (io.WriteCloser, error) 
 
 // Mkdir creates a zero-byte `path/` placeholder object. This is the
 // same convention the S3 console uses so that empty directories persist.
-func (d *S3Driver) mkdir(mountID int, path string) error {
+func (d *S3Driver) mkdir(path string) error {
 	m, release := d.mounts.Acquire()
 	if m == nil {
 		return api.ErrNotConnected
@@ -440,7 +440,7 @@ func (d *S3Driver) mkdir(mountID int, path string) error {
 // recognised via the `path/` placeholder. Non-empty directories return
 // an error — matching POSIX rmdir semantics; callers that want rm -r
 // should list and delete recursively.
-func (d *S3Driver) remove(mountID int, path string) error {
+func (d *S3Driver) remove(path string) error {
 	m, release := d.mounts.Acquire()
 	if m == nil {
 		return api.ErrNotConnected
@@ -486,7 +486,7 @@ func (d *S3Driver) remove(mountID int, path string) error {
 // Rename moves/renames a file or directory. S3 has no native rename:
 // for files we copy + delete; for directories we recursively copy every
 // object under the source prefix to the destination prefix, then delete.
-func (d *S3Driver) rename(mountID int, oldPath, newPath string) error {
+func (d *S3Driver) rename(oldPath, newPath string) error {
 	m, release := d.mounts.Acquire()
 	if m == nil {
 		return api.ErrNotConnected
@@ -586,38 +586,38 @@ func normalizePrefix(prefix string) string {
 // Context-aware api.Driver methods; each delegates the blocking call and
 // returns as soon as the context is cancelled.
 
-func (d *S3Driver) Mount(ctx context.Context, mountID int, config map[string]string) error {
-	return api.AwaitErr(ctx, func() error { return d.mount(mountID, config) })
+func (d *S3Driver) Mount(ctx context.Context, config map[string]string) error {
+	return api.AwaitErr(ctx, func() error { return d.mount(config) })
 }
 
-func (d *S3Driver) Unmount(ctx context.Context, mountID int) error {
-	return api.AwaitErr(ctx, func() error { return d.unmount(mountID) })
+func (d *S3Driver) Unmount(ctx context.Context) error {
+	return api.AwaitErr(ctx, func() error { return d.unmount() })
 }
 
-func (d *S3Driver) Stat(ctx context.Context, mountID int, path string) (api.FileInfo, error) {
-	return api.Await(ctx, func() (api.FileInfo, error) { return d.stat(mountID, path) })
+func (d *S3Driver) Stat(ctx context.Context, path string) (api.FileInfo, error) {
+	return api.Await(ctx, func() (api.FileInfo, error) { return d.stat(path) })
 }
 
-func (d *S3Driver) ListDir(ctx context.Context, mountID int, path string) ([]api.FileInfo, error) {
-	return api.Await(ctx, func() ([]api.FileInfo, error) { return d.listdir(mountID, path) })
+func (d *S3Driver) ListDir(ctx context.Context, path string) ([]api.FileInfo, error) {
+	return api.Await(ctx, func() ([]api.FileInfo, error) { return d.listdir(path) })
 }
 
-func (d *S3Driver) OpenFile(ctx context.Context, mountID int, path string) (io.ReadCloser, error) {
-	return api.Await(ctx, func() (io.ReadCloser, error) { return d.openfile(mountID, path) })
+func (d *S3Driver) OpenFile(ctx context.Context, path string) (io.ReadCloser, error) {
+	return api.Await(ctx, func() (io.ReadCloser, error) { return d.openfile(path) })
 }
 
-func (d *S3Driver) CreateFile(ctx context.Context, mountID int, path string) (io.WriteCloser, error) {
-	return api.Await(ctx, func() (io.WriteCloser, error) { return d.createfile(mountID, path) })
+func (d *S3Driver) CreateFile(ctx context.Context, path string) (io.WriteCloser, error) {
+	return api.Await(ctx, func() (io.WriteCloser, error) { return d.createfile(path) })
 }
 
-func (d *S3Driver) Mkdir(ctx context.Context, mountID int, path string) error {
-	return api.AwaitErr(ctx, func() error { return d.mkdir(mountID, path) })
+func (d *S3Driver) Mkdir(ctx context.Context, path string) error {
+	return api.AwaitErr(ctx, func() error { return d.mkdir(path) })
 }
 
-func (d *S3Driver) Remove(ctx context.Context, mountID int, path string) error {
-	return api.AwaitErr(ctx, func() error { return d.remove(mountID, path) })
+func (d *S3Driver) Remove(ctx context.Context, path string) error {
+	return api.AwaitErr(ctx, func() error { return d.remove(path) })
 }
 
-func (d *S3Driver) Rename(ctx context.Context, mountID int, oldPath, newPath string) error {
-	return api.AwaitErr(ctx, func() error { return d.rename(mountID, oldPath, newPath) })
+func (d *S3Driver) Rename(ctx context.Context, oldPath, newPath string) error {
+	return api.AwaitErr(ctx, func() error { return d.rename(oldPath, newPath) })
 }
