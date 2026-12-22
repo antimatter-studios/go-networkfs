@@ -1,11 +1,13 @@
 #!/usr/bin/env bash
 #
-# ci-install-chore.sh — install the pinned chore, on a CI runner or in an image.
+# ci-install-chore.sh — install the pinned chore in the test runner image.
 #
-# EVERY CI JOB RUNS CHORE TASKS (issue #8: chore is the one entry point), so
-# chore has to be there before anything else happens. Pinned by CHORE_VERSION,
-# which the workflow sets in one place, and checked against the release's own
-# checksums — an unpinned tool is a gate whose meaning changes without a
+# NOT FOR A CI JOB: it keeps no copy for when GitHub's release storage is down,
+# and rust-fs-core's install-chore action does (issue #206).
+#
+# The container runs chore tasks (issue #8: chore is the one entry point).
+# Pinned by CHORE_VERSION, which the Dockerfile sets, and checked against the
+# release's own checksums — an unpinned tool is a gate whose meaning changes without a
 # commit.
 #
 # The release tarball, not `go install`: the runner image for the containerised

@@ -28,6 +28,11 @@ name: CI
 # if a job here is missing from `ci-ok`'s `needs:`, if `ci-ok` loses
 # `if: always()`, or if `.github-guard` names anything but `ci-ok`.
 #
+# CHORE COMES FROM rust-fs-core's install-chore ACTION, the family's one
+# installer. Each tool a job downloads from GitHub's release storage has a
+# verified copy in actions/cache for when that host is down (#206):
+# scripts/tests/release-storage-outage.sh.
+#
 # THE TIERS NEED A SIBLING. ../rust-fs-core/scripts/tier.sh runs the suite through
 # rust-fs-core's ../rust-fs-core/scripts/output-budget.sh, which is NOT committed here: a
 # copy that nothing compares is a copy that drifts, and this family had three
@@ -57,9 +62,6 @@ permissions:
   contents: read
 
 env:
-  # One pin for every job. chore is how this repository is driven, so it is
-  # installed before anything else and checked against the release checksums.
-  CHORE_VERSION: "0.11.0"
   # A cache download that stalls is dropped after 90 seconds per 128 MiB, and
   # the job goes on without the cache. The default is 10 minutes, and it bites
   # even after the download has already failed: one read gives up at 100
@@ -132,7 +134,7 @@ jobs:
         with:
           fetch-depth: 0
       - name: Install chore
-        run: scripts/ci-install-chore.sh
+        uses: antimatter-studios/rust-fs-core/.github/actions/install-chore@latest
       - name: chore siblings
         run: chore siblings
       - name: Classify the change
@@ -232,7 +234,7 @@ jobs:
           cache: true
 
       - name: install chore
-        run: scripts/ci-install-chore.sh
+        uses: antimatter-studios/rust-fs-core/.github/actions/install-chore@latest
 
       - name: ready to check
         id: ready
@@ -333,11 +335,33 @@ jobs:
           cache: true
 
       - name: install chore
-        run: scripts/ci-install-chore.sh
+        uses: antimatter-studios/rust-fs-core/.github/actions/install-chore@latest
+
+      # A cache entry's version includes its compression, as in integration.
+      - name: zstd for the cache
+        if: runner.os == 'Linux'
+        run: command -v zstd >/dev/null || { sudo apt-get update && sudo apt-get install -y zstd; }
+
+      # The golangci-lint tarball an earlier run verified. scripts/tools.sh
+      # checks it against the pinned SHA-256 again before it installs it (#206).
+      - uses: actions/cache/restore@v4
+        id: golangci
+        with:
+          path: tmp/golangci-lint
+          key: ${{ runner.os }}-${{ runner.arch }}-golangci-lint-${{ hashFiles('scripts/tools.sh') }}
+          restore-keys: ${{ runner.os }}-${{ runner.arch }}-golangci-lint-
 
       # The pinned golangci-lint, and the pinned rust-fs-core beside this checkout.
       - name: chore tools
         run: chore tools
+
+      # A queue run never saves: no other run can read what it saved.
+      - uses: actions/cache/save@v4
+        if: github.event_name != 'merge_group' && steps.golangci.outputs.cache-hit != 'true'
+        with:
+          path: tmp/golangci-lint
+          key: ${{ runner.os }}-${{ runner.arch }}-golangci-lint-${{ hashFiles('scripts/tools.sh') }}
+
       - name: chore siblings
         run: chore siblings
 
@@ -483,6 +507,15 @@ jobs:
             ${{ runner.os }}-${{ runner.arch }}-networkfs-integration-${{ hashFiles('go.mod', 'go.sum', '.github/docker/testrunner/Dockerfile') }}-
             ${{ runner.os }}-${{ runner.arch }}-networkfs-integration-
 
+      # The S3 server an earlier run verified. scripts/sss3-server.sh checks it
+      # against the pinned SHA-256 again before it runs it (#206).
+      - uses: actions/cache/restore@v4
+        id: sss3
+        with:
+          path: build/sss3/stupid-simple-s3-*
+          key: ${{ runner.os }}-${{ runner.arch }}-sss3-${{ hashFiles('scripts/sss3-server.sh') }}
+          restore-keys: ${{ runner.os }}-${{ runner.arch }}-sss3-
+
       # The eleven servers are containers. The suite runs on this runner, with Go
       # and the C compiler it already has or fetches in seconds, so no job
       # unpacks the 1.2 GB compiler image (SUITE_RUNNER in docker-suite.sh).
@@ -500,7 +533,7 @@ jobs:
         run: command -v gcc >/dev/null || { sudo apt-get update && sudo apt-get install -y build-essential; }
 
       - name: install chore
-        run: scripts/ci-install-chore.sh
+        uses: antimatter-studios/rust-fs-core/.github/actions/install-chore@latest
 
       - name: chore siblings
         run: chore siblings
@@ -521,6 +554,13 @@ jobs:
         with:
           path: .ci-cache/go-networkfs
           key: ${{ runner.os }}-${{ runner.arch }}-networkfs-integration-${{ hashFiles('go.mod', 'go.sum', '.github/docker/testrunner/Dockerfile') }}-${{ github.run_id }}
+
+      # Only what passed its checksum has this name.
+      - uses: actions/cache/save@v4
+        if: always() && github.event_name != 'merge_group' && steps.sss3.outputs.cache-hit != 'true' && hashFiles('build/sss3/stupid-simple-s3-*') != ''
+        with:
+          path: build/sss3/stupid-simple-s3-*
+          key: ${{ runner.os }}-${{ runner.arch }}-sss3-${{ hashFiles('scripts/sss3-server.sh') }}
 
       - uses: actions/upload-artifact@v4
         if: always()

@@ -30,12 +30,6 @@ on:
 permissions:
   contents: read
 
-env:
-  # The chore scripts/ci-install-chore.sh installs, as in ci.yml. Without it
-  # the install stops before anything runs, which every nightly did from #32
-  # until this line (#38; scripts/tests/workflow-steps-have-their-inputs.sh).
-  CHORE_VERSION: "0.11.0"
-
 jobs:
   # The runner gate, as in ci.yml: a scheduled run is placed like any other.
   fuzz-gate:
@@ -74,7 +68,7 @@ jobs:
           cache: true
 
       - name: install chore
-        run: scripts/ci-install-chore.sh
+        uses: antimatter-studios/rust-fs-core/.github/actions/install-chore@latest
 
       # Eight targets at five minutes each is forty minutes of wall clock,
       # which is what a nightly is for and what a pull request is not.

@@ -35,7 +35,26 @@ cd "$REPO"
 GOLANGCI_VERSION="${GOLANGCI_VERSION:-2.11.4}"
 GOVULNCHECK_VERSION="${GOVULNCHECK_VERSION:-v1.8.0}"
 
+# SHA-256 of each v2.11.4 tarball, from the release's checksums.txt. Moves with
+# GOLANGCI_VERSION. Checked before anything is unpacked, wherever it came from.
+golangci_sha() {
+    case "$1" in
+        golangci-lint-2.11.4-linux-amd64.tar.gz)  echo 200c5b7503f67b59a6743ccf32133026c174e272b930ee79aa2aa6f37aca7ef1 ;;
+        golangci-lint-2.11.4-linux-arm64.tar.gz)  echo 3bcfa2e6f3d32b2bf5cd75eaa876447507025e0303698633f722a05331988db4 ;;
+        golangci-lint-2.11.4-darwin-amd64.tar.gz) echo c900d4048db75d1edfd550fd11cf6a9b3008e7caa8e119fcddbc700412d63e60 ;;
+        golangci-lint-2.11.4-darwin-arm64.tar.gz) echo 02db2a2dae8b26812e53b0688a6f617e3ef1f489790e829ea22862cf76945675 ;;
+        *) return 1 ;;
+    esac
+}
+
+sha256() {
+    if command -v sha256sum >/dev/null 2>&1; then sha256sum "$1"; else shasum -a 256 "$1"; fi | cut -d' ' -f1
+}
+
 BIN="$REPO/tmp/bin"
+# The verified tarball stays here. CI caches this directory, so a job still has
+# its linter while GitHub's release storage is down (issue #206).
+KEPT="$REPO/tmp/golangci-lint"
 CHECK_ONLY=0
 [ "${1:-}" = "--check" ] && CHECK_ONLY=1
 
@@ -46,7 +65,7 @@ version_of_golangci() {
 }
 
 install_golangci() {
-    local os arch url tmp
+    local os arch name tarball want got tmp
     case "$(uname -s)" in
         Darwin) os=darwin ;;
         Linux)  os=linux ;;
@@ -57,15 +76,29 @@ install_golangci() {
         arm64|aarch64) arch=arm64 ;;
         *) echo "tools.sh: no golangci-lint build for $(uname -m)" >&2; return 1 ;;
     esac
-    url="https://github.com/golangci/golangci-lint/releases/download/v$GOLANGCI_VERSION/golangci-lint-$GOLANGCI_VERSION-$os-$arch.tar.gz"
+    name="golangci-lint-$GOLANGCI_VERSION-$os-$arch"
+    tarball="$KEPT/$name.tar.gz"
+    want="$(golangci_sha "$name.tar.gz")" || { echo "tools.sh: no pinned SHA-256 for $name.tar.gz" >&2; return 1; }
     tmp="$(mktemp -d)"
     trap 'rm -rf "$tmp"' RETURN
-    echo "tools.sh: fetching golangci-lint $GOLANGCI_VERSION ($os-$arch)"
-    # The release tarball, not `go install`: the same binary the upstream
-    # action uses, in seconds rather than the minutes compiling it costs.
-    curl -sSfL "$url" | tar -xz -C "$tmp"
+    if [ -f "$tarball" ] && [ "$(sha256 "$tarball")" = "$want" ]; then
+        echo "tools.sh: golangci-lint $GOLANGCI_VERSION ($os-$arch) from the kept copy"
+    else
+        [ ! -f "$tarball" ] || echo "tools.sh: the kept $name.tar.gz does not match its SHA-256, and is not used" >&2
+        rm -rf "$KEPT"
+        echo "tools.sh: fetching golangci-lint $GOLANGCI_VERSION ($os-$arch)"
+        # The release tarball, not `go install`: the same binary the upstream
+        # action uses, in seconds rather than the minutes compiling it costs.
+        curl -sSfL --retry 5 --retry-all-errors --retry-delay 2 -o "$tmp/$name.tar.gz" \
+            "https://github.com/golangci/golangci-lint/releases/download/v$GOLANGCI_VERSION/$name.tar.gz"
+        got="$(sha256 "$tmp/$name.tar.gz")"
+        [ "$got" = "$want" ] || { echo "tools.sh: $name.tar.gz has SHA-256 $got, not the pinned $want" >&2; return 1; }
+        mkdir -p "$KEPT"
+        mv "$tmp/$name.tar.gz" "$tarball"
+    fi
+    tar -xzf "$tarball" -C "$tmp"
     mkdir -p "$BIN"
-    mv "$tmp/golangci-lint-$GOLANGCI_VERSION-$os-$arch/golangci-lint" "$BIN/golangci-lint"
+    mv "$tmp/$name/golangci-lint" "$BIN/golangci-lint"
     chmod +x "$BIN/golangci-lint"
 }
 
