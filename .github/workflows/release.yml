@@ -42,6 +42,10 @@ jobs:
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@v4
+      # Never runs on a Mac; ci-go-toolcache.sh wants it before every setup-go.
+      - name: Go in the tool cache for the gated runner
+        if: runner.os == 'Linux'
+        run: scripts/ci-go-toolcache.sh
       - uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
@@ -75,6 +79,7 @@ jobs:
         run: command -v x86_64-linux-gnu-gcc >/dev/null || { sudo apt-get update && sudo apt-get install -y build-essential; }
       # The antimatter-vps image has no Go in its tool cache (issue #121).
       - name: Go in the tool cache for the gated runner
+        if: runner.os == 'Linux'
         run: scripts/ci-go-toolcache.sh
       - uses: actions/setup-go@v5
         with:
@@ -109,6 +114,7 @@ jobs:
         run: command -v aarch64-linux-gnu-gcc >/dev/null || { sudo apt-get update && sudo apt-get install -y gcc-aarch64-linux-gnu libc6-dev-arm64-cross; }
       # The antimatter-vps image has no Go in its tool cache (issue #121).
       - name: Go in the tool cache for the gated runner
+        if: runner.os == 'Linux'
         run: scripts/ci-go-toolcache.sh
       - uses: actions/setup-go@v5
         with:
@@ -143,6 +149,7 @@ jobs:
         run: command -v x86_64-w64-mingw32-gcc >/dev/null || { sudo apt-get update && sudo apt-get install -y gcc-mingw-w64-x86-64; }
       # The antimatter-vps image has no Go in its tool cache (issue #121).
       - name: Go in the tool cache for the gated runner
+        if: runner.os == 'Linux'
         run: scripts/ci-go-toolcache.sh
       - uses: actions/setup-go@v5
         with:
