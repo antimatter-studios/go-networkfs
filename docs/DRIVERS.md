@@ -20,7 +20,7 @@ dispatcher light up automatically.
 <name>/
   <name>.go            package <name>: driver impl + New + DriverTypeID
   <name>_test.go       unit + integration tests
-  cmd/<name>/main.go   package main: cgo wrapper -> lib<name>.a
+  cmd/<name>/          package main: generated cgo wrapper -> lib<name>.a
 ```
 
 Nothing exotic lives anywhere else. If you need helpers, put them in
@@ -135,25 +135,24 @@ Required coverage:
 
 ## The C-ABI wrapper
 
-Every driver has a `cmd/<name>/main.go` that exposes its operations via
+Every driver has a `cmd/<name>/` that exposes its operations via
 cgo as `<name>_mount`, `<name>_unmount`, `<name>_stat`, … functions.
-The wrappers are ~150 lines each and near-identical between drivers —
-see [ftp/cmd/ftp/main.go](../ftp/cmd/ftp/main.go) as the template.
+`hack/genabi` writes it: add the driver to
+[hack/genabi/drivers.go](../hack/genabi/drivers.go), naming the optional
+capabilities it implements, and run `chore generate`. An export every driver
+should have goes into [hack/genabi/templates](../hack/genabi/templates).
+Never edit the output; `chore check:generated` refuses it.
 
 Rules:
 
 - All cgo conversions (`C.CString`, `C.GoString`, `C.CBytes`, `C.free`)
-  happen inline in the `main.go`. The `pkg/api/cgo` helpers only deal in
+  happen in the wrapper itself. The `pkg/api/cgo` helpers only deal in
   pure Go types — `*C.char` can't cross package boundaries in cgo.
 - Every function that returns memory to the caller allocates it with
   `C.CString` / `C.CBytes` and documents that the caller must free it
   via `<name>_free`.
 - Error codes: `0` success, `1` generic failure, `-1` bad input.
   Detailed error text comes back via the `outJSON` out-parameter.
-
-A codegen path for these wrappers is on the roadmap
-([ROADMAP.md §19](ROADMAP.md#19-code-generation-for-c-abi-wrappers--m));
-until it lands, copy-paste is fine.
 
 ## The combined dispatcher
 
