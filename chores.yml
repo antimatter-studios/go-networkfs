@@ -364,7 +364,18 @@ tasks:
     # workflow's `@latest` changing under a pull request that touched nothing.
     cmds:
       - 'scripts/lint.sh'
+      - task: check:generated
       - task: check:ci-gate
+
+  generate:
+    desc: Write every <driver>/cmd/<driver>/ C wrapper from hack/genabi's templates and driver list
+    cmds: ['go run ./hack/genabi']
+
+  check:generated:
+    desc: "The committed C wrappers are exactly what `chore generate` writes"
+    # It regenerates in memory and changes nothing. A stale file, a hand edit,
+    # a missing file and one no template produces each fail, by name.
+    cmds: ['go run ./hack/genabi -check']
 
   check:ci-gate:
     desc: "ci-ok needs every job in ci.yml, and .github-guard requires ci-ok alone"

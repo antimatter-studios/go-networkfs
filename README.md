@@ -877,13 +877,33 @@ gdrive/   gdrive/cmd/gdrive/     - GDrive driver  -> libgdrive.a
 s3/       s3/cmd/s3/             - S3 driver      -> libs3.a
 onedrive/ onedrive/cmd/onedrive/ - OneDrive driver -> libonedrive.a
 examples/                        - Runnable Go examples (list/upload/walk)
+hack/genabi/                     - Generator of the per-driver C wrappers
 test-server/                     - docker-compose FTP/SFTP/WebDAV/SMB harness
 docs/                            - ROADMAP, DRIVERS, plan notes
 ```
 
-### Why the cgo helpers are inlined per-main
+### The C wrappers are generated
 
-Each `cmd/*/main.go` carries its own copy of the cgo bridge helpers
+`hack/genabi` writes every non-test Go file in the eight
+`<driver>/cmd/<driver>/` directories, and each carries a
+`Code generated ... DO NOT EDIT.` marker. Change its input, never its output:
+
+- `hack/genabi/templates/` holds one template per file. An export added
+  there reaches all eight drivers.
+- `hack/genabi/drivers.go` is the per-driver spec: names, the documented
+  config, and the capabilities whose exports a driver has.
+
+```bash
+chore generate          # write the wrappers
+chore check:generated   # fail if they differ; `chore lint` and CI run it
+```
+
+The combined archive's wrapper, `cmd/networkfs/`, takes a driver type per
+call and is written by hand.
+
+### Why the cgo helpers are repeated per-main
+
+Each archive's `main.go` has its own copy of the cgo bridge helpers
 (`stringFromC`, `jsonToC`, `setOutBytes`, etc.). When those helpers
 live in a separate Go package and their signatures mention `*C.char`,
 the `C.char` becomes a package-scoped named type that is not
@@ -893,7 +913,7 @@ type identity breaks the build.
 `pkg/api/cgo/` therefore exposes only pure-Go helpers (JSON
 serialisation, success/error result shapes) that the mains can safely
 call. Anything involving `*C.char` — string conversion, byte-slice
-pointers, free — has to stay inline in each main.
+pointers, free — stays in each main, where the generator writes it.
 
 ## Embedding via cgo (host integration)
 
@@ -917,7 +937,7 @@ the same evidence:
 
 | Job | Runs |
 |---|---|
-| `checks (lint, govulncheck, c-archive, test)` | `chore lint` (gofmt -s + the pinned golangci-lint), `chore vulncheck`, `chore deps:verify`, `chore vet`, `chore test:scripts`, `chore test:native`, `chore archives:host`, `chore tui` |
+| `checks (lint, govulncheck, c-archive, test)` | `chore lint` (gofmt -s + the pinned golangci-lint + `check:generated`), `chore vulncheck`, `chore deps:verify`, `chore vet`, `chore test:scripts`, `chore test:native`, `chore archives:host`, `chore tui` |
 | `test (macos-latest)` | `chore deps:verify`, `chore vet`, `chore test:scripts`, `chore test:native`, `chore archives:host`, `chore tui` |
 | `integration (containerised)` | `chore test` — eleven servers, every tagged integration test, the C ABI harnesses, and the coverage profile that includes them |
 

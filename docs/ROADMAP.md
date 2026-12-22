@@ -205,21 +205,21 @@ TLS, compression, parsing — all areas we pull in as the drivers land).
 
 ## P4 — developer experience
 
-### 19. Code generation for C-ABI wrappers · M
-The five `cmd/*/main.go` files are ~150 lines of near-identical cgo
-boilerplate. Each new driver adds another copy; every API change edits
-five files. Generate them from a single template and a tiny spec file:
+### 19. Code generation for C-ABI wrappers · DONE
+The eight `<driver>/cmd/<driver>/` wrappers were near-identical cgo
+boilerplate copied by hand. `hack/genabi` now writes them from one set of
+templates and a per-driver spec (`hack/genabi/drivers.go`), so an export
+added to a template reaches every driver:
 
-```yaml
-# driver.gen.yaml
-name: sftp
-type_id: 2
-package: github.com/antimatter-studios/go-networkfs/sftp
+```
+chore generate          write the wrappers
+chore check:generated   fail if the committed files differ
 ```
 
-Commit the generated files so downstream builds don't need the
-generator, but fail CI if the generated output is stale (`go generate
-./... && git diff --exit-code`).
+The output is committed, so building an archive does not need the
+generator. `chore lint`, which CI runs, includes `check:generated`, and
+`scripts/tests/generated-wrappers.sh` proves that it refuses a hand edit.
+The combined `cmd/networkfs` wrapper is still written by hand.
 
 ### 20. One entry point · DONE
 Done, and then done again. A `Makefile` landed first and grew to 406
