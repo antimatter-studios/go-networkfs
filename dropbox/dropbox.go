@@ -537,6 +537,49 @@ func (d *DropboxDriver) rename(oldPath, newPath string) error {
 	return wrapDbxError(err)
 }
 
+// checksum returns the file's native content_hash from get_metadata,
+// without downloading the file. Dropbox's content hash is its own algorithm
+// (4 MiB block SHA-256s, then SHA-256 of the block hashes), not a plain
+// SHA-256 of the file.
+func (d *DropboxDriver) checksum(path, algorithm string) (string, error) {
+	m, release := d.mounts.Acquire()
+	if m == nil {
+		return "", api.ErrNotConnected
+	}
+	defer release()
+
+	algo := canonicalChecksumAlgorithm(algorithm)
+	if algo != "" && algo != "DROPBOXCONTENTHASH" && algo != "CONTENTHASH" && algo != "DROPBOX" {
+		return "", fmt.Errorf("%w: Dropbox offers its content hash only", api.ErrUnsupportedAlgorithm)
+	}
+	p := dbxPath(path)
+	if p == "" {
+		return "", &api.DriverError{Code: 5, Message: "dropbox: the root has no checksum"}
+	}
+	meta, err := m.client.GetMetadata(files.NewGetMetadataArg(p))
+	if err != nil {
+		return "", wrapDbxError(err)
+	}
+	file, ok := meta.(*files.FileMetadata)
+	if !ok {
+		return "", &api.DriverError{Code: 5, Message: "dropbox: not a file: " + path}
+	}
+	if file.ContentHash == "" {
+		return "", &api.DriverError{Code: 5, Message: "dropbox: no content hash for " + path}
+	}
+	return strings.ToLower(file.ContentHash), nil
+}
+
+func canonicalChecksumAlgorithm(algo string) string {
+	var b strings.Builder
+	for _, r := range strings.ToUpper(algo) {
+		if r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' {
+			b.WriteRune(r)
+		}
+	}
+	return b.String()
+}
+
 // thumbnailBucketTag returns the Dropbox ThumbnailSize tag value for
 // the smallest provider bucket >= sizePx (long edge). Falls back to
 // the largest bucket for unreasonably large requests.
@@ -634,4 +677,9 @@ func (d *DropboxDriver) Rename(ctx context.Context, oldPath, newPath string) err
 
 func (d *DropboxDriver) GetThumbnail(ctx context.Context, path string, sizePx int) ([]byte, error) {
 	return api.Await(ctx, func() ([]byte, error) { return d.getthumbnail(path, sizePx) })
+}
+
+// Checksum implements api.Checksumer from Dropbox's content_hash metadata.
+func (d *DropboxDriver) Checksum(ctx context.Context, path, algorithm string) (string, error) {
+	return api.Await(ctx, func() (string, error) { return d.checksum(path, algorithm) })
 }

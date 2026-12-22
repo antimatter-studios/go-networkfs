@@ -1058,3 +1058,16 @@ func TestIntegrationStatFSUnsupported(t *testing.T) {
 		t.Errorf("StatFS on FTP = %v, want ErrNotSupported", err)
 	}
 }
+
+// The in-process FTP server computes no checksums, so a checksum request is
+// refused without opening or reading the file rather than downloading it.
+func TestIntegrationChecksumUnsupportedByServer(t *testing.T) {
+	ft := startFTPServer(t)
+	d := mount(t, ft)
+	if _, ok := any(d).(api.Checksumer); !ok {
+		t.Error("FTPDriver does not implement api.Checksumer")
+	}
+	if _, err := api.Checksum(context.Background(), d, "/missing", "SHA-256"); !errors.Is(err, api.ErrNotSupported) && !errors.Is(err, api.ErrUnsupportedAlgorithm) {
+		t.Errorf("Checksum = %v, want ErrNotSupported or ErrUnsupportedAlgorithm", err)
+	}
+}

@@ -46,6 +46,17 @@ All drivers implement `Mount`, `Unmount`, `Stat`, `ListDir`, `OpenFile`,
   is the space a non-root caller may use. The other drivers don't implement
   this capability, and `api.StatFS` (and the C ABI) return
   `api.ErrNotSupported` without sending anything.
+- **`Checksumer`** — S3 / FTP / Dropbox. `Checksum` returns the
+  server-computed hash of a remote file without downloading it: S3's
+  ETag (MD5 for single-part objects), FTP's `HASH` or legacy
+  `XCRC`/`XSHA`/`XMD5` command, and Dropbox's native `content_hash`.
+  A driver that implements the capability but cannot compute the
+  requested algorithm returns an error matching
+  `api.ErrUnsupportedAlgorithm`; drivers without the capability return
+  `api.ErrNotSupported` without attempting anything. The C ABI exports
+  `networkfs_checksum` (and `s3_checksum`/`ftp_checksum`/
+  `dropbox_checksum`), returning `2` for no capability and `3` for an
+  unsupported algorithm.
 - **`StatsProvider`** — every driver. HTTP-based drivers (Dropbox /
   GDrive / OneDrive / WebDAV / S3) wire the shared `CountingTransport`
   into their `*http.Client`. Socket-based drivers (FTP / SFTP / SMB)
@@ -99,6 +110,8 @@ Passed to `Mount` as `map[string]string` (Go) or a JSON object (C ABI).
   single-shot `/files/upload`.
 - Provider-native thumbnails via the `Thumbnailer` capability for
   Dropbox / Google Drive / OneDrive — never downloads the source file.
+- Provider-native checksums via the `Checksumer` capability for S3 / FTP /
+  Dropbox — never downloads the source file.
 - FTPS verifies against system roots by default (no silent
   `InsecureSkipVerify`); `MinVersion` pinned to TLS 1.2.
 - SFTP enforces `known_hosts` strict checking unless
@@ -165,8 +178,9 @@ mount stays usable for later calls. The C ABI creates a context per call: set
   mount. ROADMAP §12.
 - **GDrive integration tests** against a fake — only unit tests on pure
   helpers. ROADMAP §11.
-- **Checksums, atomic rename-into-place** — none of these are exposed
-  (ROADMAP §P7).
+- **Atomic rename-into-place** — not exposed yet (ROADMAP §P7).
+- **Checksums outside S3/FTP/Dropbox** — only those three implement
+  `Checksumer` today; other drivers return `api.ErrNotSupported`.
 - **Symlinks outside SFTP** — only SFTP implements `Readlinker` /
   `Symlinker` today; other drivers return `api.ErrNotSupported`.
 - **Free-space queries outside SFTP** — only SFTP implements `StatFSer`
@@ -256,7 +270,9 @@ when they should land, not by theme.
       drivers that can't
 - [x] `StatFS(path)` returning `FSInfo` via `StatFSer` on SFTP, with an
       `ErrNotSupported` path for drivers that can't
-- [ ] `Checksum(path, algo)`, `RenameOver`
+- [x] `Checksum(path, algo)` via `Checksumer` on S3, FTP and Dropbox
+      with `ErrNotSupported` and `ErrUnsupportedAlgorithm` paths
+- [ ] `RenameOver`
 
 ## Changelog
 

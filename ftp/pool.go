@@ -290,6 +290,22 @@ func (p *pool) Rename(from, to string) error {
 	return p.do(func(client *goftp.Client) error { return client.Rename(from, to) })
 }
 
+func (p *pool) ChecksumAlgorithms() (algos []string, err error) {
+	err = p.do(func(client *goftp.Client) error {
+		algos, err = client.ChecksumAlgorithms()
+		return err
+	})
+	return algos, err
+}
+
+func (p *pool) Checksum(path, algorithm string) (sum string, err error) {
+	err = p.do(func(client *goftp.Client) error {
+		sum, err = client.Checksum(path, algorithm)
+		return err
+	})
+	return sum, err
+}
+
 func (p *pool) Retrieve(path string, dest io.Writer) error {
 	return p.do(func(client *goftp.Client) error { return client.Retrieve(path, dest) })
 }

@@ -3,7 +3,7 @@
 // Builds as: go build -buildmode=c-archive -o libftp.a ./ftp/cmd/ftp
 // Exports: ftp_version, ftp_mount, ftp_unmount, ftp_stat, ftp_listdir,
 // ftp_openfile, ftp_writefile, ftp_mkdir, ftp_remove, ftp_rename,
-// ftp_free.
+// ftp_checksum, ftp_free.
 //
 // NOTE: cgo marshaling helpers (StringFromC, JSONToC, SetOutString, …)
 // are intentionally inlined here rather than imported from
@@ -30,6 +30,7 @@ import "C"
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"math"
 	"unsafe"
@@ -244,8 +245,40 @@ func ftp_rename(mountID C.int, oldPath *C.char, newPath *C.char) C.int {
 	return 0
 }
 
+// Returns the server-computed checksum of path for algorithm via outHash
+// (caller must free with ftp_free). On failure *outHash is NULL. On
+// non-zero return *outErr carries a message to free with ftp_free:
+//
+//	0  success
+//	1  failure: unmounted ID or a transport/server error
+//	2  the driver does not support checksums
+//	3  the driver cannot compute the algorithm; nothing was downloaded
+//
+//export ftp_checksum
+func ftp_checksum(mountID C.int, path *C.char, algorithm *C.char, outHash **C.char, outErr **C.char) C.int {
+	if outHash != nil {
+		*outHash = nil
+	}
+	if outErr != nil {
+		*outErr = nil
+	}
+	sum, err := api.Checksum(context.Background(), driver, stringFromC(path), stringFromC(algorithm))
+	if err != nil {
+		setOutString(outErr, err.Error())
+		if errors.Is(err, api.ErrNotSupported) {
+			return 2
+		}
+		if errors.Is(err, api.ErrUnsupportedAlgorithm) {
+			return 3
+		}
+		return 1
+	}
+	setOutString(outHash, sum)
+	return 0
+}
+
 // Frees memory allocated by ftp_stat, ftp_listdir, ftp_openfile,
-// ftp_writefile, ftp_version. Safe to call with NULL.
+// ftp_writefile, ftp_checksum, ftp_version. Safe to call with NULL.
 //
 //export ftp_free
 func ftp_free(ptr *C.char) {

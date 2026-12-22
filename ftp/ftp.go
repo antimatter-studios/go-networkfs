@@ -708,6 +708,71 @@ func (d *FTPDriver) rename(oldPath, newPath string) error {
 	})
 }
 
+// checksum returns the server-computed checksum of path, mapped onto the
+// API's errors when the server offers no checksums or not this algorithm.
+func (d *FTPDriver) checksum(path, algorithm string) (string, error) {
+	client, rootPath := d.current()
+	if client == nil {
+		return "", api.ErrNotConnected
+	}
+
+	var sum string
+	err := d.withReconnect(client, func(client *pool) error {
+		algos, err := client.ChecksumAlgorithms()
+		if err != nil {
+			return err
+		}
+		if len(algos) == 0 {
+			return api.ErrNotSupported
+		}
+		chosen := ""
+		if strings.TrimSpace(algorithm) == "" {
+			chosen = algos[0]
+		} else {
+			want := canonicalAlgorithm(algorithm)
+			for _, offered := range algos {
+				if canonicalAlgorithm(offered) == want {
+					chosen = offered
+					break
+				}
+			}
+			if chosen == "" {
+				return fmt.Errorf("%w: %s (server offers %s)",
+					api.ErrUnsupportedAlgorithm, algorithm, strings.Join(algos, ", "))
+			}
+		}
+		sum, err = client.Checksum(rootPath+path, chosen)
+		return err
+	})
+	return sum, err
+}
+
+// canonicalAlgorithm folds the spellings a caller and a server use for the
+// same checksum into one: "SHA-256" and "sha256" are the same algorithm,
+// and XCRC is CRC32.
+func canonicalAlgorithm(algo string) string {
+	var b strings.Builder
+	for _, r := range strings.ToUpper(algo) {
+		if r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' {
+			b.WriteRune(r)
+		}
+	}
+	canon := b.String()
+	switch canon {
+	case "XCRC":
+		return "CRC32"
+	case "XSHA", "XSHA1":
+		return "SHA1"
+	case "XSHA256":
+		return "SHA256"
+	case "XSHA512":
+		return "SHA512"
+	case "XMD5":
+		return "MD5"
+	}
+	return canon
+}
+
 // Context-aware api.Driver methods; each delegates the blocking call and
 // returns as soon as the context is cancelled.
 
@@ -745,4 +810,10 @@ func (d *FTPDriver) Remove(ctx context.Context, path string) error {
 
 func (d *FTPDriver) Rename(ctx context.Context, oldPath, newPath string) error {
 	return api.AwaitErr(ctx, func() error { return d.rename(oldPath, newPath) })
+}
+
+// Checksum implements api.Checksumer through the server's HASH or legacy
+// XCRC/XSHA/XMD5 commands.
+func (d *FTPDriver) Checksum(ctx context.Context, path, algorithm string) (string, error) {
+	return api.Await(ctx, func() (string, error) { return d.checksum(path, algorithm) })
 }

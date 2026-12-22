@@ -30,6 +30,7 @@ import "C"
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"math"
 	"unsafe"
@@ -244,8 +245,40 @@ func dropbox_rename(mountID C.int, oldPath *C.char, newPath *C.char) C.int {
 	return 0
 }
 
+// Returns the server-computed checksum of path for algorithm via outHash
+// (caller must free with dropbox_free). On failure *outHash is NULL. On
+// non-zero return *outErr carries a message to free with dropbox_free:
+//
+//	0  success
+//	1  failure: unmounted ID or a transport/server error
+//	2  the driver does not support checksums
+//	3  the driver cannot compute the algorithm; nothing was downloaded
+//
+//export dropbox_checksum
+func dropbox_checksum(mountID C.int, path *C.char, algorithm *C.char, outHash **C.char, outErr **C.char) C.int {
+	if outHash != nil {
+		*outHash = nil
+	}
+	if outErr != nil {
+		*outErr = nil
+	}
+	sum, err := api.Checksum(context.Background(), driver, stringFromC(path), stringFromC(algorithm))
+	if err != nil {
+		setOutString(outErr, err.Error())
+		if errors.Is(err, api.ErrNotSupported) {
+			return 2
+		}
+		if errors.Is(err, api.ErrUnsupportedAlgorithm) {
+			return 3
+		}
+		return 1
+	}
+	setOutString(outHash, sum)
+	return 0
+}
+
 // Frees memory allocated by dropbox_stat, dropbox_listdir, dropbox_openfile,
-// dropbox_writefile, dropbox_version. Safe to call with NULL.
+// dropbox_writefile, dropbox_checksum, dropbox_version. Safe to call with NULL.
 //
 //export dropbox_free
 func dropbox_free(ptr *C.char) {

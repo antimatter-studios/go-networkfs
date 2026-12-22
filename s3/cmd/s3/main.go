@@ -2,7 +2,8 @@
 //
 // Builds as: go build -buildmode=c-archive -o libs3.a ./s3/cmd/s3
 // Exports: s3_version, s3_mount, s3_unmount, s3_stat, s3_listdir,
-// s3_openfile, s3_writefile, s3_mkdir, s3_remove, s3_rename, s3_free.
+// s3_openfile, s3_writefile, s3_mkdir, s3_remove, s3_rename, s3_checksum,
+// s3_free.
 //
 // NOTE: cgo marshaling helpers are intentionally inlined here rather
 // than imported from pkg/api/cgo. See dropbox/cmd/dropbox for the
@@ -25,6 +26,7 @@ import "C"
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"math"
 	"unsafe"
@@ -239,8 +241,40 @@ func s3_rename(mountID C.int, oldPath *C.char, newPath *C.char) C.int {
 	return 0
 }
 
+// Returns the server-computed checksum of path for algorithm via outHash
+// (caller must free with s3_free). On failure *outHash is NULL. On
+// non-zero return *outErr carries a message to free with s3_free:
+//
+//	0  success
+//	1  failure: unmounted ID or a transport/server error
+//	2  the driver does not support checksums
+//	3  the driver cannot compute the algorithm; nothing was downloaded
+//
+//export s3_checksum
+func s3_checksum(mountID C.int, path *C.char, algorithm *C.char, outHash **C.char, outErr **C.char) C.int {
+	if outHash != nil {
+		*outHash = nil
+	}
+	if outErr != nil {
+		*outErr = nil
+	}
+	sum, err := api.Checksum(context.Background(), driver, stringFromC(path), stringFromC(algorithm))
+	if err != nil {
+		setOutString(outErr, err.Error())
+		if errors.Is(err, api.ErrNotSupported) {
+			return 2
+		}
+		if errors.Is(err, api.ErrUnsupportedAlgorithm) {
+			return 3
+		}
+		return 1
+	}
+	setOutString(outHash, sum)
+	return 0
+}
+
 // Frees memory allocated by s3_stat, s3_listdir, s3_openfile,
-// s3_writefile, s3_version. Safe to call with NULL.
+// s3_writefile, s3_checksum, s3_version. Safe to call with NULL.
 //
 //export s3_free
 func s3_free(ptr *C.char) {

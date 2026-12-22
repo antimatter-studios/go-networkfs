@@ -34,7 +34,7 @@ set -uo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 CABI="$ROOT/scripts/cabi.sh"
 
-EXPECTED_CHECKS=30
+EXPECTED_CHECKS=32
 checks=0
 fails=0
 
