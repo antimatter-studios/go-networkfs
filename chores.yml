@@ -636,6 +636,7 @@ tasks:
       - go.mod
       - go.sum
       - '**/*.go'
+      - scripts/build-archives.sh
 
     # Templated, which is fine here where it is not fine above: UpToDate
     # renders these before expanding them, and every entry is an exact path
@@ -659,39 +660,9 @@ tasks:
         out="{{.OUT}}"
         mkdir -p "$out"
 
-        # -ldflags="-s -w" strips the symbol table and DWARF from the archive.
-        # They are unused at runtime and the final .appex link would dead-strip
-        # them anyway, but keeping them out halves the .a on disk. -trimpath
-        # removes absolute build paths. --debug keeps both.
-        ldflags="-s -w"; extra_flags="-trimpath"
-        {{if .debug}}
-        ldflags=""; extra_flags=""
-        echo "(--debug — symbols + DWARF preserved)"
-        {{end}}
-
-        # GOWORK=off is defensive: this module has no go.work, but a stray one
-        # appearing anywhere above the checkout would otherwise change what
-        # gets built. CGO_ENABLED=1 is not optional — c-archive IS cgo.
-        build_one() {   # $1 = package path, $2 = output basename
-          echo "  building lib$2.a"
-          CGO_ENABLED=1 GOOS=darwin GOWORK=off \
-            go build -buildmode=c-archive $extra_flags -ldflags="$ldflags" \
-            -o "$out/lib$2.a" "$1"
-        }
-
-        for d in {{.DRIVERS}}{{if .extra}} {{.extra}}{{end}}; do
-          if [ ! -d "./$d/cmd/$d" ]; then
-            echo "  driver '$d' has no ./$d/cmd/$d, skipping" >&2
-            continue
-          fi
-          build_one "./$d/cmd/$d" "$d"
-        done
-
-        {{if .no_combined}}
-        echo "  (--no-combined — libnetworkfs.a not built)"
-        {{else}}
-        build_one ./cmd/networkfs networkfs
-        {{end}}
+        # The recipe is scripts/build-archives.sh, which a release runs too.
+        GOOS=darwin {{if .debug}}ARCHIVES_DEBUG=1 {{end}}{{if .no_combined}}ARCHIVES_NO_COMBINED=1 {{end}}\
+          scripts/build-archives.sh "$out" {{.DRIVERS}}{{if .extra}} {{.extra}}{{end}}
 
         # The guard the three divergent driver lists never had. It reads the
         # SAME list the loop above reads, so adding a driver to DRIVERS is the
@@ -725,6 +696,18 @@ tasks:
         done
         CGO_ENABLED=1 go build -buildmode=c-archive -o "$out/libnetworkfs.a" ./cmd/networkfs
         echo "go-networkfs: host archives in $out"
+
+  release:build:
+    desc: "One platform's release files into build/release (darwin-universal, linux-amd64, linux-arm64 or windows-amd64)"
+    cmds: ['scripts/release-archives.sh build {{.CLI_ARGS}} build/release']
+
+  release:check:
+    desc: Fail unless build/release holds every archive and header of a release
+    cmds: ['scripts/release-archives.sh check build/release']
+
+  release:publish:
+    desc: "Attach build/release to a tag's GitHub release and publish it (release.yml runs this)"
+    cmds: ['scripts/release-archives.sh publish {{.CLI_ARGS}} build/release']
 
   tui:
     desc: Build the bubbletea TUI binary into OUT

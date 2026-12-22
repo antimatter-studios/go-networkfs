@@ -273,18 +273,16 @@ A short `docs/DRIVERS.md` covering:
 
 ## P5 — platform packaging
 
-### 24. Release workflow producing per-platform archives · M
-The first consuming application vendors this repo and builds the archives
-in its own Xcode step. That's fine for one consumer; the second consumer
-will want prebuilt artefacts. A tag-triggered GitHub Actions job:
+### 24. Release workflow producing per-platform archives · M · ✅ done
+A `v*` tag runs `.github/workflows/release.yml`, which attaches the nine
+archives and their generated headers to the tag's GitHub release:
 
-- `macOS-13` / `macOS-14` runners: build `libftp.a` etc. for
-  `darwin/amd64` and `darwin/arm64`, `lipo` into universal binaries,
-  attach to the release.
-- `ubuntu-latest`: `linux/amd64` + `linux/arm64` (via
-  `CC=aarch64-linux-gnu-gcc`).
-- `windows-latest`: `windows/amd64` (`.lib` not `.a`).
-- Bundle each with its generated `.h` file.
+- `darwin-universal`: `darwin/amd64` and `darwin/arm64`, `lipo`-merged on a Mac.
+- `linux-amd64`, and `linux-arm64` via `aarch64-linux-gnu-gcc`.
+- `windows-amd64` via MinGW-w64, so `.a` files rather than MSVC's `.lib`.
+
+The release is published only after every platform has built and the whole
+set of 72 files has been checked and uploaded; anything less stays a draft.
 
 ### 25. iOS / Android targets · L
 For mobile consumers, produce:

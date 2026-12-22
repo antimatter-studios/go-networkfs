@@ -279,7 +279,7 @@ when they should land, not by theme.
 - [ ] SMB3 encryption forced-on by default
 
 **P5 — packaging**
-- [ ] Tag-triggered release workflow producing `darwin-universal`,
+- [x] Tag-triggered release workflow producing `darwin-universal`,
       `linux-{amd64,arm64}`, `windows-amd64` archives + `.h` files
 - [ ] iOS `.xcframework` + Android `.aar` artefacts
 
@@ -434,6 +434,20 @@ Each archive ships a generated header file (`dist/lib<name>.h`)
 declaring the C entrypoints. `chore artifact` prints the absolute path
 of `dist/` — it is a DIRECTORY, not a file, because one build produces
 eighteen of them, and a consumer copies the contents.
+
+A version tag attaches the same nine archives and headers, prebuilt, to its
+[GitHub release](https://github.com/antimatter-studios/go-networkfs/releases),
+where `<name>` is `networkfs` or a driver:
+
+| Platform | Archive | Header |
+|---|---|---|
+| macOS 12 or later, Intel and Apple silicon | `lib<name>-darwin-universal.a` | `lib<name>-darwin-universal.h` |
+| Linux x86-64 (glibc) | `lib<name>-linux-amd64.a` | `lib<name>-linux-amd64.h` |
+| Linux arm64 (glibc) | `lib<name>-linux-arm64.a` | `lib<name>-linux-arm64.h` |
+| Windows x86-64 (MinGW-w64) | `lib<name>-windows-amd64.a` | `lib<name>-windows-amd64.h` |
+
+A release holds all 72 files or is not published. `chore release:build --
+<platform>` builds one platform's into `build/release/`.
 
 `networkfs_mount` return codes: `0` success, `1` unknown driver type,
 `2` mount failed, `-1` invalid JSON. `networkfs_get_stats` returns
