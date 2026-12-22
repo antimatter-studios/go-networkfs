@@ -277,6 +277,16 @@ jobs:
         if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
         run: chore tui
 
+      # The iOS file of a release, built with Xcode, and a minimal program linked
+      # against each of its slices. Steps of this job, because a run asks for one Mac.
+      - name: chore release:mobile -- ios
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
+        run: chore release:mobile -- ios
+
+      - name: chore test:mobile -- ios
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
+        run: chore test:mobile -- ios
+
       # BOTH platforms, because the log is where the detail went. A tier that
       # breaches its output budget says how big it was and nothing about what
       # was in it, so the run that has to be diagnosed is exactly the one whose
@@ -530,11 +540,47 @@ jobs:
             coverage.out
             tmp/logs/
 
+  mobile-android-gate:
+    needs: [run-pipeline, changes]
+    if: needs.run-pipeline.outputs.run == 'true' && needs.changes.outputs.code == 'true'
+    runs-on: antimatter-vps-gate
+    timeout-minutes: 1
+    outputs: { runner: "${{ steps.pick.outputs.runner }}" }
+    steps: [{ id: pick, run: runner-gate pick linux-x64 }]
+
+  # The Android file of a release, built with the NDK, and a minimal program linked
+  # against each of its ABIs. The iOS file is built by steps of test-macos.
+  mobile-android:
+    name: mobile (android)
+    needs: [run-pipeline, changes, mobile-android-gate]
+    if: needs.run-pipeline.outputs.run == 'true' && needs.changes.outputs.code == 'true'
+    runs-on: ${{ needs.mobile-android-gate.outputs.runner }}
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - name: unzip for the gated runner
+        run: command -v unzip >/dev/null || { sudo apt-get update && sudo apt-get install -y unzip; }
+      # The antimatter-vps image has no Go in its tool cache (issue #121).
+      - name: Go in the tool cache for the gated runner
+        run: scripts/ci-go-toolcache.sh
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+      - name: install chore
+        run: scripts/ci-install-chore.sh
+      - name: the newest stable Android NDK
+        run: scripts/ci-android-ndk.sh "$RUNNER_TEMP/ndk"
+      - name: build
+        run: chore release:mobile -- android
+      - name: a consumer links
+        run: chore test:mobile -- android
+
   # ci-ok runs `if: always()`, so its gate does too, and ci-ok falls back to
   # ubuntu-24.04 when the gate gave no answer: an empty runs-on never starts,
   # and the one required check would never report.
   ci-ok-gate:
-    needs: [run-pipeline, run-pipeline-gate, changes-gate, changes, checks-gate, checks, test-macos-gate, test-macos, integration-gate, integration]
+    needs: [run-pipeline, run-pipeline-gate, changes-gate, changes, checks-gate, checks, test-macos-gate, test-macos, integration-gate, integration, mobile-android-gate, mobile-android]
     if: (needs.run-pipeline.outputs.run == 'true') && always()
     runs-on: antimatter-vps-gate
     timeout-minutes: 1
@@ -550,7 +596,7 @@ jobs:
     # other jobs, judged from `needs` as a whole, so a job added to `needs:`
     # is judged without editing this step.
     if: always()
-    needs: [run-pipeline, run-pipeline-gate, changes-gate, changes, checks-gate, checks, test-macos-gate, test-macos, integration-gate, integration, ci-ok-gate]
+    needs: [run-pipeline, run-pipeline-gate, changes-gate, changes, checks-gate, checks, test-macos-gate, test-macos, integration-gate, integration, mobile-android-gate, mobile-android, ci-ok-gate]
     runs-on: ${{ needs.ci-ok-gate.outputs.runner || 'ubuntu-24.04' }}
     timeout-minutes: 5
     # actions: read lists this run's jobs, so a failed gate can say which of
