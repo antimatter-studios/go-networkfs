@@ -15,17 +15,33 @@ const statFSAttempts = 200
 var errStatFSNeverSettled = errors.New("the disk never settled, so StatFS was not checked")
 
 // checkStatFS requires the driver's answer to equal the host's, to the byte.
-// pause runs between attempts.
+//
+// Something else may write to the disk meanwhile, so the host is read on both
+// sides of the driver. Only when those two readings agree is there one answer
+// the driver has to give; when they differ, all three are taken again. pause
+// runs between attempts.
 func checkStatFS(driver, host func() (api.FSInfo, error), pause func()) error {
-	got, err := driver()
-	if err != nil {
-		return fmt.Errorf("StatFS: %w", err)
+	for attempt := range statFSAttempts {
+		if attempt > 0 {
+			pause()
+		}
+		before, err := host()
+		if err != nil {
+			return fmt.Errorf("host statfs: %w", err)
+		}
+		got, err := driver()
+		if err != nil {
+			return fmt.Errorf("StatFS: %w", err)
+		}
+		after, err := host()
+		if err != nil {
+			return fmt.Errorf("host statfs: %w", err)
+		}
+		if before == after {
+			return compareStatFS(got, before)
+		}
 	}
-	want, err := host()
-	if err != nil {
-		return fmt.Errorf("host statfs: %w", err)
-	}
-	return compareStatFS(got, want)
+	return fmt.Errorf("%w (%d attempts)", errStatFSNeverSettled, statFSAttempts)
 }
 
 // compareStatFS names every field that differs.
