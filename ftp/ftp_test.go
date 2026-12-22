@@ -1089,6 +1089,44 @@ func TestIntegrationReadAt(t *testing.T) {
 	checkReadAt(t, context.Background(), d, "/range.txt", body)
 }
 
+func TestIntegrationReadAtClosesLargeRangesCleanly(t *testing.T) {
+	ft := startFTPServer(t)
+	d := mount(t, ft)
+	const total = 5*64*1024 + 123
+	payload := make([]byte, total)
+	for i := range payload {
+		payload[i] = byte(i)
+	}
+	w, err := d.CreateFile(context.Background(), "/large.bin")
+	if err != nil {
+		t.Fatalf("CreateFile: %v", err)
+	}
+	if _, err := w.Write(payload); err != nil {
+		t.Fatalf("write: %v", err)
+	}
+	if err := w.Close(); err != nil {
+		t.Fatalf("close: %v", err)
+	}
+	ranges := []struct {
+		name   string
+		offset int64
+		length int64
+	}{
+		{"middle", 64*1024 + 17, 64 * 1024},
+		{"tail", total - 10, 10},
+		{"start", 0, 1},
+	}
+	for _, r := range ranges {
+		got, err := api.ReadAt(context.Background(), d, "/large.bin", r.offset, r.length)
+		if err != nil {
+			t.Fatalf("ReadAt %s: %v", r.name, err)
+		}
+		if !bytes.Equal(got, payload[r.offset:r.offset+r.length]) {
+			t.Errorf("ReadAt %s returned the wrong bytes", r.name)
+		}
+	}
+}
+
 func checkReadAt(t *testing.T, ctx context.Context, d api.Driver, path, body string) {
 	t.Helper()
 	got, err := api.ReadAt(ctx, d, path, 4, 6)

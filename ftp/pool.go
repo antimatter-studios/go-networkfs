@@ -359,6 +359,13 @@ func (p *pool) RetrieveRange(path string, offset, length int64) ([]byte, error) 
 		}
 		data, err = io.ReadAll(io.LimitReader(dc, length))
 		dc.Close()
+		// A full range closes the data connection before the server has
+		// sent the rest of the file, so its closing reply may report the
+		// aborted transfer (426 or 551). The requested bytes arrived,
+		// and raw.Close ends this control connection anyway.
+		if err != nil || int64(len(data)) == length {
+			return err
+		}
 		code, msg, restErr := raw.ReadResponse()
 		if err == nil && restErr != nil {
 			err = restErr

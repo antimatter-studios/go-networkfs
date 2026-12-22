@@ -4,3 +4,4 @@
 
 ### Fixed
 - A cancelled WebDAV call's cleanup no longer closes the connection a later call has already started on the same mount.
+- An FTP range read keeps its requested bytes without treating the server's aborted-transfer reply as a failure after a full range closes the data connection.
