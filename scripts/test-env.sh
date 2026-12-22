@@ -223,6 +223,16 @@ export_suite_env() {
 # default coverage number reports it as untested.
 INTEGRATION_TAGS="${INTEGRATION_TAGS:-smb_integration,s3_integration,ftp_integration,webdav_integration}"
 
+# The tags `chore vet` type-checks and the suite does NOT run with. Vetting
+# needs no server and no token, so a file behind one of these that does not
+# compile fails there.
+#   dropbox_integration   its tests need a real Dropbox token. Never move it
+#                         into INTEGRATION_TAGS: nothing else compiles the file.
+#   cabifaults, coverage  the exports scripts/cabi.sh builds into the archives
+#                         it tests. Only the integration job builds them, after
+#                         every server has started; vet says so without one.
+VET_ONLY_TAGS="${VET_ONLY_TAGS:-dropbox_integration,cabifaults,coverage}"
+
 # The drivers that build as a c-archive. THIS LIST AND chores.yml's DRIVERS
 # MUST AGREE — scripts/cabi.sh builds one harness per name here, and the
 # archives task checks that every name in its own list produced an archive.
