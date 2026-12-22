@@ -318,10 +318,14 @@ Prometheus if they care; default is a no-op. Same pattern as §27.
 These aren't urgent but they're what real filesystems have. Implement
 when a consumer actually needs them.
 
-- **Random access** (`ReadAt(off, len)`) — FTP has `REST`, SFTP has it
-  natively, WebDAV has `Range:` headers, SMB has offsets, Dropbox has
-  `Range:`. All five support it; the interface just doesn't expose it
-  yet.
+- **Random access** (`ReadAt(off, len)`) · DONE — optional
+  `api.RangeReader` capability and `api.ReadAt`: drivers use their native
+  range request (FTP `REST`, SFTP/SMB offsets, WebDAV/S3/Dropbox/cloud
+  `Range:`) and return `io.EOF` only when no bytes remain before the
+  requested end. Drivers without the capability return
+  `api.ErrNotSupported`. The C ABI exports `networkfs_read_at` (and each
+  per-driver `_read_at`) on a download handle: `0` bytes, `1` failure,
+  `2` end of file, `3` driver without the capability.
 - **Symlinks** (`Readlink`, `Symlink`) · DONE — optional
   `api.Readlinker` and `api.Symlinker` capabilities; `api.Readlink` and
   `api.Symlink` return `api.ErrNotSupported` without attempting the

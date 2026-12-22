@@ -22,6 +22,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"github.com/antimatter-studios/go-networkfs/pkg/fsutil"
 	"io"
@@ -654,6 +655,59 @@ func (m *onedriveMount) cancelUploadSession(uploadURL string) {
 	if err == nil {
 		resp.Body.Close()
 	}
+}
+
+// readAt implements api.RangeReader with a Graph Range request.
+func (d *OneDriveDriver) readAt(ctx context.Context, path string, offset, length int64) ([]byte, error) {
+	m, release := d.mounts.Acquire()
+	if m == nil {
+		return nil, api.ErrNotConnected
+	}
+	defer release()
+	p := fsutil.NormPath(path)
+	metaResp, err := m.do(ctx, "GET", m.itemURL(p, ""), nil, nil)
+	if err != nil {
+		return nil, err
+	}
+	var item driveItem
+	err = json.NewDecoder(bodylimit.MetadataReader(metaResp.Body)).Decode(&item)
+	metaResp.Body.Close()
+	if err != nil {
+		return nil, err
+	}
+	if offset >= item.Size {
+		return nil, io.EOF
+	}
+	if length == 0 {
+		return []byte{}, nil
+	}
+	header := http.Header{"Range": {fmt.Sprintf("bytes=%d-%d", offset, offset+length-1)}}
+	resp, err := m.do(ctx, "GET", m.itemURL(p, "/content"), nil, header)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode == http.StatusOK {
+		if _, err := io.CopyN(io.Discard, resp.Body, offset); err != nil {
+			if errors.Is(err, io.EOF) {
+				return nil, io.EOF
+			}
+			return nil, err
+		}
+	}
+	data, err := io.ReadAll(io.LimitReader(resp.Body, length))
+	if err != nil && len(data) == 0 {
+		return nil, err
+	}
+	if len(data) == 0 {
+		return nil, io.EOF
+	}
+	return data, nil
+}
+
+// ReadAt implements api.RangeReader with a Graph Range request.
+func (d *OneDriveDriver) ReadAt(ctx context.Context, path string, offset, length int64) ([]byte, error) {
+	return api.Await(ctx, func() ([]byte, error) { return d.readAt(ctx, path, offset, length) })
 }
 
 // --- HTTP / auth ----------------------------------------------------------

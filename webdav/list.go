@@ -256,6 +256,51 @@ func (m *webdavMount) get(ctx context.Context, full string) (io.ReadCloser, erro
 	return response.Body, nil
 }
 
+// getRange sends a GET of the full server path with a Range header and
+// returns at most length bytes from offset. A 416 means no bytes remain.
+func (m *webdavMount) getRange(ctx context.Context, full string, offset, length int64) ([]byte, error) {
+	client := &http.Client{Transport: m.transport}
+	uri := gowebdav.PathEscape(gowebdav.Join(gowebdav.FixSlash(m.clientRoot), full))
+	authenticator, body := m.auth.NewAuthenticator(nil)
+	defer authenticator.Close()
+	request, err := http.NewRequestWithContext(ctx, "GET", uri, body)
+	if err != nil {
+		return nil, err
+	}
+	request.Header.Set("Range", fmt.Sprintf("bytes=%d-%d", offset, offset+length-1))
+	if err := authenticator.Authorize(client, request, full); err != nil {
+		return nil, err
+	}
+	response, err := client.Do(request)
+	if err != nil {
+		return nil, err
+	}
+	defer response.Body.Close()
+	if response.StatusCode == http.StatusRequestedRangeNotSatisfiable {
+		return nil, io.EOF
+	}
+	if response.StatusCode >= 400 {
+		return nil, gowebdav.NewPathError("GET", full, response.StatusCode)
+	}
+	if response.StatusCode == http.StatusOK {
+		// A server that ignores Range: skip offset bytes, then take length.
+		if _, err := io.CopyN(io.Discard, response.Body, offset); err != nil {
+			if errors.Is(err, io.EOF) {
+				return nil, io.EOF
+			}
+			return nil, err
+		}
+	}
+	data, err := io.ReadAll(io.LimitReader(response.Body, length))
+	if err != nil {
+		return nil, err
+	}
+	if len(data) == 0 {
+		return nil, io.EOF
+	}
+	return data, nil
+}
+
 // propfind sends a PROPFIND of the full server path to the given depth,
 // authenticating as gowebdav's own requests do.
 func (m *webdavMount) propfind(ctx context.Context, full, depth string) (*http.Response, error) {

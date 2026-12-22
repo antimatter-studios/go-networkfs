@@ -12,6 +12,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/antimatter-studios/go-networkfs/pkg/api"
 	"github.com/antimatter-studios/goftp"
 )
 
@@ -308,6 +309,66 @@ func (p *pool) Checksum(path, algorithm string) (sum string, err error) {
 
 func (p *pool) Retrieve(path string, dest io.Writer) error {
 	return p.do(func(client *goftp.Client) error { return client.Retrieve(path, dest) })
+}
+
+// RetrieveRange downloads at most length bytes from offset with REST and RETR.
+// It drives the raw connection directly: the client library refuses REST when
+// the server supports it but does not advertise REST STREAM in FEAT.
+func (p *pool) RetrieveRange(path string, offset, length int64) ([]byte, error) {
+	var data []byte
+	err := p.do(func(client *goftp.Client) error {
+		raw, err := client.OpenRawConn()
+		if err != nil {
+			return err
+		}
+		defer raw.Close()
+		expect := func(want string, f string, args ...interface{}) error {
+			code, msg, err := raw.SendCommand(f, args...)
+			if err != nil {
+				return err
+			}
+			ok := code/100 == 2
+			if want == "1" {
+				ok = code/100 == 1
+			} else if want == "3" {
+				ok = code/100 == 3
+			}
+			if !ok {
+				return &api.DriverError{Code: 12, Message: fmt.Sprintf("ftp %s: %d %s", fmt.Sprintf(f, args...), code, msg)}
+			}
+			return nil
+		}
+		if err := expect("2", "TYPE %s", "I"); err != nil {
+			return err
+		}
+		getter, err := raw.PrepareDataConn()
+		if err != nil {
+			return err
+		}
+		if offset > 0 {
+			if err := expect("3", "REST %d", offset); err != nil {
+				return err
+			}
+		}
+		if err := expect("1", "RETR %s", path); err != nil {
+			return err
+		}
+		dc, err := getter()
+		if err != nil {
+			return err
+		}
+		data, err = io.ReadAll(io.LimitReader(dc, length))
+		dc.Close()
+		code, msg, restErr := raw.ReadResponse()
+		if err == nil && restErr != nil {
+			err = restErr
+		}
+		if err == nil && code/100 != 2 {
+			err = &api.DriverError{Code: 12, Message: fmt.Sprintf("ftp RETR: %d %s", code, msg)}
+		}
+		return err
+	})
+	return data, err
 }
 
 // Store uploads src, unless cancelled is closed while the upload still waits

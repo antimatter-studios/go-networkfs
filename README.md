@@ -281,7 +281,7 @@ when they should land, not by theme.
 - [ ] iOS `.xcframework` + Android `.aar` artefacts
 
 **P7 — capability breadth**
-- [ ] `ReadAt(off, len)` for random access (every protocol supports it)
+- [x] `ReadAt(off, len)` for random access (every protocol supports it)
 - [ ] `StatFS(mountID) (FSInfo, error)` for free-space queries
 - [x] `Readlink`/`Symlink` on SFTP with an `ErrNotSupported` path for
       drivers that can't
@@ -445,6 +445,7 @@ it through a buffer of your own:
 ```c
 int networkfs_open_read (int mount_id, const char* path, int64_t* handle, char** err);
 int networkfs_read      (int64_t handle, char* buf, size_t size, size_t* len, char** err);
+int networkfs_read_at   (int64_t handle, int64_t offset, char* buf, size_t size, size_t* len, char** err);
 int networkfs_open_write(int mount_id, const char* path, int64_t* handle, char** err);
 int networkfs_write     (int64_t handle, char* data, size_t size, char** err);
 int networkfs_commit    (int64_t handle, char** err);
@@ -723,7 +724,7 @@ int  ftp_stat(int mount_id, const char* path, char** out_json);
 int  ftp_listdir(int mount_id, const char* path, char** out_json);
 int  ftp_openfile(int mount_id, const char* path, ByteSlice* out);
 int  ftp_writefile(int mount_id, const char* path, ByteSlice data);
-/* ftp_open_read, _read, _open_write, _write, _commit, _abort, _close:
+/* ftp_open_read, _read, _read_at, _open_write, _write, _commit, _abort, _close:
    see "Streaming file transfers"; ftp_open_list, _list_next, _close_list:
    see "Paged directory listings" */
 int  ftp_mkdir(int mount_id, const char* path);
@@ -749,7 +750,7 @@ int  networkfs_stat(int mount_id, const char* path, char** out_json);
 int  networkfs_listdir(int mount_id, const char* path, char** out_json);
 int  networkfs_openfile(int mount_id, const char* path, ByteSlice* out);
 int  networkfs_writefile(int mount_id, const char* path, ByteSlice data);
-/* networkfs_open_read, _read, _open_write, _write, _commit, _abort, _close:
+/* networkfs_open_read, _read, _read_at, _open_write, _write, _commit, _abort, _close:
    see "Streaming file transfers"; networkfs_open_list, _list_next,
    _close_list: see "Paged directory listings" */
 int  networkfs_mkdir(int mount_id, const char* path);

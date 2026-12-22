@@ -14,6 +14,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -333,6 +334,71 @@ func (d *GDriveDriver) openfile(path string) (io.ReadCloser, error) {
 		return nil, err
 	}
 	return resp.Body, nil
+}
+
+// readAt implements api.RangeReader with a Drive Range request.
+func (d *GDriveDriver) readAt(ctx context.Context, path string, offset, length int64) ([]byte, error) {
+	m, release := d.mounts.Acquire()
+	if m == nil {
+		return nil, api.ErrNotConnected
+	}
+	defer release()
+	p := fsutil.NormPath(path)
+	driveID, err := m.resolvePath(p)
+	if err != nil {
+		return nil, err
+	}
+	meta, err := m.apiGET(fmt.Sprintf(m.driveBase+"/files/%s?fields=mimeType,size", driveID))
+	if err != nil {
+		return nil, err
+	}
+	var size int64
+	if s, ok := meta["size"].(string); ok {
+		fmt.Sscanf(s, "%d", &size)
+	}
+	if offset >= size {
+		return nil, io.EOF
+	}
+	if length == 0 {
+		return []byte{}, nil
+	}
+	mimeType, _ := meta["mimeType"].(string)
+	var urlStr string
+	if strings.HasPrefix(mimeType, "application/vnd.google-apps.") {
+		urlStr = fmt.Sprintf(m.driveBase+"/files/%s/export?mimeType=%s",
+			driveID, url.QueryEscape(exportMimeFor(mimeType)))
+	} else {
+		urlStr = fmt.Sprintf(m.driveBase+"/files/%s?alt=media", driveID)
+	}
+	resp, err := m.apiRawGETRange(urlStr, offset, offset+length-1)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode == http.StatusRequestedRangeNotSatisfiable {
+		return nil, io.EOF
+	}
+	if resp.StatusCode == http.StatusOK {
+		if _, err := io.CopyN(io.Discard, resp.Body, offset); err != nil {
+			if errors.Is(err, io.EOF) {
+				return nil, io.EOF
+			}
+			return nil, err
+		}
+	}
+	data, err := io.ReadAll(io.LimitReader(resp.Body, length))
+	if err != nil && len(data) == 0 {
+		return nil, err
+	}
+	if len(data) == 0 {
+		return nil, io.EOF
+	}
+	return data, nil
+}
+
+// ReadAt implements api.RangeReader with a Drive Range request.
+func (d *GDriveDriver) ReadAt(ctx context.Context, path string, offset, length int64) ([]byte, error) {
+	return api.Await(ctx, func() ([]byte, error) { return d.readAt(ctx, path, offset, length) })
 }
 
 // gdriveWriter stages the media before sending Drive's multipart request.
@@ -752,6 +818,42 @@ func (m *gdriveMount) apiRawGET(urlStr string) (*http.Response, error) {
 		if err != nil {
 			return nil, err
 		}
+	}
+	if resp.StatusCode >= 400 {
+		body := bodylimit.Excerpt(resp.Body)
+		resp.Body.Close()
+		return nil, formatAPIError(resp.StatusCode, body)
+	}
+	return resp, nil
+}
+
+// apiRawGETRange issues an authorized GET with a Range header.
+func (m *gdriveMount) apiRawGETRange(urlStr string, start, end int64) (*http.Response, error) {
+	do := func() (*http.Response, error) {
+		req, err := http.NewRequestWithContext(context.Background(), "GET", urlStr, nil)
+		if err != nil {
+			return nil, err
+		}
+		req.Header.Set("Authorization", m.authHeader())
+		req.Header.Set("Range", fmt.Sprintf("bytes=%d-%d", start, end))
+		return m.httpClient.Do(req)
+	}
+	resp, err := do()
+	if err != nil {
+		return nil, err
+	}
+	if shouldRefreshAndRetry(resp.StatusCode) {
+		resp.Body.Close()
+		if err := m.doRefresh(); err != nil {
+			return nil, fmt.Errorf("401 and refresh failed: %w", err)
+		}
+		resp, err = do()
+		if err != nil {
+			return nil, err
+		}
+	}
+	if resp.StatusCode == http.StatusRequestedRangeNotSatisfiable {
+		return resp, nil
 	}
 	if resp.StatusCode >= 400 {
 		body := bodylimit.Excerpt(resp.Body)

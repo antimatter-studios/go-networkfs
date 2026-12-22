@@ -14,6 +14,7 @@ package s3
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"strings"
@@ -348,6 +349,53 @@ func (d *S3Driver) openfile(path string) (io.ReadCloser, error) {
 		return nil, err
 	}
 	return &leasedObject{Object: obj, release: release}, nil
+}
+
+// readAt implements api.RangeReader with a Range request to the object.
+func (d *S3Driver) readAt(ctx context.Context, path string, offset, length int64) ([]byte, error) {
+	m, release := d.mounts.Acquire()
+	if m == nil {
+		return nil, api.ErrNotConnected
+	}
+	defer release()
+	key := m.toKey(fsutil.NormPath(path))
+	info, err := m.client.StatObject(ctx, m.bucket, key, minio.StatObjectOptions{})
+	if err != nil {
+		return nil, err
+	}
+	if offset >= info.Size {
+		return nil, io.EOF
+	}
+	if length == 0 {
+		return []byte{}, nil
+	}
+	end := offset + length - 1
+	if end < offset {
+		end = offset + length
+	}
+	opts := minio.GetObjectOptions{}
+	opts.SetRange(offset, end)
+	obj, err := m.client.GetObject(ctx, m.bucket, key, opts)
+	if err != nil {
+		return nil, err
+	}
+	defer obj.Close()
+	data, err := io.ReadAll(io.LimitReader(obj, length))
+	if err != nil && len(data) == 0 && errors.Is(err, io.EOF) {
+		return nil, io.EOF
+	}
+	if err != nil && len(data) == 0 {
+		return nil, err
+	}
+	if len(data) == 0 {
+		return nil, io.EOF
+	}
+	return data, nil
+}
+
+// ReadAt implements api.RangeReader with a Range request to the object.
+func (d *S3Driver) ReadAt(ctx context.Context, path string, offset, length int64) ([]byte, error) {
+	return api.Await(ctx, func() ([]byte, error) { return d.readAt(ctx, path, offset, length) })
 }
 
 // leasedObject keeps the old HTTP pool associated with a lazy download
