@@ -21,7 +21,7 @@ shared() { sed -n '/^\/\/ transferBuffer /,$p' "$1" | sed "s/$2_/PREFIX_/g"; }
 
 want="$(shared "$ROOT/cmd/networkfs/stream.go" networkfs)"
 exports="$(printf '%s\n' "$want" | grep -c '^//export PREFIX_')"
-[ "$exports" -eq 10 ] || fail "cmd/networkfs/stream.go exports $exports streaming functions, 10 expected"
+[ "$exports" -eq 11 ] || fail "cmd/networkfs/stream.go exports $exports streaming functions, 11 expected"
 
 for driver in $DRIVERS; do
     file="$ROOT/$driver/cmd/$driver/stream.go"

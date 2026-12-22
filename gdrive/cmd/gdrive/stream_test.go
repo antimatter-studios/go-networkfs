@@ -9,6 +9,7 @@ import (
 
 func TestARefusedBufferFailsItsTransfer(t *testing.T) {
 	streamtest.BadBuffer(t, mounts, streams, gdrive_write, gdrive_commit, gdrive_read)
+	streamtest.ReadAt(t, mounts, streams, gdrive_read_at, gdrive_free)
 }
 
 func TestConcurrentMounts(t *testing.T) {

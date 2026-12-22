@@ -142,7 +142,7 @@ func registerDrive(mux *http.ServeMux, s *store) {
 
 		case r.URL.Query().Get("alt") == "media" || strings.HasSuffix(r.URL.Path, "/export"):
 			w.Header().Set("Content-Type", "application/octet-stream")
-			_, _ = w.Write(n.body)
+			writeContent(w, r, n.body)
 
 		default:
 			writeJSON(w, http.StatusOK, driveMeta(n))

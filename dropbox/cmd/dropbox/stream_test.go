@@ -9,6 +9,7 @@ import (
 
 func TestARefusedBufferFailsItsTransfer(t *testing.T) {
 	streamtest.BadBuffer(t, mounts, streams, dropbox_write, dropbox_commit, dropbox_read)
+	streamtest.ReadAt(t, mounts, streams, dropbox_read_at, dropbox_free)
 }
 
 func TestConcurrentMounts(t *testing.T) {

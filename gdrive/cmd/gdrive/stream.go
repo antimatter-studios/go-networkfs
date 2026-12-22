@@ -109,6 +109,31 @@ func gdrive_read(handle C.int64_t, buf *C.char, size C.size_t, outLen *C.size_t,
 	return transferResult(outErr, status, err)
 }
 
+// Reads up to size bytes of an open download starting at offset into buf,
+// without moving the sequential read position. Returns:
+//
+//	0  *outLen bytes were stored, from offset onward
+//	1  failure
+//	2  no bytes remain: offset is at or past the end of the file
+//	3  the mount's driver does not support random-access reads
+//
+// The handle stays open until gdrive_close, whatever this returns.
+//
+//export gdrive_read_at
+func gdrive_read_at(handle C.int64_t, offset C.int64_t, buf *C.char, size C.size_t, outLen *C.size_t, outErr **C.char) C.int {
+	if outLen == nil {
+		return transferResult(outErr, api.TransferFailed, errors.New("no length pointer"))
+	}
+	*outLen = 0
+	p, err := transferBuffer(buf, size)
+	if err != nil {
+		return transferResult(outErr, api.TransferFailed, err)
+	}
+	n, status, err := streams.ReadAt(int64(handle), int64(offset), p)
+	*outLen = C.size_t(n)
+	return transferResult(outErr, status, err)
+}
+
 // Opens path for a streaming upload, which creates or replaces the file. On 0,
 // *outHandle identifies the transfer, which gdrive_commit or gdrive_abort ends.
 //

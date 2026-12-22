@@ -812,6 +812,37 @@ func (d *FTPDriver) Rename(ctx context.Context, oldPath, newPath string) error {
 	return api.AwaitErr(ctx, func() error { return d.rename(oldPath, newPath) })
 }
 
+// readAt implements api.RangeReader with FTP REST through RetrieveFrom.
+func (d *FTPDriver) readAt(path string, offset, length int64) ([]byte, error) {
+	client, rootPath := d.current()
+	if client == nil {
+		return nil, api.ErrNotConnected
+	}
+	info, err := d.stat(path)
+	if err != nil {
+		return nil, err
+	}
+	if offset >= info.Size {
+		return nil, io.EOF
+	}
+	if length == 0 {
+		return []byte{}, nil
+	}
+	data, err := client.RetrieveRange(rootPath+path, offset, length)
+	if err != nil {
+		return nil, err
+	}
+	if len(data) == 0 {
+		return nil, io.EOF
+	}
+	return data, nil
+}
+
+// ReadAt implements api.RangeReader using the server's REST offset.
+func (d *FTPDriver) ReadAt(ctx context.Context, path string, offset, length int64) ([]byte, error) {
+	return api.Await(ctx, func() ([]byte, error) { return d.readAt(path, offset, length) })
+}
+
 // Checksum implements api.Checksumer through the server's HASH or legacy
 // XCRC/XSHA/XMD5 commands.
 func (d *FTPDriver) Checksum(ctx context.Context, path, algorithm string) (string, error) {

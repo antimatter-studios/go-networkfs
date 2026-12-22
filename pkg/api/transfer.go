@@ -133,6 +133,8 @@ func (t *Transfer) abandon() {
 type Transfer struct {
 	set       *transferSet
 	uploading bool
+	driver    Driver
+	path      string
 	// conditional is an upload OpenWriterIfMatch opened: committing it is
 	// subject to the revision it was opened with.
 	conditional bool
@@ -230,6 +232,40 @@ func (t *Transfer) Read(p []byte) (int, error) {
 		}
 		return 0, io.EOF
 	}
+}
+
+// ReadAt reads up to len(p) bytes of the download starting at offset,
+// using the driver's RangeReader capability without disturbing the
+// sequential Read position. It returns io.EOF only when no bytes remain
+// before the requested end. A driver without the capability returns
+// ErrNotSupported.
+func (t *Transfer) ReadAt(offset int64, p []byte) (int, error) {
+	unlock, err := t.begin(false)
+	if err != nil {
+		return 0, err
+	}
+	defer unlock()
+	if t.err != nil {
+		return 0, t.err
+	}
+	if len(p) == 0 {
+		return 0, nil
+	}
+	if t.driver == nil {
+		return 0, ErrNotSupported
+	}
+	data, err := ReadAt(context.Background(), t.driver, t.path, offset, int64(len(p)))
+	if err != nil {
+		if err == io.EOF {
+			return 0, io.EOF
+		}
+		return 0, err
+	}
+	n := copy(p, data)
+	if n == 0 {
+		return 0, io.EOF
+	}
+	return n, nil
 }
 
 // Write sends all of p to an upload, or fails. A failed upload cannot be
@@ -355,7 +391,9 @@ func (t *Transfer) release() error {
 	return nil
 }
 
-// OpenReader opens path on the mount for a streaming download.
+// OpenReader opens path on the mount for a streaming download. The handle
+// also accepts random-access reads through ReadAt when its driver supports
+// the RangeReader capability.
 func (m *MountManager) OpenReader(mountID int, path string) (*Transfer, error) {
 	entry, release, ok := m.lease(mountID)
 	if !ok {
@@ -366,7 +404,7 @@ func (m *MountManager) OpenReader(mountID int, path string) (*Transfer, error) {
 	if err != nil {
 		return nil, err
 	}
-	t := &Transfer{set: &entry.transfers, reader: reader}
+	t := &Transfer{set: &entry.transfers, reader: reader, driver: entry.driver, path: path}
 	if !entry.transfers.add(t) {
 		return nil, errors.Join(ErrTransferEnded, reader.Close())
 	}
@@ -425,6 +463,9 @@ const (
 	// TransferPartial is _abort's status when the remote file may be partly
 	// written.
 	TransferPartial = 2
+	// TransferUnsupported is _read_at's status when the driver has no
+	// RangeReader capability.
+	TransferUnsupported = 3
 )
 
 // Handles numbers open transfers for callers that cannot hold a Go pointer.
@@ -522,6 +563,26 @@ func (h *Handles) Read(handle int64, p []byte) (n, status int, err error) {
 		return n, TransferEnd, nil
 	}
 	return n, TransferFailed, err
+}
+
+// ReadAt is Transfer.ReadAt with a C status: TransferOK with n bytes,
+// TransferEnd at or past the end of the file, TransferUnsupported when the
+// driver has no RangeReader capability, or TransferFailed.
+func (h *Handles) ReadAt(handle, offset int64, p []byte) (n, status int, err error) {
+	t, err := h.get(handle)
+	if err != nil {
+		return 0, TransferFailed, err
+	}
+	n, err = t.ReadAt(offset, p)
+	switch {
+	case err == nil:
+		return n, TransferOK, nil
+	case err == io.EOF:
+		return 0, TransferEnd, nil
+	case errors.Is(err, ErrNotSupported):
+		return 0, TransferUnsupported, err
+	}
+	return 0, TransferFailed, err
 }
 
 // Write is Transfer.Write with a C status.

@@ -636,6 +636,45 @@ func (d *DropboxDriver) getthumbnail(path string, sizePx int) ([]byte, error) {
 	return data, nil
 }
 
+// readAt implements api.RangeReader with a Dropbox Range download.
+func (d *DropboxDriver) readAt(path string, offset, length int64) ([]byte, error) {
+	m, release := d.mounts.Acquire()
+	if m == nil {
+		return nil, api.ErrNotConnected
+	}
+	defer release()
+	meta, err := m.client.GetMetadata(files.NewGetMetadataArg(dbxPath(path)))
+	if err != nil {
+		return nil, wrapDbxError(err)
+	}
+	if fm, ok := meta.(*files.FileMetadata); ok && offset >= int64(fm.Size) {
+		return nil, io.EOF
+	}
+	if length == 0 {
+		return []byte{}, nil
+	}
+	arg := files.NewDownloadArg(dbxPath(path))
+	arg.ExtraHeaders = map[string]string{"Range": fmt.Sprintf("bytes=%d-%d", offset, offset+length-1)}
+	_, content, err := m.client.Download(arg)
+	if err != nil {
+		return nil, wrapDbxError(err)
+	}
+	defer content.Close()
+	data, err := io.ReadAll(io.LimitReader(content, length))
+	if err != nil && len(data) == 0 {
+		return nil, wrapDbxError(err)
+	}
+	if len(data) == 0 {
+		return nil, io.EOF
+	}
+	return data, nil
+}
+
+// ReadAt implements api.RangeReader with a Dropbox Range download.
+func (d *DropboxDriver) ReadAt(ctx context.Context, path string, offset, length int64) ([]byte, error) {
+	return api.Await(ctx, func() ([]byte, error) { return d.readAt(path, offset, length) })
+}
+
 // Context-aware api.Driver methods; each delegates the blocking call and
 // returns as soon as the context is cancelled.
 

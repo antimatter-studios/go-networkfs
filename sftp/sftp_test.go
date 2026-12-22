@@ -533,3 +533,32 @@ func TestIntegrationStatFS(t *testing.T) {
 		t.Errorf("Used = %d, want %d", info.Used, used)
 	}
 }
+
+func TestIntegrationReadAt(t *testing.T) {
+	srv := startSFTPServer(t)
+	d := mount(t, srv)
+	const body = "0123456789abcdef"
+	if err := os.WriteFile(filepath.Join(srv.rootDir, "range.txt"), []byte(body), 0o644); err != nil {
+		t.Fatalf("write: %v", err)
+	}
+	got, err := api.ReadAt(context.Background(), d, "/range.txt", 4, 6)
+	if err != nil {
+		t.Fatalf("ReadAt middle: %v", err)
+	}
+	if string(got) != body[4:10] {
+		t.Errorf("middle range = %q, want %q", got, body[4:10])
+	}
+	if _, err := api.ReadAt(context.Background(), d, "/range.txt", int64(len(body)), 6); !errors.Is(err, io.EOF) {
+		t.Errorf("ReadAt at end = %v, want io.EOF", err)
+	}
+	if _, err := api.ReadAt(context.Background(), d, "/range.txt", int64(len(body))+5, 6); !errors.Is(err, io.EOF) {
+		t.Errorf("ReadAt past end = %v, want io.EOF", err)
+	}
+	got, err = api.ReadAt(context.Background(), d, "/range.txt", 12, 99)
+	if err != nil {
+		t.Fatalf("ReadAt short tail: %v", err)
+	}
+	if string(got) != body[12:] {
+		t.Errorf("short tail = %q, want %q", got, body[12:])
+	}
+}

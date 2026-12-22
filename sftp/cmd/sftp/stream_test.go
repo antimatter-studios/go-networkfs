@@ -9,6 +9,7 @@ import (
 
 func TestARefusedBufferFailsItsTransfer(t *testing.T) {
 	streamtest.BadBuffer(t, mounts, streams, sftp_write, sftp_commit, sftp_read)
+	streamtest.ReadAt(t, mounts, streams, sftp_read_at, sftp_free)
 }
 
 func TestConcurrentMounts(t *testing.T) {

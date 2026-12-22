@@ -37,7 +37,7 @@ but it must be opt-in:
 "ftps_ca_file": "/path.pem"  // pin a CA bundle
 ```
 
-### 3. Streaming I/O across the public API · M
+### 3. Streaming I/O across the public API · M — DONE
 Two memory hogs today:
 
 - `ftpWriter` in [ftp/ftp.go:259](../ftp/ftp.go#L259) buffers the **entire**
@@ -58,6 +58,11 @@ int     fs_write(int64_t handle, const void* buf, size_t len);
 int     fs_seek(int64_t handle, int64_t off, int whence, int64_t* new_off);
 int     fs_close(int64_t handle);
 ```
+
+**Done:** streaming reads and writes go through `OpenReader`/`OpenWriter`
+and the handle-based C ABI (`open_read`, `read`, `read_at`, `open_write`,
+`write`, `commit`, `abort`, `close`) instead of a seek; `read_at` provides
+random access on an open download without moving its sequential position.
 
 ### 4. Propagate `context.Context` end-to-end · M — DONE
 Every method on [pkg/api.Driver](../pkg/api/driver.go) takes a
@@ -318,10 +323,15 @@ Prometheus if they care; default is a no-op. Same pattern as §27.
 These aren't urgent but they're what real filesystems have. Implement
 when a consumer actually needs them.
 
-- **Random access** (`ReadAt(off, len)`) — FTP has `REST`, SFTP has it
-  natively, WebDAV has `Range:` headers, SMB has offsets, Dropbox has
-  `Range:`. All five support it; the interface just doesn't expose it
-  yet.
+- **Random access** (`ReadAt(off, len)`) · DONE — optional
+  `api.RangeReader` capability and `api.ReadAt`: every driver implements
+  it with its native range request (FTP `REST`, SFTP/SMB offsets,
+  WebDAV/S3/Dropbox/Google Drive/OneDrive `Range:`) and returns `io.EOF`
+  only when no bytes remain before the requested end. A driver without
+  the capability returns `api.ErrNotSupported`. The C ABI exports
+  `networkfs_read_at` (and each per-driver `_read_at`) on a download
+  handle without moving its sequential position: `0` bytes, `1` failure,
+  `2` end of file, `3` driver without the capability.
 - **Symlinks** (`Readlink`, `Symlink`) · DONE — optional
   `api.Readlinker` and `api.Symlinker` capabilities; `api.Readlink` and
   `api.Symlink` return `api.ErrNotSupported` without attempting the

@@ -66,14 +66,26 @@ func (d *WebDAVDriver) enterContext(ctx context.Context) func() {
 	d.ctxMu.Lock()
 	d.opCtx = ctx
 	d.ctxMu.Unlock()
-	context.AfterFunc(ctx, func() {
+	stop := context.AfterFunc(ctx, func() {
+		d.ctxMu.RLock()
+		defer d.ctxMu.RUnlock()
+		if d.opCtx != ctx {
+			return
+		}
 		m, release := d.mounts.Acquire()
 		if m != nil {
 			m.pool.CloseActive()
 			release()
 		}
 	})
-	return func() {}
+	return func() {
+		stop()
+		d.ctxMu.Lock()
+		if d.opCtx == ctx {
+			d.opCtx = nil
+		}
+		d.ctxMu.Unlock()
+	}
 }
 
 // webdavMount is one mount. A call reads the driver's current mount once and stays on
@@ -359,6 +371,29 @@ func (d *WebDAVDriver) openfile(ctx context.Context, path string) (rc io.ReadClo
 		return nil, readErr
 	}
 	return stream, nil
+}
+
+// readAt implements api.RangeReader with an HTTP Range request.
+func (d *WebDAVDriver) readAt(ctx context.Context, path string, offset, length int64) (data []byte, err error) {
+	defer func() {
+		if r := recover(); r != nil {
+			fmt.Fprintf(os.Stderr, "[WebDAV][PANIC][ReadAt] %v\n%s\n", r, debug.Stack())
+			err = &api.DriverError{Code: 22, Message: fmt.Sprintf("panic in ReadAt: %v", r)}
+			data = nil
+		}
+	}()
+	m, release := d.mounts.Acquire()
+	if m == nil {
+		return nil, api.ErrNotConnected
+	}
+	defer release()
+	return m.getRange(ctx, m.fullPath(path), offset, length)
+}
+
+// ReadAt implements api.RangeReader with a Range header.
+func (d *WebDAVDriver) ReadAt(ctx context.Context, path string, offset, length int64) ([]byte, error) {
+	defer d.enterContext(ctx)()
+	return api.Await(ctx, func() ([]byte, error) { return d.readAt(ctx, path, offset, length) })
 }
 
 // webdavWriter stages data for a PUT followed by a committing MOVE.

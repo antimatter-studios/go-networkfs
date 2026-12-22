@@ -1071,3 +1071,82 @@ func TestIntegrationChecksumUnsupportedByServer(t *testing.T) {
 		t.Errorf("Checksum = %v, want ErrNotSupported or ErrUnsupportedAlgorithm", err)
 	}
 }
+
+func TestIntegrationReadAt(t *testing.T) {
+	ft := startFTPServer(t)
+	d := mount(t, ft)
+	const body = "0123456789abcdef"
+	w, err := d.CreateFile(context.Background(), "/range.txt")
+	if err != nil {
+		t.Fatalf("CreateFile: %v", err)
+	}
+	if _, err := io.WriteString(w, body); err != nil {
+		t.Fatalf("write: %v", err)
+	}
+	if err := w.Close(); err != nil {
+		t.Fatalf("close: %v", err)
+	}
+	checkReadAt(t, context.Background(), d, "/range.txt", body)
+}
+
+func TestIntegrationReadAtClosesLargeRangesCleanly(t *testing.T) {
+	ft := startFTPServer(t)
+	d := mount(t, ft)
+	const total = 5*64*1024 + 123
+	payload := make([]byte, total)
+	for i := range payload {
+		payload[i] = byte(i)
+	}
+	w, err := d.CreateFile(context.Background(), "/large.bin")
+	if err != nil {
+		t.Fatalf("CreateFile: %v", err)
+	}
+	if _, err := w.Write(payload); err != nil {
+		t.Fatalf("write: %v", err)
+	}
+	if err := w.Close(); err != nil {
+		t.Fatalf("close: %v", err)
+	}
+	ranges := []struct {
+		name   string
+		offset int64
+		length int64
+	}{
+		{"middle", 64*1024 + 17, 64 * 1024},
+		{"tail", total - 10, 10},
+		{"start", 0, 1},
+	}
+	for _, r := range ranges {
+		got, err := api.ReadAt(context.Background(), d, "/large.bin", r.offset, r.length)
+		if err != nil {
+			t.Fatalf("ReadAt %s: %v", r.name, err)
+		}
+		if !bytes.Equal(got, payload[r.offset:r.offset+r.length]) {
+			t.Errorf("ReadAt %s returned the wrong bytes", r.name)
+		}
+	}
+}
+
+func checkReadAt(t *testing.T, ctx context.Context, d api.Driver, path, body string) {
+	t.Helper()
+	got, err := api.ReadAt(ctx, d, path, 4, 6)
+	if err != nil {
+		t.Fatalf("ReadAt middle: %v", err)
+	}
+	if string(got) != body[4:10] {
+		t.Errorf("middle range = %q, want %q", got, body[4:10])
+	}
+	if _, err := api.ReadAt(ctx, d, path, int64(len(body)), 6); !errors.Is(err, io.EOF) {
+		t.Errorf("ReadAt at end = %v, want io.EOF", err)
+	}
+	if _, err := api.ReadAt(ctx, d, path, int64(len(body))+5, 6); !errors.Is(err, io.EOF) {
+		t.Errorf("ReadAt past end = %v, want io.EOF", err)
+	}
+	got, err = api.ReadAt(ctx, d, path, 12, 99)
+	if err != nil {
+		t.Fatalf("ReadAt short tail: %v", err)
+	}
+	if string(got) != body[12:] {
+		t.Errorf("short tail = %q, want %q", got, body[12:])
+	}
+}

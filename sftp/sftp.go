@@ -603,6 +603,25 @@ func (d *SFTPDriver) Symlink(ctx context.Context, target, linkPath string) error
 	return api.AwaitErr(ctx, func() error { return d.symlink(target, linkPath) })
 }
 
+// readAt implements api.RangeReader using SFTP's native offset reads.
+func (d *SFTPDriver) readAt(path string, offset, length int64) ([]byte, error) {
+	r, err := d.openfile(path)
+	if err != nil {
+		return nil, err
+	}
+	defer r.Close()
+	ra, ok := r.(io.ReaderAt)
+	if !ok {
+		return nil, api.ErrNotSupported
+	}
+	return api.ReadAtReader(ra, offset, length)
+}
+
+// ReadAt implements api.RangeReader using SFTP's native offset reads.
+func (d *SFTPDriver) ReadAt(ctx context.Context, path string, offset, length int64) ([]byte, error) {
+	return api.Await(ctx, func() ([]byte, error) { return d.readAt(path, offset, length) })
+}
+
 // StatFS implements api.StatFSer.
 func (d *SFTPDriver) StatFS(ctx context.Context, path string) (api.FSInfo, error) {
 	return api.Await(ctx, func() (api.FSInfo, error) { return d.statfs(path) })

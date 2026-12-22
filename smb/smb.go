@@ -448,6 +448,25 @@ func (d *SMBDriver) openfile(path string) (io.ReadCloser, error) {
 	return &leasedFile{File: file, release: release}, nil
 }
 
+// readAt implements api.RangeReader using SMB's native offset reads.
+func (d *SMBDriver) readAt(path string, offset, length int64) ([]byte, error) {
+	r, err := d.openfile(path)
+	if err != nil {
+		return nil, err
+	}
+	defer r.Close()
+	ra, ok := r.(io.ReaderAt)
+	if !ok {
+		return nil, api.ErrNotSupported
+	}
+	return api.ReadAtReader(ra, offset, length)
+}
+
+// ReadAt implements api.RangeReader using SMB's native offset reads.
+func (d *SMBDriver) ReadAt(ctx context.Context, path string, offset, length int64) ([]byte, error) {
+	return api.Await(ctx, func() ([]byte, error) { return d.readAt(path, offset, length) })
+}
+
 // CreateFile opens/truncates a file for writing.
 func (d *SMBDriver) createfile(path string) (io.WriteCloser, error) {
 	m, release := d.mounts.Acquire()

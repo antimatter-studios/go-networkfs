@@ -34,6 +34,15 @@ All drivers implement `Mount`, `Unmount`, `Stat`, `ListDir`, `OpenFile`,
   refuses to lie about that. Consumers can layer client-side thumbnail
   generation on top of cached file bytes if they want thumbnails for
   those protocols.
+- **`RangeReader`** — every driver. `ReadAt(ctx, path, offset, length)`
+  returns up to `length` bytes starting at `offset` using the protocol's
+  native range request: FTP `REST`, SFTP/SMB offsets, and WebDAV/S3/
+  Dropbox/Google Drive/OneDrive `Range:`. It returns `io.EOF` only when no
+  bytes remain before the requested end; a short tail still returns its bytes
+  with a nil error. `api.ReadAt` returns `api.ErrNotSupported` without
+  attempting anything for a driver without the capability. The C ABI exports
+  `networkfs_read_at` (and each per-driver `_read_at`) with status `0` bytes,
+  `1` failure, `2` end of file and `3` no capability.
 - **`Readlinker` / `Symlinker`** — SFTP. `Readlink` returns the target
   stored in a symbolic link and `Symlink` creates one. The target is stored
   verbatim: a relative target resolves from the link's directory on the
@@ -182,12 +191,6 @@ mount stays usable for later calls. The C ABI creates a context per call: set
 
 - **Paged listings for FTP and SFTP** — their listing calls return a
   directory whole, so a streaming listing of one holds all of it.
-- **Random-access reads on the C ABI** — the
-  [streaming transfers](#streaming-file-transfers) read a file from its
-  start to its end; there is no seek. ROADMAP §3 has the design.
-- **`ReadAt` / `Range` reads** — every protocol supports it natively
-  (FTP `REST`, SFTP offsets, WebDAV `Range:`, SMB offsets, S3/Dropbox
-  `Range:`); the interface just doesn't expose it yet.
 - **Connection pooling outside FTP** — FTP has a configurable per-mount
   pool; the other drivers still serialise on a single connection per
   mount. ROADMAP §12.
@@ -281,7 +284,7 @@ when they should land, not by theme.
 - [ ] iOS `.xcframework` + Android `.aar` artefacts
 
 **P7 — capability breadth**
-- [ ] `ReadAt(off, len)` for random access (every protocol supports it)
+- [x] `ReadAt(off, len)` for random access (every protocol supports it)
 - [ ] `StatFS(mountID) (FSInfo, error)` for free-space queries
 - [x] `Readlink`/`Symlink` on SFTP with an `ErrNotSupported` path for
       drivers that can't
@@ -445,6 +448,7 @@ it through a buffer of your own:
 ```c
 int networkfs_open_read (int mount_id, const char* path, int64_t* handle, char** err);
 int networkfs_read      (int64_t handle, char* buf, size_t size, size_t* len, char** err);
+int networkfs_read_at   (int64_t handle, int64_t offset, char* buf, size_t size, size_t* len, char** err);
 int networkfs_open_write(int mount_id, const char* path, int64_t* handle, char** err);
 int networkfs_write     (int64_t handle, char* data, size_t size, char** err);
 int networkfs_commit    (int64_t handle, char** err);
@@ -452,7 +456,7 @@ int networkfs_abort     (int64_t handle, char** err);
 int networkfs_close     (int64_t handle, char** err);
 ```
 
-Every driver archive exports the same seven under its own prefix
+Every driver archive exports the same eight under its own prefix
 (`ftp_open_read` and so on). `err` may be `NULL`; when it is not, a failing
 call sets it to a message to free with `networkfs_free`.
 
@@ -460,6 +464,13 @@ call sets it to a message to free with `networkfs_free`.
   more than 256 KiB), `2` once the whole file has been delivered, or `1`.
   **Only `2` means the file is complete.** After a `1`, what arrived is a
   prefix, and every later read of the handle fails too.
+- `read_at` reads up to `size` bytes of an open download starting at
+  `offset` into `buf`, without moving the sequential read position. It
+  returns `0` with `*len` bytes (possibly fewer when the range reaches the
+  end), `1` for a failure or invalid argument, `2` when no bytes remain
+  (`offset` is at or past the end of the file), or `3` when the mount's
+  driver has no random-access capability. The handle stays open until
+  `close`.
 - `write` accepts all of the buffer or returns `1`. After a `1` the upload
   cannot be published: `commit` abandons it and returns `1`.
 - `commit` publishes an upload and releases the handle, whatever it returns.
@@ -723,7 +734,7 @@ int  ftp_stat(int mount_id, const char* path, char** out_json);
 int  ftp_listdir(int mount_id, const char* path, char** out_json);
 int  ftp_openfile(int mount_id, const char* path, ByteSlice* out);
 int  ftp_writefile(int mount_id, const char* path, ByteSlice data);
-/* ftp_open_read, _read, _open_write, _write, _commit, _abort, _close:
+/* ftp_open_read, _read, _read_at, _open_write, _write, _commit, _abort, _close:
    see "Streaming file transfers"; ftp_open_list, _list_next, _close_list:
    see "Paged directory listings" */
 int  ftp_mkdir(int mount_id, const char* path);
@@ -749,7 +760,7 @@ int  networkfs_stat(int mount_id, const char* path, char** out_json);
 int  networkfs_listdir(int mount_id, const char* path, char** out_json);
 int  networkfs_openfile(int mount_id, const char* path, ByteSlice* out);
 int  networkfs_writefile(int mount_id, const char* path, ByteSlice data);
-/* networkfs_open_read, _read, _open_write, _write, _commit, _abort, _close:
+/* networkfs_open_read, _read, _read_at, _open_write, _write, _commit, _abort, _close:
    see "Streaming file transfers"; networkfs_open_list, _list_next,
    _close_list: see "Paged directory listings" */
 int  networkfs_mkdir(int mount_id, const char* path);

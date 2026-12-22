@@ -9,6 +9,7 @@ import (
 
 func TestARefusedBufferFailsItsTransfer(t *testing.T) {
 	streamtest.BadBuffer(t, mounts, streams, onedrive_write, onedrive_commit, onedrive_read)
+	streamtest.ReadAt(t, mounts, streams, onedrive_read_at, onedrive_free)
 }
 
 func TestConcurrentMounts(t *testing.T) {
