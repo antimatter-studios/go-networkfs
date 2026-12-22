@@ -148,8 +148,8 @@ check_floors() { # HARNESS OFFLINE MOUNTED
 }
 check_floors test_webdav.c 63 128
 check_floors test_sftp.c 24 58
-check_floors test_s3.c 22 50
-check_floors test_networkfs.c 68 154
+check_floors test_s3.c 22 52
+check_floors test_networkfs.c 68 157
 
 # --- CI reaches the harnesses at all. --------------------------------------
 #
