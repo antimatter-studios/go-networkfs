@@ -6,7 +6,7 @@ import (
 	"os"
 	"runtime/debug"
 
-	"github.com/antimatter-studios/go-networkfs/internal/observe"
+	observer "github.com/antimatter-studios/go-networkfs/internal/observe"
 	"github.com/antimatter-studios/go-networkfs/pkg/api"
 )
 
@@ -26,5 +26,5 @@ func (d *WebDAVDriver) RenameOver(ctx context.Context, oldPath, newPath string) 
 			err = &api.DriverError{Code: 27, Message: fmt.Sprintf("panic in RenameOver: %v", r)}
 		}
 	}()
-	return observe.AwaitErr(ctx, &d.observed, "rename_over", oldPath, func() error { return d.rename("rename_over", oldPath, newPath) })
+	return observer.AwaitErr(ctx, &d.observed, "rename_over", oldPath, func() error { return d.rename("rename_over", oldPath, newPath) })
 }

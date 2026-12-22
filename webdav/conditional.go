@@ -41,7 +41,7 @@ import (
 	"runtime/debug"
 	"strings"
 
-	"github.com/antimatter-studios/go-networkfs/internal/observe"
+	observer "github.com/antimatter-studios/go-networkfs/internal/observe"
 	"github.com/antimatter-studios/go-networkfs/pkg/api"
 	"github.com/studio-b12/gowebdav"
 )
@@ -233,7 +233,7 @@ func (m *webdavMount) exists(full string) bool {
 // created: the save fails with ErrNotFound.
 func (d *WebDAVDriver) CreateFileIfMatch(path, revision string) (io.WriteCloser, error) {
 	defer d.log.Load().Time("create_file_if_match")()
-	return observe.DoCreate(&d.observed, "create_file_if_match", path,
+	return observer.DoCreate(&d.observed, "create_file_if_match", path,
 		func() (io.WriteCloser, error) { return d.createFileIfMatch(path, revision) })
 }
 
@@ -356,7 +356,7 @@ func (m *webdavMount) head(full string, header http.Header) (int, error) {
 // the collection, which need not change when something deep inside it does.
 func (d *WebDAVDriver) RemoveIfMatch(path, revision string) error {
 	defer d.log.Load().Time("remove_if_match")()
-	return observe.Do(&d.observed, "remove_if_match", path, func() error { return d.removeIfMatch(path, revision) })
+	return observer.Do(&d.observed, "remove_if_match", path, func() error { return d.removeIfMatch(path, revision) })
 }
 
 func (d *WebDAVDriver) removeIfMatch(path, revision string) (err error) {
@@ -386,7 +386,7 @@ func (d *WebDAVDriver) removeIfMatch(path, revision string) (err error) {
 // at newRevision and is replaced.
 func (d *WebDAVDriver) RenameIfMatch(oldPath, newPath, oldRevision, newRevision string) error {
 	defer d.log.Load().Time("rename_if_match")()
-	return observe.Do(&d.observed, "rename_if_match", oldPath, func() error {
+	return observer.Do(&d.observed, "rename_if_match", oldPath, func() error {
 		return d.renameIfMatch(oldPath, newPath, oldRevision, newRevision)
 	})
 }

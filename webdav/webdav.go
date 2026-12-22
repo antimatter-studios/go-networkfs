@@ -28,7 +28,8 @@ import (
 	"sync/atomic"
 
 	"github.com/antimatter-studios/go-networkfs/internal/mountslot"
-	"github.com/antimatter-studios/go-networkfs/internal/observe"
+	// Renamed because the integration tests have a helper called observe.
+	observer "github.com/antimatter-studios/go-networkfs/internal/observe"
 	"github.com/antimatter-studios/go-networkfs/internal/oplog"
 	"github.com/antimatter-studios/go-networkfs/internal/uploadbuffer"
 	"github.com/antimatter-studios/go-networkfs/pkg/api"
@@ -51,7 +52,7 @@ type WebDAVDriver struct {
 	// log is the current mount's (api.WithLogger).
 	log atomic.Pointer[oplog.Log]
 	// observed is the current mount's observer (api.WithObserver).
-	observed observe.Slot
+	observed observer.Slot
 	mounts   mountslot.Slot[*webdavMount]
 	ctxMu    sync.RWMutex
 	opCtx    context.Context
@@ -403,7 +404,7 @@ func (d *WebDAVDriver) readAt(ctx context.Context, path string, offset, length i
 func (d *WebDAVDriver) ReadAt(ctx context.Context, path string, offset, length int64) ([]byte, error) {
 	defer d.log.Load().Time("read_at")()
 	defer d.enterContext(ctx)()
-	return observe.Await(ctx, &d.observed, "read_at", path, func() ([]byte, error) { return d.readAt(ctx, path, offset, length) })
+	return observer.Await(ctx, &d.observed, "read_at", path, func() ([]byte, error) { return d.readAt(ctx, path, offset, length) })
 }
 
 // webdavWriter stages data for a PUT followed by a committing MOVE.
@@ -599,40 +600,40 @@ func (d *WebDAVDriver) Unmount(ctx context.Context) error {
 func (d *WebDAVDriver) Stat(ctx context.Context, path string) (api.FileInfo, error) {
 	defer d.log.Load().Time("stat")()
 	defer d.enterContext(ctx)()
-	return observe.Await(ctx, &d.observed, "stat", path, func() (api.FileInfo, error) { return d.stat(ctx, path) })
+	return observer.Await(ctx, &d.observed, "stat", path, func() (api.FileInfo, error) { return d.stat(ctx, path) })
 }
 
 func (d *WebDAVDriver) ListDir(ctx context.Context, path string) ([]api.FileInfo, error) {
 	defer d.enterContext(ctx)()
-	return observe.Await(ctx, &d.observed, "list_dir", path, func() ([]api.FileInfo, error) { return d.listdir(ctx, path) })
+	return observer.Await(ctx, &d.observed, "list_dir", path, func() ([]api.FileInfo, error) { return d.listdir(ctx, path) })
 }
 
 func (d *WebDAVDriver) OpenFile(ctx context.Context, path string) (io.ReadCloser, error) {
 	defer d.log.Load().Time("open_file")()
 	defer d.enterContext(ctx)()
-	return observe.Open(ctx, &d.observed, path, func() (io.ReadCloser, error) { return d.openfile(ctx, path) })
+	return observer.Open(ctx, &d.observed, path, func() (io.ReadCloser, error) { return d.openfile(ctx, path) })
 }
 
 func (d *WebDAVDriver) CreateFile(ctx context.Context, path string) (io.WriteCloser, error) {
 	defer d.log.Load().Time("create_file")()
 	defer d.enterContext(ctx)()
-	return observe.Create(ctx, &d.observed, "create_file", path, func() (io.WriteCloser, error) { return d.createfile(path) })
+	return observer.Create(ctx, &d.observed, "create_file", path, func() (io.WriteCloser, error) { return d.createfile(path) })
 }
 
 func (d *WebDAVDriver) Mkdir(ctx context.Context, path string) error {
 	defer d.log.Load().Time("mkdir")()
 	defer d.enterContext(ctx)()
-	return observe.AwaitErr(ctx, &d.observed, "mkdir", path, func() error { return d.mkdir(path) })
+	return observer.AwaitErr(ctx, &d.observed, "mkdir", path, func() error { return d.mkdir(path) })
 }
 
 func (d *WebDAVDriver) Remove(ctx context.Context, path string) error {
 	defer d.log.Load().Time("remove")()
 	defer d.enterContext(ctx)()
-	return observe.AwaitErr(ctx, &d.observed, "remove", path, func() error { return d.remove(path) })
+	return observer.AwaitErr(ctx, &d.observed, "remove", path, func() error { return d.remove(path) })
 }
 
 func (d *WebDAVDriver) Rename(ctx context.Context, oldPath, newPath string) error {
 	defer d.log.Load().Time("rename")()
 	defer d.enterContext(ctx)()
-	return observe.AwaitErr(ctx, &d.observed, "rename", oldPath, func() error { return d.rename("rename", oldPath, newPath) })
+	return observer.AwaitErr(ctx, &d.observed, "rename", oldPath, func() error { return d.rename("rename", oldPath, newPath) })
 }
