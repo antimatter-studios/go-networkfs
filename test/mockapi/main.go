@@ -22,6 +22,7 @@ import (
 	"net/http"
 	"os"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -226,6 +227,53 @@ func writeJSON(w http.ResponseWriter, status int, body string) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
 	_, _ = io.WriteString(w, body)
+}
+
+// writeContent writes body, honouring a bytes Range request as the three
+// hosted APIs do: 206 with Content-Range for a satisfiable range, 416 at or
+// past the end, and 200 without a Range header.
+func writeContent(w http.ResponseWriter, r *http.Request, body []byte) {
+	w.Header().Set("Accept-Ranges", "bytes")
+	rng := r.Header.Get("Range")
+	if !strings.HasPrefix(rng, "bytes=") {
+		_, _ = w.Write(body)
+		return
+	}
+	spec := strings.TrimPrefix(rng, "bytes=")
+	startText, endText, ok := strings.Cut(spec, "-")
+	if !ok {
+		_, _ = w.Write(body)
+		return
+	}
+	start, err := strconv.ParseInt(startText, 10, 64)
+	if err != nil || start < 0 {
+		_, _ = w.Write(body)
+		return
+	}
+	end := int64(len(body)) - 1
+	if endText != "" {
+		parsed, err := strconv.ParseInt(endText, 10, 64)
+		if err != nil {
+			_, _ = w.Write(body)
+			return
+		}
+		end = parsed
+	}
+	if start >= int64(len(body)) {
+		w.Header().Set("Content-Range", fmt.Sprintf("bytes */%d", len(body)))
+		w.WriteHeader(http.StatusRequestedRangeNotSatisfiable)
+		return
+	}
+	if end >= int64(len(body)) {
+		end = int64(len(body)) - 1
+	}
+	if end < start {
+		_, _ = w.Write(body)
+		return
+	}
+	w.Header().Set("Content-Range", fmt.Sprintf("bytes %d-%d/%d", start, end, len(body)))
+	w.WriteHeader(http.StatusPartialContent)
+	_, _ = w.Write(body[start : end+1])
 }
 
 func main() {

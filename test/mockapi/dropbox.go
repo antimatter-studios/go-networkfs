@@ -124,7 +124,7 @@ func registerDropbox(mux *http.ServeMux, s *store) {
 		}
 		w.Header().Set("Dropbox-API-Result", dbxMeta(p, n))
 		w.Header().Set("Content-Type", "application/octet-stream")
-		_, _ = w.Write(n.body)
+		writeContent(w, r, n.body)
 	})
 
 	handle("upload", func(w http.ResponseWriter, r *http.Request) {

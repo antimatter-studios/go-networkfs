@@ -14,6 +14,7 @@
 typedef struct {
     int (*open_read)(int, char *, int64_t *, char **);
     int (*read)(int64_t, char *, size_t, size_t *, char **);
+    int (*read_at)(int64_t, int64_t, char *, size_t, size_t *, char **);
     int (*open_write)(int, char *, int64_t *, char **);
     int (*write)(int64_t, char *, size_t, char **);
     int (*commit)(int64_t, char **);
@@ -28,9 +29,9 @@ typedef struct {
 // The NETWORKFS_STREAM_ABI(prefix) initialiser names one archive's exports.
 #define NETWORKFS_STREAM_ABI(p)                                              \
     {                                                                        \
-        p##_open_read, p##_read, p##_open_write, p##_write, p##_commit,      \
-            p##_abort, p##_close, p##_open_list, p##_list_next,             \
-            p##_close_list, p##_free                                         \
+        p##_open_read, p##_read, p##_read_at, p##_open_write, p##_write,     \
+            p##_commit, p##_abort, p##_close, p##_open_list,                \
+            p##_list_next, p##_close_list, p##_free                          \
     }
 
 typedef void (*stream_check_fn)(int, const char *);
@@ -102,6 +103,96 @@ static int stream_download(const stream_abi *abi, int mount, const char *path, s
     return (rc == 2 && !wrong && at == total && closed == 0) ? 0 : -1;
 }
 
+// Whether buf holds the generated payload starting at at for n bytes.
+static int stream_bytes_match(const char *buf, size_t at, size_t n) {
+    for (size_t i = 0; i < n; i++) {
+        if ((unsigned char)buf[i] != stream_byte(at + i)) return 0;
+    }
+    return 1;
+}
+
+// Reads exactly count bytes sequentially from handle, checking them against
+// the generated payload at start. Returns 0 when they all arrived.
+static int stream_read_matches(const stream_abi *abi, int64_t handle, size_t start,
+                               size_t count, char *buf) {
+    size_t got = 0;
+    while (got < count) {
+        size_t n = 0;
+        if (abi->read(handle, buf + got, count - got, &n, NULL) != 0 || n == 0) return -1;
+        got += n;
+    }
+    return stream_bytes_match(buf, start, count) ? 0 : -1;
+}
+
+// Reads exactly count bytes at offset through read_at, retrying a short
+// read, and checks them against the generated payload. Returns 0 when every
+// byte matched.
+static int stream_read_at_matches(const stream_abi *abi, int64_t handle, size_t offset,
+                                  size_t count, char *buf) {
+    size_t got = 0;
+    while (got < count) {
+        size_t n = 0;
+        char *err = NULL;
+        int rc = abi->read_at(handle, (int64_t)(offset + got), buf + got, count - got, &n, &err);
+        stream_forget(abi, &err);
+        if (rc != 0 || n == 0) return -1;
+        got += n;
+    }
+    return stream_bytes_match(buf, offset, count) ? 0 : -1;
+}
+
+// Checks read_at on a mounted download: a middle range, a short tail, at and
+// past the end of the file, an empty range, and that it left the sequential
+// position alone. Invalid arguments fail without poisoning the handle.
+static void stream_check_read_at(const stream_abi *abi, int mount, const char *path,
+                                 stream_check_fn check) {
+    const size_t total = 5 * STREAM_BUFFER + 123;
+    static char buf[STREAM_BUFFER];
+    static char range[STREAM_BUFFER];
+    char *err = NULL;
+    int64_t handle = 0;
+    size_t n = 99;
+    int rc = abi->open_read(mount, (char *)path, &handle, &err);
+    stream_forget(abi, &err);
+    check(rc == 0 && handle != 0, "read_at opens a download");
+    check(stream_read_matches(abi, handle, 0, 128, buf) == 0,
+          "a sequential read before read_at returns the start");
+    check(stream_read_at_matches(abi, handle, STREAM_BUFFER + 17, STREAM_BUFFER, range) == 0,
+          "read_at returns a middle range");
+    check(stream_read_at_matches(abi, handle, total - 10, 10, range) == 0,
+          "read_at returns a short tail");
+    n = 99;
+    err = NULL;
+    rc = abi->read_at(handle, (int64_t)total, range, 5, &n, &err);
+    check(rc == 2 && n == 0 && err == NULL, "read_at at the end reports the end");
+    n = 99;
+    rc = abi->read_at(handle, (int64_t)(total + 5), range, 5, &n, &err);
+    check(rc == 2 && n == 0 && err == NULL, "read_at past the end reports the end");
+    n = 99;
+    rc = abi->read_at(handle, 10, range, 0, &n, &err);
+    check(rc == 0 && n == 0 && err == NULL, "read_at of zero bytes succeeds without bytes");
+    check(stream_read_matches(abi, handle, 128, 256, buf) == 0,
+          "read_at left the sequential read position alone");
+    n = 99;
+    rc = abi->read_at(handle, 0, NULL, 4, &n, &err);
+    check(rc == 1 && n == 0 && err != NULL, "read_at of a missing buffer fails");
+    stream_forget(abi, &err);
+    n = 99;
+    rc = abi->read_at(handle, 0, range, SIZE_MAX, &n, &err);
+    check(rc == 1 && n == 0 && err != NULL, "read_at of an oversized length fails");
+    stream_forget(abi, &err);
+    n = 99;
+    rc = abi->read_at(handle, -1, range, 1, &n, &err);
+    check(rc == 1 && n == 0 && err != NULL, "read_at of a negative offset fails");
+    stream_forget(abi, &err);
+    n = 0;
+    err = NULL;
+    rc = abi->read_at(handle, 0, range, 1, &n, &err);
+    check(rc == 0 && n == 1 && err == NULL && stream_bytes_match(range, 0, 1),
+          "read_at still works after invalid arguments");
+    check(abi->close_transfer(handle, NULL) == 0, "the read_at download closes");
+}
+
 // Lists the root two entries at a time. Returns 0 when name was among the
 // entries, no batch was empty and the end was reported.
 static int stream_list(const stream_abi *abi, int mount, const char *name) {
@@ -142,6 +233,11 @@ static void stream_check_unmounted(const stream_abi *abi, stream_check_fn check)
     size_t n = 7;
     char byte;
     check(abi->read(12345, &byte, 1, &n, NULL) == 1 && n == 0, "read of an unknown handle fails");
+    n = 7;
+    check(abi->read_at(12345, 0, &byte, 1, &n, NULL) == 1 && n == 0,
+          "read_at of an unknown handle fails");
+    check(abi->read_at(12345, 0, &byte, 1, NULL, NULL) == 1,
+          "read_at without a length pointer fails");
     handle = 7;
     check(abi->open_list(99, (char *)"/", &handle, NULL) == 1 && handle == 0, "open_list while unmounted fails");
 }
@@ -158,6 +254,7 @@ static stream_open stream_check_mounted(const stream_abi *abi, int mount, const 
     check(stream_upload(abi, mount, path, total) == 0, "a streamed upload commits");
     check(stream_download(abi, mount, path, total) == 0, "a streamed download returns the same bytes and its end");
     check(stream_list(abi, mount, path + 1) == 0, "a paged listing names the file and ends");
+    stream_check_read_at(abi, mount, path, check);
 
     char abandoned[256];
     snprintf(abandoned, sizeof abandoned, "%s.abandoned", path);

@@ -98,7 +98,7 @@ func graphHandle(w http.ResponseWriter, r *http.Request, s *store) {
 			return
 		}
 		w.Header().Set("Content-Type", "application/octet-stream")
-		_, _ = w.Write(n.body)
+		writeContent(w, r, n.body)
 
 	case action == "content" && r.Method == http.MethodPut:
 		body, ok := readFixtureBody(w, r)
