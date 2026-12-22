@@ -25,12 +25,14 @@ package s3
 import (
 	"bytes"
 	"context"
+	"errors"
 	"io"
 	"os"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/antimatter-studios/go-networkfs/pkg/api"
 	"github.com/minio/minio-go/v7"
 	"github.com/minio/minio-go/v7/pkg/credentials"
 )
@@ -269,5 +271,41 @@ func TestIntegrationStatMissing(t *testing.T) {
 	d := mountIntegration(t)
 	if _, err := d.Stat(context.Background(), uniqueDir(t)+"/nope.txt"); err == nil {
 		t.Error("Stat of a missing key succeeded")
+	}
+}
+
+// The checksum is the server's ETag, read with HEAD, never a download of
+// the object. "hello world" has a published MD5, so the fixture's answer is
+// checked against a constant rather than against a hash this code computed.
+func TestIntegrationChecksumMatchesKnownMD5(t *testing.T) {
+	d := mountIntegration(t)
+	path := uniqueDir(t) + "/checksum.txt"
+	body := []byte("hello world")
+	writeFile(t, d, path, body)
+	t.Cleanup(func() { _ = d.Remove(context.Background(), path) })
+
+	const want = "5eb63bbbe01eeed093cb22bb8f5acdc3"
+	got, err := api.Checksum(context.Background(), d, path, "MD5")
+	if err != nil {
+		t.Fatalf("Checksum: %v", err)
+	}
+	if got != want {
+		t.Errorf("Checksum = %q, want %q", got, want)
+	}
+	// The algorithm name is case-insensitive.
+	got, err = d.Checksum(context.Background(), path, "md5")
+	if err != nil || got != want {
+		t.Errorf("Checksum(md5) = %q, %v, want %q", got, err, want)
+	}
+}
+
+func TestIntegrationChecksumRejectsUnsupportedAlgorithm(t *testing.T) {
+	d := mountIntegration(t)
+	path := uniqueDir(t) + "/checksum-algo.txt"
+	writeFile(t, d, path, []byte("hello world"))
+	t.Cleanup(func() { _ = d.Remove(context.Background(), path) })
+
+	if _, err := d.Checksum(context.Background(), path, "SHA-256"); !errors.Is(err, api.ErrUnsupportedAlgorithm) {
+		t.Errorf("Checksum(SHA-256) = %v, want ErrUnsupportedAlgorithm", err)
 	}
 }

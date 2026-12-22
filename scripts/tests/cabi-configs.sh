@@ -24,7 +24,8 @@
 # are worth was measured by running the harnesses both ways — 20 without a
 # config, 45 with, for a plain driver; 24 and 58 for SFTP after its statfs
 # checks; and 65 and 150 for the unified harness after its capability checks —
-# and recorded beside them in the C.
+# and recorded beside them in the C. S3 carries its own pair for the
+# checksum capability (#185).
 #
 # Quiet on success: this tier's output is budgeted, so a check that passes
 # prints nothing and only the last line says the file finished.
@@ -33,7 +34,7 @@ set -uo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 CABI="$ROOT/scripts/cabi.sh"
 
-EXPECTED_CHECKS=30
+EXPECTED_CHECKS=32
 checks=0
 fails=0
 
@@ -120,7 +121,7 @@ else fail "all nine harnesses were read" "found $harnesses"; fi
 # checks of its own for the symlink capability (#183).
 offline=""; mounted=""
 for h in "$ROOT"/test/cabi/test_*.c; do
-    case "$(basename "$h")" in test_networkfs.c|test_webdav.c|test_sftp.c) continue ;; esac
+    case "$(basename "$h")" in test_networkfs.c|test_webdav.c|test_sftp.c|test_s3.c) continue ;; esac
     offline="$offline $(awk '/#define EXPECTED_CHECKS_OFFLINE/ {print $3}' "$h")"
     mounted="$mounted $(awk '/#define EXPECTED_CHECKS_MOUNTED/ {print $3}' "$h")"
 done
@@ -147,7 +148,8 @@ check_floors() { # HARNESS OFFLINE MOUNTED
 }
 check_floors test_webdav.c 63 128
 check_floors test_sftp.c 24 58
-check_floors test_networkfs.c 65 150
+check_floors test_s3.c 22 52
+check_floors test_networkfs.c 68 157
 
 # --- CI reaches the harnesses at all. --------------------------------------
 #

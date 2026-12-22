@@ -340,8 +340,14 @@ when a consumer actually needs them.
 - **Recursive Walk** — a free function on top of the interface, not a
   driver method; `filepath.WalkDir` equivalent.
 - **Glob** / **search** — same: free function.
-- **Checksums** — `Checksum(mountID, path, algo)`; FTP has `XCRC`,
-  Dropbox exposes content hashes natively, SFTP has extensions.
+- **Checksums** — `Checksum(ctx, driver, path, algo)` through the
+  optional `Checksumer` capability, with `ErrNotSupported` for drivers
+  without it and `ErrUnsupportedAlgorithm` for an algorithm the driver
+  cannot compute. S3 reads the object's ETag with HEAD (MD5 for a
+  single-part object), FTP asks the server through `HASH` or legacy
+  `XCRC`/`XSHA`/`XMD5`, and Dropbox reads `content_hash` from metadata;
+  none downloads the file. The C ABI exports `networkfs_checksum` and the
+  per-driver `s3_checksum`/`ftp_checksum`/`dropbox_checksum`.
 - **Atomic rename-into-place** — most protocols support atomic rename
   over an existing target; a single `RenameOver` helper is worth it.
 

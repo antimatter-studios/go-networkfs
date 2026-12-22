@@ -29,14 +29,14 @@ static int checks = 0;
 //
 // TWO NUMBERS, because a skip is right on a laptop with no servers up and
 // wrong in the job whose whole reason for existing is that the servers are
-// there. Without CABI_CONFIG the mounted round trip does not run and 20
-// checks is the honest total; with it, all 45 must.
+// there. Without CABI_CONFIG the mounted round trip does not run and 22
+// checks is the honest total; with it, all 52 must.
 //
 // EQUALITY, NOT "AT LEAST". A check added without moving the number is an
 // unreviewed change to what this file claims to prove, and it is exactly as
 // interesting as one removed. Raise it in the same commit that adds the check.
-#define EXPECTED_CHECKS_OFFLINE 20
-#define EXPECTED_CHECKS_MOUNTED 45
+#define EXPECTED_CHECKS_OFFLINE 22
+#define EXPECTED_CHECKS_MOUNTED 52
 
 static void check(int cond, const char *what) {
     checks++;
@@ -105,6 +105,12 @@ static void test_operations_unmounted(void) {
     check(s3_remove(99, "/p") != 0, "remove while unmounted fails");
     check(s3_rename(99, "/a", "/b") != 0, "rename while unmounted fails");
 
+    char *hash = NULL;
+    char *cerr = NULL;
+    check(s3_checksum(99, "/p", "MD5", &hash, &cerr) != 0, "checksum while unmounted fails");
+    check(cerr != NULL, "a failed checksum writes an error message");
+    if (cerr) s3_free(cerr);
+
     // Unmount is idempotent by design: tearing down what was never set up is
     // not an error.
     check(s3_unmount(99) == 0, "unmount of a never-mounted driver succeeds");
@@ -163,6 +169,22 @@ static void test_mounted_round_trip(void) {
         check(memcmp(out.data, payload, out.len) == 0, "the bytes survive the round trip");
     }
     if (out.data) s3_free(out.data);
+
+    char *hash = NULL;
+    char *cerr = NULL;
+    check(s3_checksum(id, (char *)path, "MD5", &hash, &cerr) == 0, "checksum succeeds");
+    check(hash != NULL && strcmp(hash, "dac0e1ea52c18fc5ff04400d4a46d769") == 0,
+          "checksum is the known MD5 of the fixture bytes");
+    if (hash) s3_free(hash);
+    hash = (char *)"sentinel";
+    cerr = NULL;
+    check(s3_checksum(id, (char *)path, "SHA-256", &hash, &cerr) == 3,
+          "an unsupported checksum algorithm returns 3");
+    check(hash == NULL, "a refused checksum returns no hash");
+    check(cerr != NULL && strstr(cerr, "algorithm") != NULL,
+          "a refused algorithm names the algorithm");
+    if (cerr) s3_free(cerr);
+    hash = NULL;
 
     char *info = NULL;
     check(s3_stat(id, (char *)path, &info) == 0, "stat succeeds");

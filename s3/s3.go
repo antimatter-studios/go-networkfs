@@ -543,6 +543,56 @@ func (d *S3Driver) rename(oldPath, newPath string) error {
 	return nil
 }
 
+// checksum returns the object's native ETag from HEAD, without downloading
+// the object. For a single-part object the ETag is the MD5 of the bytes.
+// Multipart objects carry a "hash-parts" ETag, which is not an MD5.
+func (d *S3Driver) checksum(path, algorithm string) (string, error) {
+	m, release := d.mounts.Acquire()
+	if m == nil {
+		return "", api.ErrNotConnected
+	}
+	defer release()
+
+	p := fsutil.NormPath(path)
+	if p == "/" {
+		return "", &api.DriverError{Code: 5, Message: "s3: the root has no checksum"}
+	}
+	algo := canonicalChecksumAlgorithm(algorithm)
+	if algo != "" && algo != "MD5" && algo != "ETAG" {
+		return "", fmt.Errorf("%w: s3 offers MD5 (the ETag) only", api.ErrUnsupportedAlgorithm)
+	}
+
+	info, err := m.client.StatObject(context.Background(), m.bucket, m.toKey(p), minio.StatObjectOptions{})
+	if err != nil {
+		return "", err
+	}
+	etag := strings.ToLower(strings.Trim(strings.TrimSpace(info.ETag), "\""))
+	if etag == "" {
+		return "", &api.DriverError{Code: 5, Message: "s3: the server reported no ETag for " + path}
+	}
+	if algo == "MD5" && strings.Contains(etag, "-") {
+		return "", fmt.Errorf("%w: %s is a multipart ETag, not a whole-file MD5",
+			api.ErrUnsupportedAlgorithm, etag)
+	}
+	return etag, nil
+}
+
+func canonicalChecksumAlgorithm(algo string) string {
+	var b strings.Builder
+	for _, r := range strings.ToUpper(algo) {
+		if r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' {
+			b.WriteRune(r)
+		}
+	}
+	switch b.String() {
+	case "", "ETAG":
+		return "ETAG"
+	case "MD5":
+		return "MD5"
+	}
+	return b.String()
+}
+
 // --- internal helpers ------------------------------------------------------
 
 // stopListing waits for MinIO's listing goroutine before releasing the mount.
@@ -620,4 +670,9 @@ func (d *S3Driver) Remove(ctx context.Context, path string) error {
 
 func (d *S3Driver) Rename(ctx context.Context, oldPath, newPath string) error {
 	return api.AwaitErr(ctx, func() error { return d.rename(oldPath, newPath) })
+}
+
+// Checksum implements api.Checksumer from the object's ETag, read with HEAD.
+func (d *S3Driver) Checksum(ctx context.Context, path, algorithm string) (string, error) {
+	return api.Await(ctx, func() (string, error) { return d.checksum(path, algorithm) })
 }

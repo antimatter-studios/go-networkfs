@@ -44,8 +44,8 @@ static int checks = 0;
 // EQUALITY, NOT "AT LEAST". A check added without moving the number is an
 // unreviewed change to what this file claims to prove, and it is exactly as
 // interesting as one removed. Raise it in the same commit that adds the check.
-#define EXPECTED_CHECKS_OFFLINE 65
-#define EXPECTED_CHECKS_MOUNTED 150
+#define EXPECTED_CHECKS_OFFLINE 68
+#define EXPECTED_CHECKS_MOUNTED 157
 
 static void check(int cond, const char *what) {
     checks++;
@@ -187,6 +187,15 @@ static void test_operations_on_unknown_mount(void) {
     check(networkfs_statfs(4242, "/p", &stats) != 0, "statfs on an unknown mount fails");
     check(stats != NULL && strstr(stats, "mount") != NULL, "statfs names the missing mount");
     if (stats) { networkfs_free(stats); stats = NULL; }
+
+    char *hash = (char *)"sentinel";
+    char *checksum_err = NULL;
+    check(networkfs_checksum(4242, "/p", "MD5", &hash, &checksum_err) != 0,
+          "checksum on an unknown mount fails");
+    check(hash == NULL, "a failed checksum returns no hash");
+    check(checksum_err != NULL && strstr(checksum_err, "mount") != NULL,
+          "checksum names the missing mount");
+    if (checksum_err) { networkfs_free(checksum_err); checksum_err = NULL; }
 
     check(networkfs_unmount(4242) != 0, "unmount of an unknown mount fails");
 }
@@ -434,6 +443,27 @@ static void test_mkdir_and_rename(void) {
 // A driver whose server cannot enforce a revision has every conditional
 // export refused with 3, and none of them falls back to the unconditional
 // operation (#70). SMB is such a driver.
+// A driver without a checksum capability refuses without reading the file.
+// SMB is such a driver.
+static void test_checksum_unsupported(void) {
+    const int id = 14;
+    if (mount_smb(id) != 0) {
+        check(0, "mount SMB for the checksum export");
+        return;
+    }
+    check(1, "mount SMB for the checksum export");
+
+    char *hash = (char *)"sentinel";
+    char *err = NULL;
+    check(networkfs_checksum(id, "/", "MD5", &hash, &err) == 2,
+          "checksum on SMB returns 2");
+    check(hash == NULL, "unsupported checksum returns no hash");
+    check(err != NULL && strstr(err, "not supported") != NULL,
+          "unsupported checksum names the capability");
+    if (err) networkfs_free(err);
+    networkfs_unmount(id);
+}
+
 static void test_conditional_unsupported(void) {
     const int id = 4;
     if (mount_smb(id) != 0) {
@@ -818,6 +848,7 @@ int main(void) {
         test_mkdir_and_rename();
         test_symlink_unsupported();
         test_statfs_unsupported();
+        test_checksum_unsupported();
         test_conditional_unsupported();
         test_conditional_webdav();
         test_streams();

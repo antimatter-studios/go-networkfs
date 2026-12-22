@@ -14,6 +14,7 @@ package dropbox
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -26,11 +27,12 @@ import (
 
 // entry is one file or folder in the mock's memory.
 type entry struct {
-	name   string
-	isDir  bool
-	body   []byte
-	rev    string
-	server string
+	name        string
+	isDir       bool
+	body        []byte
+	rev         string
+	server      string
+	contentHash string
 }
 
 // fakeUploadSession is the server-side state of one upload session.
@@ -142,11 +144,15 @@ func metaJSON(path string, e *entry) string {
 		return fmt.Sprintf(`{".tag":%q,"name":%q,"path_lower":%q,"path_display":%q,"id":"id:%s"}`,
 			tag, name, strings.ToLower(path), path, name)
 	}
+	hash := ""
+	if e.contentHash != "" {
+		hash = fmt.Sprintf(`,"content_hash":%q`, e.contentHash)
+	}
 	return fmt.Sprintf(
 		`{".tag":%q,"name":%q,"path_lower":%q,"path_display":%q,"id":"id:%s",`+
 			`"size":%d,"rev":"a1","client_modified":"2026-01-02T03:04:05Z",`+
-			`"server_modified":"2026-01-02T03:04:05Z"}`,
-		tag, name, strings.ToLower(path), path, name, len(e.body))
+			`"server_modified":"2026-01-02T03:04:05Z"%s}`,
+		tag, name, strings.ToLower(path), path, name, len(e.body), hash)
 }
 
 func (f *fakeDropbox) notFound(w http.ResponseWriter) {
@@ -727,5 +733,32 @@ func TestOperationsBeforeMount(t *testing.T) {
 	}
 	if err := d.Mkdir(context.Background(), "/a"); err == nil {
 		t.Error("Mkdir succeeded before Mount")
+	}
+}
+
+func TestChecksumUsesContentHashWithoutDownloading(t *testing.T) {
+	f := newFakeDropbox(t)
+	f.files["/a.txt"] = &entry{
+		name:        "a.txt",
+		body:        []byte("hello, dropbox"),
+		contentHash: "a52ab62ff577fdf7c138270a038f1aa1acafcb801cb017adbb68db80a2c64673",
+	}
+	d := mountFake(t, f)
+
+	got, err := d.Checksum(context.Background(), "/a.txt", "dropbox-content-hash")
+	if err != nil {
+		t.Fatalf("Checksum: %v", err)
+	}
+	if got != "a52ab62ff577fdf7c138270a038f1aa1acafcb801cb017adbb68db80a2c64673" {
+		t.Errorf("Checksum = %q", got)
+	}
+	for _, call := range f.calls {
+		if strings.HasSuffix(call, "/files/download") {
+			t.Errorf("Checksum downloaded the file: %v", f.calls)
+		}
+	}
+
+	if _, err := d.Checksum(context.Background(), "/a.txt", "SHA-256"); !errors.Is(err, api.ErrUnsupportedAlgorithm) {
+		t.Errorf("Checksum(SHA-256) = %v, want ErrUnsupportedAlgorithm", err)
 	}
 }

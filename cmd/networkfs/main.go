@@ -6,7 +6,7 @@
 // networkfs_mkdir, networkfs_remove, networkfs_rename, networkfs_writefile_if,
 // networkfs_writefile_if_revision, networkfs_remove_if, networkfs_rename_if,
 // networkfs_same_revision, networkfs_readlink, networkfs_symlink,
-// networkfs_statfs, networkfs_get_thumbnail, networkfs_free.
+// networkfs_statfs, networkfs_checksum, networkfs_get_thumbnail, networkfs_free.
 //
 // Unlike the per-driver libraries (libftp.a, libsftp.a, etc.), this archive
 // links every registered driver and dispatches by driver_type at mount time.
@@ -608,6 +608,48 @@ func networkfs_statfs(mountID C.int, path *C.char, outJSON **C.char) C.int {
 		return contextStatus(err)
 	}
 	*outJSON = jsonToC(info)
+	return 0
+}
+
+// Returns the server-computed checksum of path for algorithm via
+// outHash (caller must free with networkfs_free). On failure, *outHash is
+// NULL. On non-zero return, *outErr carries a message to free with
+// networkfs_free:
+//
+//	0  success
+//	1  failure: bad arguments, unmounted ID, or a transport/server error
+//	2  the driver does not support checksums; nothing was downloaded
+//	3  the driver cannot compute the algorithm; nothing was downloaded
+//	4  the context deadline expired
+//
+//export networkfs_checksum
+func networkfs_checksum(mountID C.int, path *C.char, algorithm *C.char, outHash **C.char, outErr **C.char) C.int {
+	if outHash != nil {
+		*outHash = nil
+	}
+	if outErr != nil {
+		*outErr = nil
+	}
+	driver, release, ok := manager.Acquire(int(mountID))
+	if !ok {
+		setOutString(outErr, "mount not found")
+		return 1
+	}
+	defer release()
+	ctx, cancel := callContext(int(mountID))
+	defer cancel()
+	sum, err := api.Checksum(ctx, driver, stringFromC(path), stringFromC(algorithm))
+	if err != nil {
+		setOutString(outErr, err.Error())
+		if errors.Is(err, api.ErrNotSupported) {
+			return 2
+		}
+		if errors.Is(err, api.ErrUnsupportedAlgorithm) {
+			return 3
+		}
+		return contextStatus(err)
+	}
+	setOutString(outHash, sum)
 	return 0
 }
 

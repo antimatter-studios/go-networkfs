@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/rand"
 	"crypto/rsa"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -76,6 +77,12 @@ func TestNotConnectedOperations(t *testing.T) {
 	}
 	if _, err := d.StatFS(context.Background(), "/"); err != api.ErrNotConnected {
 		t.Errorf("StatFS: got %v, want ErrNotConnected", err)
+	}
+	if _, ok := any(d).(api.Checksumer); ok {
+		t.Error("SFTPDriver unexpectedly implements api.Checksumer")
+	}
+	if _, err := api.Checksum(context.Background(), d, "/x", "SHA-256"); !errors.Is(err, api.ErrNotSupported) {
+		t.Errorf("Checksum on SFTP = %v, want ErrNotSupported", err)
 	}
 }
 
