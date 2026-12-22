@@ -27,6 +27,8 @@ import (
 	"golang.org/x/crypto/ssh/agent"
 )
 
+var _ api.RenameOverer = (*SFTPDriver)(nil)
+
 // Driver type ID - must match dispatcher registry
 const DriverTypeID = 2
 
@@ -509,6 +511,35 @@ func (d *SFTPDriver) rename(oldPath, newPath string) error {
 	return m.withReconnect(func(client *sftp.Client) error {
 		return client.Rename(absOldPath, absNewPath)
 	})
+}
+
+// renameOver moves oldPath to newPath with the server's
+// posix-rename@openssh.com extension, which replaces an existing target
+// atomically. A server without the extension reports OS_UNSUPPORTED, which
+// becomes api.ErrNotSupported; the move is never emulated with remove and
+// rename.
+func (d *SFTPDriver) renameOver(oldPath, newPath string) error {
+	m, release := d.mounts.Acquire()
+	if m == nil {
+		return api.ErrNotConnected
+	}
+	defer release()
+
+	absOldPath := m.rootPath + oldPath
+	absNewPath := m.rootPath + newPath
+
+	err := m.withReconnect(func(client *sftp.Client) error {
+		return client.PosixRename(absOldPath, absNewPath)
+	})
+	if errors.Is(err, sftp.ErrSSHFxOpUnsupported) {
+		return fmt.Errorf("%w: the SFTP server has no posix-rename@openssh.com extension", api.ErrNotSupported)
+	}
+	return err
+}
+
+// RenameOver implements api.RenameOverer through posix-rename@openssh.com.
+func (d *SFTPDriver) RenameOver(ctx context.Context, oldPath, newPath string) error {
+	return api.AwaitErr(ctx, func() error { return d.renameOver(oldPath, newPath) })
 }
 
 // leasedFile retains the mount until the remote handle is closed.
