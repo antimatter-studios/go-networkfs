@@ -37,6 +37,9 @@ if [ -n "$out" ]; then
     exit 1
 fi
 
-golangci-lint run
+# The time is printed whatever the result. CPU time far below elapsed time means
+# the machine was busy or stalled; high CPU time means a cold cache (issue #236).
+TIMEFORMAT='golangci-lint: %Rs elapsed, %Us user, %Ss system'
+time golangci-lint run
 
 echo "lint: gofmt -s clean, golangci-lint clean"
