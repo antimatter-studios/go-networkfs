@@ -723,6 +723,9 @@ func (m *gdriveMount) doRefresh() error {
 	if err != nil {
 		return err
 	}
+	if accessToken == "" {
+		return errors.New("token refresh returned empty access_token")
+	}
 	m.tokenMu.Lock()
 	m.accessToken = accessToken
 	m.tokenMu.Unlock()
@@ -744,8 +747,8 @@ func (m *gdriveMount) doRefresh() error {
 //	                                            trigger an auto re-auth flow.
 //	non-200 (other)                           → error "refresh HTTP <code>: <body>"
 //	200 + malformed JSON                      → JSON decode error
-//	200 + valid JSON but empty access_token   → returns "" and nil (caller
-//	                                             can choose to reject if it cares)
+//	200 + valid JSON but empty access_token   → returns "" and nil
+//	                                             (doRefresh refuses it)
 //
 // The reauth detection inspects the structured `error` field only; a
 // substring match would false-positive when "invalid_grant" appears
