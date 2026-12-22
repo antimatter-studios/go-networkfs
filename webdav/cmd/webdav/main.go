@@ -1,7 +1,7 @@
 // webdav/cmd/webdav/main.go - WebDAV driver C library exports
 //
 // Builds as: go build -buildmode=c-archive -o libwebdav.a ./webdav/cmd/webdav
-// Exports: webdav_version, webdav_mount, webdav_unmount, webdav_stat,
+// Exports: webdav_version, webdav_mount, webdav_mount_secrets, webdav_unmount, webdav_stat,
 // webdav_listdir, webdav_openfile, webdav_writefile, webdav_mkdir,
 // webdav_remove, webdav_rename, webdav_writefile_if,
 // webdav_writefile_if_revision, webdav_remove_if, webdav_rename_if,

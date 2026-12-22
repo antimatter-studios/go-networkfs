@@ -205,8 +205,9 @@ mount stays usable for later calls. The C ABI creates a context per call: set
   `Symlinker` today; other drivers return `api.ErrNotSupported`.
 - **Free-space queries outside SFTP** — only SFTP implements `StatFSer`
   today; other drivers return `api.ErrNotSupported`.
-- **Credential storage** — passwords go through `map[string]string`,
-  no `Secret` wrapping. ROADMAP §16.
+- **Platform credential stores** — a host supplies credentials from its own
+  store through `api.SecretStore`; no macOS Keychain, Windows DPAPI or Linux
+  Secret Service backend is included. ROADMAP §16.
 
 ## Test contract
 
@@ -274,8 +275,9 @@ when they should land, not by theme.
 - [ ] `fs_read_into(buf)` zero-copy variant on the C ABI
 
 **P3 — security**
-- [ ] `Secret` type replacing plaintext passwords; macOS Keychain /
-      Windows DPAPI / Linux Secret Service backends
+- [x] `Secret` type for credentials, with a host credential-store contract
+      and `_mount_secrets` on the C ABI
+- [ ] macOS Keychain / Windows DPAPI / Linux Secret Service backends
 - [ ] SMB3 encryption forced-on by default
 
 **P5 — packaging**
@@ -719,6 +721,56 @@ entries, _ := driver.ListDir(100, "/")
 Three runnable examples under [examples/](examples) — `list`, `upload`,
 `walk`.
 
+### Supplying credentials
+
+A credential in the config map is a plain string for as long as the map
+lives. Supply it as an `api.Secret` instead, under the same config key, and
+wipe it when the mount returns:
+
+```go
+secrets, err := api.LoadSecrets(ctx, store, map[string]string{"pass": "work-ftp"})
+if err != nil {
+    return err
+}
+defer secrets.Zero()
+err = api.MountWithSecrets(ctx, driver, map[string]string{
+    "host": "ftp.example.com",
+    "user": "admin",
+}, secrets)
+```
+
+`store` is the host's own credential store behind the one-method
+`api.SecretStore` interface. A host without one builds `api.Secrets` from
+`api.NewMemorySecret(bytes)`. Every driver works this way, and a plain config
+map still does. A key in both places, or an empty or wiped secret, is refused
+with `api.ErrInvalidSecret` before the driver is called.
+
+On the C ABI, `networkfs_mount_secrets` (and `ftp_mount_secrets` and so on)
+takes the credentials apart from the JSON:
+
+```c
+char *keys[]   = {"pass"};
+char *values[] = {password};   /* NUL-terminated, in memory you can write to */
+int rc = networkfs_mount_secrets(1, 1, "{\"host\":\"ftp.example.com\",\"user\":\"admin\"}",
+                                 keys, values, 1, &err);
+explicit_bzero(password, strlen(password));   /* memset_s or SecureZeroMemory elsewhere */
+```
+
+- The caller owns the arrays and the strings. They are only read, and only
+  until the call returns, so wipe the values then, whatever it returned.
+- It returns what `mount` returns, and `-1` also for unusable secrets: a
+  missing array, key or value, an empty value, a key given twice or also
+  present in the JSON.
+- No export returns a secret, and the library's own messages do not contain
+  one. A driver's message may name the user, or repeat what a server said.
+
+**What wiping does not cover.** `Zero` overwrites the secret's own bytes. The
+drivers' protocol libraries take Go strings, which cannot be overwritten, and
+hold them while the mount lives, some of them to reconnect. Copies can
+therefore stay in memory until the garbage collector reuses it, and may reach
+a crash dump or swap. Secrets reduce how many copies exist and for how long;
+they do not remove every one.
+
 ### Embedding in Swift / macOS / iOS via cgo
 
 Per-driver archive — link only what you need:
@@ -729,6 +781,8 @@ go build -buildmode=c-archive -o libftp.a ./ftp/cmd/ftp
 
 ```c
 int  ftp_mount(int mount_id, const char* config_json);
+int  ftp_mount_secrets(int mount_id, const char* config_json, char** keys, char** values,
+                       size_t count, char** err);  /* see "Supplying credentials" */
 int  ftp_unmount(int mount_id);
 int  ftp_stat(int mount_id, const char* path, char** out_json);
 int  ftp_listdir(int mount_id, const char* path, char** out_json);
@@ -755,6 +809,8 @@ go build -buildmode=c-archive -o libnetworkfs.a ./cmd/networkfs
 
 ```c
 int  networkfs_mount(int mount_id, int driver_type, const char* config_json, char** out_err);
+int  networkfs_mount_secrets(int mount_id, int driver_type, const char* config_json,
+                             char** keys, char** values, size_t count, char** out_err);
 int  networkfs_unmount(int mount_id);
 int  networkfs_stat(int mount_id, const char* path, char** out_json);
 int  networkfs_listdir(int mount_id, const char* path, char** out_json);

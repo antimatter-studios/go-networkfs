@@ -104,10 +104,12 @@ never accept an unknown trust relationship silently.
 - **SSH host keys**: require a `known_hosts` file or an explicit
   `insecure_host_key=true` — never default-accept any key. See
   [sftp/sftp.go's `buildHostKeyCallback`](../sftp/sftp.go).
-- **Credentials**: accept them via the config map for now. A `Secret`
-  type abstraction is on the roadmap
-  ([ROADMAP.md §16](ROADMAP.md#16-credential-storage-abstraction--m));
-  when it lands, migrate.
+- **Credentials**: read them from the config map given to `Mount`. A host
+  that uses `api.Secret` calls `api.MountWithSecrets`, which adds the secrets
+  to a copy of the map and clears it when `Mount` returns, so a driver needs
+  no code for them. Do not keep the map, and never put a credential in an
+  error or a log line
+  ([ROADMAP.md §16](ROADMAP.md#16-credential-storage-abstraction--m--done)).
 
 ## Testing
 

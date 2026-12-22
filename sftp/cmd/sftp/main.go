@@ -1,7 +1,7 @@
 // sftp/cmd/sftp/main.go - SFTP driver C library exports
 //
 // Builds as: go build -buildmode=c-archive -o libsftp.a ./sftp/cmd/sftp
-// Exports: sftp_version, sftp_mount, sftp_unmount, sftp_stat, sftp_listdir,
+// Exports: sftp_version, sftp_mount, sftp_mount_secrets, sftp_unmount, sftp_stat, sftp_listdir,
 // sftp_openfile, sftp_writefile, sftp_mkdir, sftp_remove, sftp_rename,
 // sftp_readlink, sftp_symlink, sftp_statfs, sftp_free.
 //
@@ -123,18 +123,26 @@ func sftp_mount(mountID C.int, configJSON *C.char) C.int {
 	if err := jsonFromC(configJSON, &config); err != nil {
 		return -1 // Invalid JSON
 	}
+	if err := mountConfig(int(mountID), config); err != nil {
+		return 1
+	}
+	return 0
+}
+
+// mountConfig replaces the driver's connection with one for config.
+func mountConfig(mountID int, config map[string]string) error {
 	connecting.Lock()
 	defer connecting.Unlock()
 	if err := api.CheckConfig(driver, config); err != nil {
-		return 1 // Refused, and the live mount goes on
+		return err // Refused, and the live mount goes on
 	}
 	// A mount replaces the driver's connection, so open transfers end first.
 	mounts.DetachAll()
 	if err := driver.Mount(context.Background(), config); err != nil {
-		return 1 // Mount failed
+		return err
 	}
-	mounts.Attach(int(mountID), driver)
-	return 0
+	mounts.Attach(mountID, driver)
+	return nil
 }
 
 //export sftp_unmount

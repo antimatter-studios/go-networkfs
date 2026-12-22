@@ -1,7 +1,7 @@
 // s3/cmd/s3/main.go - S3 driver C library exports
 //
 // Builds as: go build -buildmode=c-archive -o libs3.a ./s3/cmd/s3
-// Exports: s3_version, s3_mount, s3_unmount, s3_stat, s3_listdir,
+// Exports: s3_version, s3_mount, s3_mount_secrets, s3_unmount, s3_stat, s3_listdir,
 // s3_openfile, s3_writefile, s3_mkdir, s3_remove, s3_rename, s3_checksum,
 // s3_free.
 //
@@ -119,18 +119,26 @@ func s3_mount(mountID C.int, configJSON *C.char) C.int {
 	if err := jsonFromC(configJSON, &config); err != nil {
 		return -1
 	}
+	if err := mountConfig(int(mountID), config); err != nil {
+		return 1
+	}
+	return 0
+}
+
+// mountConfig replaces the driver's connection with one for config.
+func mountConfig(mountID int, config map[string]string) error {
 	connecting.Lock()
 	defer connecting.Unlock()
 	if err := api.CheckConfig(driver, config); err != nil {
-		return 1 // Refused, and the live mount goes on
+		return err // Refused, and the live mount goes on
 	}
 	// A mount replaces the driver's connection, so open transfers end first.
 	mounts.DetachAll()
 	if err := driver.Mount(context.Background(), config); err != nil {
-		return 1
+		return err
 	}
-	mounts.Attach(int(mountID), driver)
-	return 0
+	mounts.Attach(mountID, driver)
+	return nil
 }
 
 //export s3_unmount

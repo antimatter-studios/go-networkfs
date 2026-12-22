@@ -1,7 +1,7 @@
 // smb/cmd/smb/main.go - SMB driver C library exports
 //
 // Builds as: go build -buildmode=c-archive -o libsmb.a ./smb/cmd/smb
-// Exports: smb_version, smb_mount, smb_unmount, smb_stat, smb_listdir,
+// Exports: smb_version, smb_mount, smb_mount_secrets, smb_unmount, smb_stat, smb_listdir,
 // smb_openfile, smb_writefile, smb_mkdir, smb_remove, smb_rename,
 // smb_free.
 //
@@ -122,18 +122,26 @@ func smb_mount(mountID C.int, configJSON *C.char) C.int {
 	if err := jsonFromC(configJSON, &config); err != nil {
 		return -1 // Invalid JSON
 	}
+	if err := mountConfig(int(mountID), config); err != nil {
+		return 1
+	}
+	return 0
+}
+
+// mountConfig replaces the driver's connection with one for config.
+func mountConfig(mountID int, config map[string]string) error {
 	connecting.Lock()
 	defer connecting.Unlock()
 	if err := api.CheckConfig(driver, config); err != nil {
-		return 1 // Refused, and the live mount goes on
+		return err // Refused, and the live mount goes on
 	}
 	// A mount replaces the driver's connection, so open transfers end first.
 	mounts.DetachAll()
 	if err := driver.Mount(context.Background(), config); err != nil {
-		return 1 // Mount failed
+		return err
 	}
-	mounts.Attach(int(mountID), driver)
-	return 0
+	mounts.Attach(mountID, driver)
+	return nil
 }
 
 //export smb_unmount

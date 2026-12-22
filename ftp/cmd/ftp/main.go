@@ -1,7 +1,7 @@
 // ftp/cmd/ftp/main.go - FTP driver C library exports
 //
 // Builds as: go build -buildmode=c-archive -o libftp.a ./ftp/cmd/ftp
-// Exports: ftp_version, ftp_mount, ftp_unmount, ftp_stat, ftp_listdir,
+// Exports: ftp_version, ftp_mount, ftp_mount_secrets, ftp_unmount, ftp_stat, ftp_listdir,
 // ftp_openfile, ftp_writefile, ftp_mkdir, ftp_remove, ftp_rename,
 // ftp_checksum, ftp_free.
 //
@@ -123,18 +123,26 @@ func ftp_mount(mountID C.int, configJSON *C.char) C.int {
 	if err := jsonFromC(configJSON, &config); err != nil {
 		return -1 // Invalid JSON
 	}
+	if err := mountConfig(int(mountID), config); err != nil {
+		return 1
+	}
+	return 0
+}
+
+// mountConfig replaces the driver's connection with one for config.
+func mountConfig(mountID int, config map[string]string) error {
 	connecting.Lock()
 	defer connecting.Unlock()
 	if err := api.CheckConfig(driver, config); err != nil {
-		return 1 // Refused, and the live mount goes on
+		return err // Refused, and the live mount goes on
 	}
 	// A mount replaces the driver's connection, so open transfers end first.
 	mounts.DetachAll()
 	if err := driver.Mount(context.Background(), config); err != nil {
-		return 1 // Mount failed
+		return err
 	}
-	mounts.Attach(int(mountID), driver)
-	return 0
+	mounts.Attach(mountID, driver)
+	return nil
 }
 
 //export ftp_unmount
