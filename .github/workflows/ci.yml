@@ -13,7 +13,7 @@ name: CI
 #                             integration tests and the C ABI harnesses, all
 #                             inside containers. This is the job whose coverage
 #                             number means anything.
-#   lint                      `chore lint` — gofmt -s and the pinned golangci-lint.
+#   lint                      `chore lint` — gofmt -s and the newest golangci-lint.
 #   govulncheck               `chore vulncheck` — through the accepted-findings
 #                             gate, not a bare `govulncheck ./...`.
 #   c-archive builds (os)     `chore archives:host`, `chore tui` — that the
@@ -374,9 +374,33 @@ jobs:
       - name: install chore
         run: scripts/ci-install-chore.sh
 
-      # The pinned golangci-lint, and the pinned rust-fs-core beside this checkout.
+      # A cache entry's version includes its compression, as in integration.
+      - name: zstd for the cache
+        if: runner.os == 'Linux'
+        run: command -v zstd >/dev/null || { sudo apt-get update && sudo apt-get install -y zstd; }
+
+      # The golangci-lint an earlier run verified, for when GitHub's release
+      # storage is down. The key names what was saved, which is not known yet, so
+      # the prefix finds the newest entry.
+      - uses: actions/cache/restore@v4
+        id: golangci
+        with:
+          path: tmp/golangci-lint
+          key: ${{ runner.os }}-${{ runner.arch }}-golangci-lint-
+          restore-keys: ${{ runner.os }}-${{ runner.arch }}-golangci-lint-
+
+      # The newest golangci-lint; its version is in this step's output.
       - name: chore tools
         run: chore tools
+
+      # Saved once per release. A queue run never saves: no other run can read it.
+      - uses: actions/cache/save@v4
+        if: github.event_name != 'merge_group' && !endsWith(steps.golangci.outputs.cache-matched-key, hashFiles('tmp/golangci-lint/*'))
+        with:
+          path: tmp/golangci-lint
+          key: ${{ runner.os }}-${{ runner.arch }}-golangci-lint-${{ hashFiles('tmp/golangci-lint/*') }}
+
+      # The pinned rust-fs-core beside this checkout.
       - name: chore siblings
         run: chore siblings
 
