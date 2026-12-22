@@ -132,8 +132,8 @@ covers them alongside the original five. Remaining work:
 - Port the httptest-based integration-test pattern (Dropbox /
   WebDAV style) to any of the three drivers that don't already have
   one, so CI exercises their JSON envelopes without live credentials.
-- Document auth flows (service-account JSON for GDrive, IAM credentials
-  for S3, device-code OAuth for OneDrive) in `docs/DRIVERS.md`.
+- ~~Document auth flows in `docs/DRIVERS.md`.~~ Done: see
+  [Authenticating the cloud drivers](DRIVERS.md#authenticating-the-cloud-drivers).
 - Audit their error-mapping against the shared sentinels in
   `pkg/api/driver.go` so consumers can distinguish `ErrNotFound` from a
   generic `DriverError` consistently.
