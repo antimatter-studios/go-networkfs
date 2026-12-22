@@ -1071,3 +1071,44 @@ func TestIntegrationChecksumUnsupportedByServer(t *testing.T) {
 		t.Errorf("Checksum = %v, want ErrNotSupported or ErrUnsupportedAlgorithm", err)
 	}
 }
+
+func TestIntegrationReadAt(t *testing.T) {
+	ft := startFTPServer(t)
+	d := mount(t, ft)
+	const body = "0123456789abcdef"
+	w, err := d.CreateFile(context.Background(), "/range.txt")
+	if err != nil {
+		t.Fatalf("CreateFile: %v", err)
+	}
+	if _, err := io.WriteString(w, body); err != nil {
+		t.Fatalf("write: %v", err)
+	}
+	if err := w.Close(); err != nil {
+		t.Fatalf("close: %v", err)
+	}
+	checkReadAt(t, context.Background(), d, "/range.txt", body)
+}
+
+func checkReadAt(t *testing.T, ctx context.Context, d api.Driver, path, body string) {
+	t.Helper()
+	got, err := api.ReadAt(ctx, d, path, 4, 6)
+	if err != nil {
+		t.Fatalf("ReadAt middle: %v", err)
+	}
+	if string(got) != body[4:10] {
+		t.Errorf("middle range = %q, want %q", got, body[4:10])
+	}
+	if _, err := api.ReadAt(ctx, d, path, int64(len(body)), 6); !errors.Is(err, io.EOF) {
+		t.Errorf("ReadAt at end = %v, want io.EOF", err)
+	}
+	if _, err := api.ReadAt(ctx, d, path, int64(len(body))+5, 6); !errors.Is(err, io.EOF) {
+		t.Errorf("ReadAt past end = %v, want io.EOF", err)
+	}
+	got, err = api.ReadAt(ctx, d, path, 12, 99)
+	if err != nil {
+		t.Fatalf("ReadAt short tail: %v", err)
+	}
+	if string(got) != body[12:] {
+		t.Errorf("short tail = %q, want %q", got, body[12:])
+	}
+}

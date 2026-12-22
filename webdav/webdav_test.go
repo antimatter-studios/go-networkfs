@@ -11,6 +11,7 @@ import (
 
 	"golang.org/x/net/webdav"
 
+	"errors"
 	"github.com/antimatter-studios/go-networkfs/pkg/api"
 )
 
@@ -298,3 +299,39 @@ var _ http.Handler = (*webdav.Handler)(nil)
 // Compile-time guard that WebDAVDriver satisfies api.StatsProvider so a
 // future refactor can't silently drop the per-mount byte counters.
 var _ api.StatsProvider = (*WebDAVDriver)(nil)
+
+func TestIntegrationReadAt(t *testing.T) {
+	url, _ := startWebDAVServer(t)
+	d := mount(t, url)
+	const body = "0123456789abcdef"
+	w, err := d.CreateFile(context.Background(), "/range.txt")
+	if err != nil {
+		t.Fatalf("CreateFile: %v", err)
+	}
+	if _, err := io.WriteString(w, body); err != nil {
+		t.Fatalf("write: %v", err)
+	}
+	if err := w.Close(); err != nil {
+		t.Fatalf("close: %v", err)
+	}
+	got, err := api.ReadAt(context.Background(), d, "/range.txt", 4, 6)
+	if err != nil {
+		t.Fatalf("ReadAt middle: %v", err)
+	}
+	if string(got) != body[4:10] {
+		t.Errorf("middle range = %q, want %q", got, body[4:10])
+	}
+	if _, err := api.ReadAt(context.Background(), d, "/range.txt", int64(len(body)), 6); !errors.Is(err, io.EOF) {
+		t.Errorf("ReadAt at end = %v, want io.EOF", err)
+	}
+	if _, err := api.ReadAt(context.Background(), d, "/range.txt", int64(len(body))+5, 6); !errors.Is(err, io.EOF) {
+		t.Errorf("ReadAt past end = %v, want io.EOF", err)
+	}
+	got, err = api.ReadAt(context.Background(), d, "/range.txt", 12, 99)
+	if err != nil {
+		t.Fatalf("ReadAt short tail: %v", err)
+	}
+	if string(got) != body[12:] {
+		t.Errorf("short tail = %q, want %q", got, body[12:])
+	}
+}

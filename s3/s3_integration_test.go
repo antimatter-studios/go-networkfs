@@ -309,3 +309,33 @@ func TestIntegrationChecksumRejectsUnsupportedAlgorithm(t *testing.T) {
 		t.Errorf("Checksum(SHA-256) = %v, want ErrUnsupportedAlgorithm", err)
 	}
 }
+
+func TestIntegrationReadAt(t *testing.T) {
+	d := mountIntegration(t)
+	dir := uniqueDir(t)
+	path := dir + "/range.txt"
+	const body = "0123456789abcdef"
+	writeFile(t, d, path, []byte(body))
+	t.Cleanup(func() { _ = d.Remove(context.Background(), dir) })
+
+	got, err := api.ReadAt(context.Background(), d, path, 4, 6)
+	if err != nil {
+		t.Fatalf("ReadAt middle: %v", err)
+	}
+	if string(got) != body[4:10] {
+		t.Errorf("middle range = %q, want %q", got, body[4:10])
+	}
+	if _, err := api.ReadAt(context.Background(), d, path, int64(len(body)), 6); !errors.Is(err, io.EOF) {
+		t.Errorf("ReadAt at end = %v, want io.EOF", err)
+	}
+	if _, err := api.ReadAt(context.Background(), d, path, int64(len(body))+5, 6); !errors.Is(err, io.EOF) {
+		t.Errorf("ReadAt past end = %v, want io.EOF", err)
+	}
+	got, err = api.ReadAt(context.Background(), d, path, 12, 99)
+	if err != nil {
+		t.Fatalf("ReadAt short tail: %v", err)
+	}
+	if string(got) != body[12:] {
+		t.Errorf("short tail = %q, want %q", got, body[12:])
+	}
+}
