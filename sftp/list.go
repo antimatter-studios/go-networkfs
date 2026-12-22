@@ -353,7 +353,9 @@ func (m *sftpMount) dirReader() (*dirReader, error) {
 		m.lister = nil
 	}
 	if m.sshConn == nil {
-		return nil, api.ErrNotConnected
+		// Another operation lost the connection since this one began.
+		// withReconnect makes it again.
+		return nil, errReaderClosed
 	}
 	r, err := openDirReader(m.sshConn)
 	if err != nil {

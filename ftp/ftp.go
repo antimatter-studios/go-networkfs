@@ -43,7 +43,10 @@ type FTPDriver struct {
 	log      atomic.Pointer[oplog.Log]
 	mu       sync.Mutex
 	rootPath string
-	client   *pool
+	// client is nil only while nothing is mounted. A closed pool is a
+	// connection lost to a reconnect that failed, which the next operation
+	// tries to make again.
+	client *pool
 	// waits is the mount's, kept here so that its end can cancel them while a
 	// reconnect replaces client.
 	waits atomic.Pointer[waits]
@@ -405,8 +408,33 @@ func (d *FTPDriver) reconnect(name string, failed *pool, cause error) (*pool, er
 		next, err = newPool(current.config, current.addr, current.waits, current.size, current.keepalive)
 		return err
 	})
+	if err != nil {
+		// The closed pool stays, with what the next attempt needs.
+		return nil, err
+	}
 	d.client = next
-	return next, err
+	return next, nil
+}
+
+// connected returns the mount's pool for a transfer, which withReconnect
+// cannot repeat. A connection already known to be lost is made again first,
+// while there is nothing to repeat.
+func (d *FTPDriver) connected(name string) (*pool, string, error) {
+	client, rootPath := d.current()
+	if client == nil {
+		return nil, "", api.ErrNotConnected
+	}
+	if !client.isClosed() {
+		return client, rootPath, nil
+	}
+	next, err := d.reconnect(name, client, net.ErrClosed)
+	if err != nil {
+		return nil, "", err
+	}
+	if next == nil {
+		return nil, "", api.ErrNotConnected
+	}
+	return next, rootPath, nil
 }
 
 // Stat retrieves file/directory info.
@@ -528,9 +556,9 @@ func (d *FTPDriver) listdir(path string) ([]api.FileInfo, error) {
 
 // OpenFile returns a reader for file contents
 func (d *FTPDriver) openfile(path string) (io.ReadCloser, error) {
-	client, rootPath := d.current()
-	if client == nil {
-		return nil, api.ErrNotConnected
+	client, rootPath, err := d.connected("open_file")
+	if err != nil {
+		return nil, err
 	}
 
 	absPath := rootPath + path
@@ -643,9 +671,9 @@ func (w *ftpWriter) Close() error {
 }
 
 func (d *FTPDriver) createfile(path string) (io.WriteCloser, error) {
-	client, rootPath := d.current()
-	if client == nil {
-		return nil, api.ErrNotConnected
+	client, rootPath, err := d.connected("create_file")
+	if err != nil {
+		return nil, err
 	}
 
 	absPath := rootPath + path
@@ -832,10 +860,6 @@ func (d *FTPDriver) Rename(ctx context.Context, oldPath, newPath string) error {
 
 // readAt implements api.RangeReader with FTP REST through RetrieveFrom.
 func (d *FTPDriver) readAt(path string, offset, length int64) ([]byte, error) {
-	client, rootPath := d.current()
-	if client == nil {
-		return nil, api.ErrNotConnected
-	}
 	info, err := d.stat(path)
 	if err != nil {
 		return nil, err
@@ -845,6 +869,11 @@ func (d *FTPDriver) readAt(path string, offset, length int64) ([]byte, error) {
 	}
 	if length == 0 {
 		return []byte{}, nil
+	}
+	// After stat, which may have replaced the pool.
+	client, rootPath, err := d.connected("read_at")
+	if err != nil {
+		return nil, err
 	}
 	data, err := client.RetrieveRange(rootPath+path, offset, length)
 	if err != nil {
