@@ -24,6 +24,8 @@ import (
 	smb2 "github.com/antimatter-studios/go-smb2-hirochachacha/v2"
 )
 
+var _ api.RenameOverer = (*SMBDriver)(nil)
+
 // Driver type ID - must match dispatcher registry
 const DriverTypeID = 3
 
@@ -534,6 +536,28 @@ func (d *SMBDriver) rename(oldPath, newPath string) error {
 	return m.withReconnect(func(client *smb2.Share) error {
 		return client.Rename(absOld, absNew)
 	})
+}
+
+// renameOver moves oldPath to newPath in one SMB2 rename with
+// ReplaceIfExists, which replaces an existing target atomically.
+func (d *SMBDriver) renameOver(oldPath, newPath string) error {
+	m, release := d.mounts.Acquire()
+	if m == nil {
+		return api.ErrNotConnected
+	}
+	defer release()
+
+	absOld := m.cleanPath(oldPath)
+	absNew := m.cleanPath(newPath)
+
+	return m.withReconnect(func(client *smb2.Share) error {
+		return client.Rename(absOld, absNew)
+	})
+}
+
+// RenameOver implements api.RenameOverer through SMB2's ReplaceIfExists.
+func (d *SMBDriver) RenameOver(ctx context.Context, oldPath, newPath string) error {
+	return api.AwaitErr(ctx, func() error { return d.renameOver(oldPath, newPath) })
 }
 
 // leasedFile retains the mount until the remote handle is closed.

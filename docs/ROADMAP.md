@@ -348,8 +348,14 @@ when a consumer actually needs them.
   `XCRC`/`XSHA`/`XMD5`, and Dropbox reads `content_hash` from metadata;
   none downloads the file. The C ABI exports `networkfs_checksum` and the
   per-driver `s3_checksum`/`ftp_checksum`/`dropbox_checksum`.
-- **Atomic rename-into-place** — most protocols support atomic rename
-  over an existing target; a single `RenameOver` helper is worth it.
+- **Atomic rename-over** · DONE — `RenameOver(ctx, driver, oldPath, newPath)`
+  through the optional `RenameOverer` capability replaces an existing
+  target atomically as the server supports it: SMB in one rename with
+  `ReplaceIfExists`, WebDAV in one `MOVE` with `Overwrite: T`, and SFTP
+  through `posix-rename@openssh.com`. `api.RenameOver` returns
+  `api.ErrNotSupported` for drivers that cannot guarantee replacement and
+  never emulates it with remove-then-rename. The C ABI exports
+  `networkfs_rename_over`, with `2` for no capability.
 
 ---
 

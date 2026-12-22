@@ -6,7 +6,8 @@
 // networkfs_mkdir, networkfs_remove, networkfs_rename, networkfs_writefile_if,
 // networkfs_writefile_if_revision, networkfs_remove_if, networkfs_rename_if,
 // networkfs_same_revision, networkfs_readlink, networkfs_symlink,
-// networkfs_statfs, networkfs_checksum, networkfs_get_thumbnail, networkfs_free.
+// networkfs_statfs, networkfs_checksum, networkfs_rename_over,
+// networkfs_get_thumbnail, networkfs_free.
 //
 // Unlike the per-driver libraries (libftp.a, libsftp.a, etc.), this archive
 // links every registered driver and dispatches by driver_type at mount time.
@@ -650,6 +651,39 @@ func networkfs_checksum(mountID C.int, path *C.char, algorithm *C.char, outHash 
 		return contextStatus(err)
 	}
 	setOutString(outHash, sum)
+	return 0
+}
+
+// Moves oldPath to newPath, replacing an existing target atomically. Drivers
+// that cannot guarantee atomic replacement return 2 and change nothing; the
+// operation is never emulated with remove-then-rename. On non-zero return,
+// *outErr carries a message to free with networkfs_free:
+//
+//	0  success
+//	1  failure: bad arguments, unmounted ID, or a transport/server error
+//	2  the driver does not support atomic rename-over; nothing was changed
+//	4  the context deadline expired
+//
+//export networkfs_rename_over
+func networkfs_rename_over(mountID C.int, oldPath *C.char, newPath *C.char, outErr **C.char) C.int {
+	if outErr != nil {
+		*outErr = nil
+	}
+	driver, release, ok := manager.Acquire(int(mountID))
+	if !ok {
+		setOutString(outErr, "mount not found")
+		return 1
+	}
+	defer release()
+	ctx, cancel := callContext(int(mountID))
+	defer cancel()
+	if err := api.RenameOver(ctx, driver, stringFromC(oldPath), stringFromC(newPath)); err != nil {
+		setOutString(outErr, err.Error())
+		if errors.Is(err, api.ErrNotSupported) {
+			return 2
+		}
+		return contextStatus(err)
+	}
 	return 0
 }
 
