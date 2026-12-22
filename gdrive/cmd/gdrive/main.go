@@ -68,8 +68,21 @@ func errorToC(err error) *C.char {
 	return C.CString(err.Error())
 }
 
+// setOutString hands s to the caller. A NULL out means the caller does not
+// want it: nothing is allocated, and the export's return code still stands.
 func setOutString(out **C.char, s string) {
+	if out == nil {
+		return
+	}
 	*out = C.CString(s)
+}
+
+// setOutJSON is setOutString for v as JSON.
+func setOutJSON(out **C.char, v interface{}) {
+	if out == nil {
+		return
+	}
+	*out = jsonToC(v)
 }
 
 func setOutBytes(outData **C.char, outLen *C.size_t, data []byte) {
@@ -178,7 +191,7 @@ func gdrive_stat(mountID C.int, path *C.char, outJSON **C.char) C.int {
 		setOutString(outJSON, C.GoString(errorToC(err)))
 		return contextStatus(err)
 	}
-	*outJSON = jsonToC(info)
+	setOutJSON(outJSON, info)
 	return 0
 }
 
@@ -194,7 +207,7 @@ func gdrive_listdir(mountID C.int, path *C.char, outJSON **C.char) C.int {
 		setOutString(outJSON, C.GoString(errorToC(err)))
 		return contextStatus(err)
 	}
-	*outJSON = jsonToC(entries)
+	setOutJSON(outJSON, entries)
 	return 0
 }
 
