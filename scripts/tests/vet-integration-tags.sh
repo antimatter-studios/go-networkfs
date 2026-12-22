@@ -22,8 +22,8 @@ for tool in go chore; do
     command -v "$tool" >/dev/null || { echo "  FAIL  $tool is not installed; this guard needs it"; exit 1; }
 done
 
-# The list is the one in test-env.sh, not whatever the caller exported.
-unset INTEGRATION_TAGS
+# The lists are the ones in test-env.sh, not whatever the caller exported.
+unset INTEGRATION_TAGS VET_ONLY_TAGS
 tags="$(bash -c '. "$1" && printf %s "$INTEGRATION_TAGS"' _ "$ROOT/scripts/test-env.sh" | tr ',' ' ')"
 [ -n "$tags" ] || { echo "  FAIL  scripts/test-env.sh names no integration tag: nothing to check"; exit 1; }
 
@@ -82,6 +82,27 @@ case "$out" in
     *"without_test.go:5:"*) ;;
     *) fail "chore vet does not report the compile error in a file built only without $first" "$out" ;;
 esac
+
+# The tags the suite does not run with are type-checked as well. They are named
+# here, not read from a list: dropbox_integration needs a real token, and the
+# other two are only built by scripts/cabi.sh, after the servers (issue #244).
+unrun="dropbox_integration cabifaults coverage"
+module "$work/unrun-sound"
+for tag in $unrun; do add "$work/unrun-sound" "$tag" "$tag" 1; done
+out="$(vet "$work/unrun-sound")" || fail "chore vet refuses a sound file behind a tag the suite does not run with" "$out"
+module "$work/unrun"
+for tag in $unrun; do add "$work/unrun" "$tag" "$tag" '"broken"'; done
+out="$(vet "$work/unrun")" && fail "chore vet passes with a compile error in every file the suite does not build"
+for tag in $unrun; do
+    case "$out" in
+        *"${tag}_test.go:5:"*) ;;
+        *) fail "chore vet does not report the compile error behind $tag" ;;
+    esac
+    # Type-checked, never run: the suite's own list must not gain the tag.
+    case " $tags " in
+        *" $tag "*) fail "INTEGRATION_TAGS holds $tag, so the suite would run with it" ;;
+    esac
+done
 
 [ "$fails" -eq 0 ] || { echo "FAIL  vet-integration-tags: $fails problems"; exit 1; }
 echo "PASS  vet-integration-tags"
