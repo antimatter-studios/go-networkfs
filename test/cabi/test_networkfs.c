@@ -44,8 +44,8 @@ static int checks = 0;
 // EQUALITY, NOT "AT LEAST". A check added without moving the number is an
 // unreviewed change to what this file claims to prove, and it is exactly as
 // interesting as one removed. Raise it in the same commit that adds the check.
-#define EXPECTED_CHECKS_OFFLINE 68
-#define EXPECTED_CHECKS_MOUNTED 157
+#define EXPECTED_CHECKS_OFFLINE 70
+#define EXPECTED_CHECKS_MOUNTED 166
 
 static void check(int cond, const char *what) {
     checks++;
@@ -196,6 +196,13 @@ static void test_operations_on_unknown_mount(void) {
     check(checksum_err != NULL && strstr(checksum_err, "mount") != NULL,
           "checksum names the missing mount");
     if (checksum_err) { networkfs_free(checksum_err); checksum_err = NULL; }
+
+    char *rename_over_err = NULL;
+    check(networkfs_rename_over(4242, "/a", "/b", &rename_over_err) != 0,
+          "rename_over on an unknown mount fails");
+    check(rename_over_err != NULL && strstr(rename_over_err, "mount") != NULL,
+          "rename_over names the missing mount");
+    if (rename_over_err) { networkfs_free(rename_over_err); rename_over_err = NULL; }
 
     check(networkfs_unmount(4242) != 0, "unmount of an unknown mount fails");
 }
@@ -491,6 +498,26 @@ static void test_conditional_unsupported(void) {
     networkfs_unmount(id);
 }
 
+// A driver whose server cannot guarantee atomic replacement refuses the
+// rename_over export and never emulates it with remove-then-rename. SMB is
+// such a driver.
+static void test_rename_over_unsupported(void) {
+    const int id = 15;
+    if (mount_smb(id) != 0) {
+        check(0, "mount SMB for the rename_over export");
+        return;
+    }
+    check(1, "mount SMB for the rename_over export");
+
+    char *err = NULL;
+    check(networkfs_rename_over(id, "/a", "/b", &err) == 2,
+          "rename_over on SMB returns 2");
+    check(err != NULL && strstr(err, "not supported") != NULL,
+          "unsupported rename_over names the capability");
+    if (err) networkfs_free(err);
+    networkfs_unmount(id);
+}
+
 // A driver whose server cannot support symlinks reports it from the C ABI and
 // creates nothing. SMB is such a driver.
 static void test_symlink_unsupported(void) {
@@ -610,6 +637,49 @@ static void test_conditional_webdav(void) {
 
     networkfs_unmount(a);
     networkfs_unmount(b);
+}
+
+// networkfs_rename_over replaces an existing target in one step on a driver
+// whose server guarantees atomic replacement (#186).
+static void test_rename_over_webdav(void) {
+    const char *url = getenv("WEBDAV_URL");
+    const char *user = getenv("WEBDAV_USER");
+    const char *pass = getenv("WEBDAV_PASS");
+    if (!url || !user || !pass) {
+        check(0, "WEBDAV_URL, WEBDAV_USER and WEBDAV_PASS are set (scripts/cabi.sh cabi_unified)");
+        return;
+    }
+    char config[1024];
+    snprintf(config, sizeof config, "{\"url\":\"%s\",\"user\":\"%s\",\"pass\":\"%s\"}", url, user, pass);
+    const int id = 9;
+    if (mount_fixture(id, config) != 0) {
+        check(0, "mount a WebDAV client for rename_over");
+        return;
+    }
+    const char *from = "/cabi-rename-over-from.txt";
+    const char *to = "/cabi-rename-over-to.txt";
+    ByteSlice data;
+    data.data = "new";
+    data.len = 3;
+    check(networkfs_writefile(id, (char *)from, data) == 0, "writefile of the rename_over source succeeds");
+    data.data = "old";
+    data.len = 3;
+    check(networkfs_writefile(id, (char *)to, data) == 0, "writefile of the rename_over target succeeds");
+
+    char *err = NULL;
+    check(networkfs_rename_over(id, (char *)from, (char *)to, &err) == 0 && err == NULL,
+          "networkfs_rename_over replaces an existing target");
+    ByteSlice out;
+    out.data = NULL;
+    out.len = 0;
+    check(networkfs_openfile(id, (char *)to, &out) == 0 && out.data != NULL && out.len == 3 && memcmp(out.data, "new", 3) == 0,
+          "the target holds the source contents after rename_over");
+    if (out.data) networkfs_free(out.data);
+    char *info = NULL;
+    check(networkfs_stat(id, (char *)from, &info) != 0 && info == NULL,
+          "the source is gone after rename_over");
+    if (info) networkfs_free(info);
+    check(networkfs_unmount(id) == 0, "unmount after rename_over");
 }
 
 // ---------------------------------------------------------------------------
@@ -851,6 +921,8 @@ int main(void) {
         test_checksum_unsupported();
         test_conditional_unsupported();
         test_conditional_webdav();
+        test_rename_over_unsupported();
+        test_rename_over_webdav();
         test_streams();
         test_conditional_streams();
     } else {
