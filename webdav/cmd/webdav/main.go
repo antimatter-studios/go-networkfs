@@ -272,6 +272,63 @@ func webdav_rename(mountID C.int, oldPath *C.char, newPath *C.char) C.int {
 	return 0
 }
 
+// Moves oldPath to newPath, replacing an existing target atomically. The
+// operation is never emulated with remove-then-rename. On non-zero return,
+// *outErr carries a message to free with webdav_free:
+//
+//	0  success
+//	1  failure: unmounted ID or a transport/server error
+//	2  the server cannot replace atomically; nothing was changed
+//
+//export webdav_rename_over
+func webdav_rename_over(mountID C.int, oldPath *C.char, newPath *C.char, outErr **C.char) C.int {
+	if outErr != nil {
+		*outErr = nil
+	}
+	driver, release, ok := mounts.Acquire(int(mountID))
+	if !ok {
+		setOutString(outErr, "mount not found")
+		return 1
+	}
+	defer release()
+	if err := api.RenameOver(context.Background(), driver, stringFromC(oldPath), stringFromC(newPath)); err != nil {
+		setOutString(outErr, err.Error())
+		if errors.Is(err, api.ErrNotSupported) {
+			return 2
+		}
+		return 1
+	}
+	return 0
+}
+
+// Returns a JSON object with this mount's transport counters (caller must free
+// with webdav_free):
+//
+//	{
+//	  "bytes_read":    <uint64>,  // bytes received
+//	  "bytes_written": <uint64>,  // bytes sent
+//	  "ops_read":      <uint64>,  // completed responses, or socket reads
+//	  "ops_written":   <uint64>   // issued requests, or socket writes
+//	}
+//
+// Always returns 0. The counters of an ID that is not mounted are all zero,
+// so a poller sees no error while a mount is torn down.
+//
+//export webdav_get_stats
+func webdav_get_stats(mountID C.int, outJSON **C.char) C.int {
+	var bytesRead, bytesWritten, opsRead, opsWritten uint64
+	if stats := mounts.Stats(int(mountID)); stats != nil {
+		bytesRead, bytesWritten, opsRead, opsWritten = stats.Snapshot()
+	}
+	*outJSON = jsonToC(map[string]uint64{
+		"bytes_read":    bytesRead,
+		"bytes_written": bytesWritten,
+		"ops_read":      opsRead,
+		"ops_written":   opsWritten,
+	})
+	return 0
+}
+
 // --- conditional mutations -------------------------------------------------
 //
 // A revision is the opaque "revision" string from webdav_stat or

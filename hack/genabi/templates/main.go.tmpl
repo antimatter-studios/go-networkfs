@@ -420,7 +420,105 @@ func {{.Name}}_statfs(mountID C.int, path *C.char, outJSON **C.char) C.int {
 	return 0
 }
 
-{{end}}{{if .Conditional}}// --- conditional mutations -------------------------------------------------
+{{end}}{{if .RenameOver}}// Moves oldPath to newPath, replacing an existing target atomically. The
+// operation is never emulated with remove-then-rename. On non-zero return,
+// *outErr carries a message to free with {{.Name}}_free:
+//
+//	0  success
+//	1  failure: unmounted ID or a transport/server error
+//	2  the server cannot replace atomically; nothing was changed
+//
+//export {{.Name}}_rename_over
+func {{.Name}}_rename_over(mountID C.int, oldPath *C.char, newPath *C.char, outErr **C.char) C.int {
+	if outErr != nil {
+		*outErr = nil
+	}
+	driver, release, ok := mounts.Acquire(int(mountID))
+	if !ok {
+		setOutString(outErr, "mount not found")
+		return 1
+	}
+	defer release()
+	if err := api.RenameOver(context.Background(), driver, stringFromC(oldPath), stringFromC(newPath)); err != nil {
+		setOutString(outErr, err.Error())
+		if errors.Is(err, api.ErrNotSupported) {
+			return 2
+		}
+		return 1
+	}
+	return 0
+}
+
+{{end}}{{if .Thumbnails}}// Returns the provider's own thumbnail of path via out (caller must free
+// out.data with {{.Name}}_free), its long edge about sizePx pixels. The file
+// itself is not downloaded. On non-zero return out.data is NULL, out.len is 0
+// and *outErr carries a message to free with {{.Name}}_free:
+//
+//	0  success
+//	1  unmounted ID, or a NULL out
+//	2  the driver does not support thumbnails
+//	3  failure: no thumbnail for path, or a transport/server error
+//
+//export {{.Name}}_get_thumbnail
+func {{.Name}}_get_thumbnail(mountID C.int, path *C.char, sizePx C.int, out *C.ByteSlice, outErr **C.char) C.int {
+	if outErr != nil {
+		*outErr = nil
+	}
+	if out == nil {
+		setOutString(outErr, "out is NULL")
+		return 1
+	}
+	out.data = nil
+	out.len = 0
+	driver, release, ok := mounts.Acquire(int(mountID))
+	if !ok {
+		setOutString(outErr, "mount not found")
+		return 1
+	}
+	defer release()
+	t, ok := driver.(api.Thumbnailer)
+	if !ok {
+		setOutString(outErr, "driver does not support thumbnails")
+		return 2
+	}
+	data, err := t.GetThumbnail(context.Background(), stringFromC(path), int(sizePx))
+	if err != nil {
+		setOutString(outErr, err.Error())
+		return 3
+	}
+	setOutBytes(&out.data, &out.len, data)
+	return 0
+}
+
+{{end}}// Returns a JSON object with this mount's transport counters (caller must free
+// with {{.Name}}_free):
+//
+//	{
+//	  "bytes_read":    <uint64>,  // bytes received
+//	  "bytes_written": <uint64>,  // bytes sent
+//	  "ops_read":      <uint64>,  // completed responses, or socket reads
+//	  "ops_written":   <uint64>   // issued requests, or socket writes
+//	}
+//
+// Always returns 0. The counters of an ID that is not mounted are all zero,
+// so a poller sees no error while a mount is torn down.
+//
+//export {{.Name}}_get_stats
+func {{.Name}}_get_stats(mountID C.int, outJSON **C.char) C.int {
+	var bytesRead, bytesWritten, opsRead, opsWritten uint64
+	if stats := mounts.Stats(int(mountID)); stats != nil {
+		bytesRead, bytesWritten, opsRead, opsWritten = stats.Snapshot()
+	}
+	*outJSON = jsonToC(map[string]uint64{
+		"bytes_read":    bytesRead,
+		"bytes_written": bytesWritten,
+		"ops_read":      opsRead,
+		"ops_written":   opsWritten,
+	})
+	return 0
+}
+
+{{if .Conditional}}// --- conditional mutations -------------------------------------------------
 //
 // A revision is the opaque "revision" string from {{.Name}}_stat or
 // {{.Name}}_listdir, passed back exactly as it was received, and compared

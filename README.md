@@ -33,7 +33,9 @@ All drivers implement `Mount`, `Unmount`, `Stat`, `ListDir`, `OpenFile`,
   these protocols have no native thumbnail API and the driver layer
   refuses to lie about that. Consumers can layer client-side thumbnail
   generation on top of cached file bytes if they want thumbnails for
-  those protocols.
+  those protocols. The C ABI exports `networkfs_get_thumbnail` (and
+  `dropbox_get_thumbnail`/`gdrive_get_thumbnail`/`onedrive_get_thumbnail`),
+  returning `2` for no capability and `3` for failure.
 - **`RangeReader`** — every driver. `ReadAt(ctx, path, offset, length)`
   returns up to `length` bytes starting at `offset` using the protocol's
   native range request: FTP `REST`, SFTP/SMB offsets, and WebDAV/S3/
@@ -76,8 +78,8 @@ All drivers implement `Mount`, `Unmount`, `Stat`, `ListDir`, `OpenFile`,
   replacement do not implement the capability: `api.RenameOver` (and the
   C ABI) return `api.ErrNotSupported` without attempting anything,
   never emulating it with remove-then-rename. The C ABI exports
-  `networkfs_rename_over`, returning `2` for no capability and `1` for
-  failure.
+  `networkfs_rename_over` (and `sftp_rename_over`/`webdav_rename_over`),
+  returning `2` for no capability and `1` for failure.
 - **`StatsProvider`** — every driver. HTTP-based drivers (Dropbox /
   GDrive / OneDrive / WebDAV / S3) wire the shared `CountingTransport`
   into their `*http.Client`. Socket-based drivers (FTP / SFTP / SMB)
@@ -85,8 +87,8 @@ All drivers implement `Mount`, `Unmount`, `Stat`, `ListDir`, `OpenFile`,
   reflect what's actually on the wire (FTPS ciphertext included). Op
   semantics differ slightly: HTTP transports count request/response
   pairs; socket transports count Read/Write syscalls. Surfaced through
-  `MountManager.Stats(mountID)` and `networkfs_get_stats(mountID)` in
-  the C ABI.
+  `MountManager.Stats(mountID)` and `networkfs_get_stats(mountID)` (and each
+  per-driver `_get_stats`) in the C ABI.
 
 ### Configuration keys
 
@@ -740,12 +742,24 @@ int  ftp_writefile(int mount_id, const char* path, ByteSlice data);
 int  ftp_mkdir(int mount_id, const char* path);
 int  ftp_remove(int mount_id, const char* path);
 int  ftp_rename(int mount_id, const char* old_path, const char* new_path);
+int  ftp_get_stats(int mount_id, char** out_json);
 void ftp_free(char* ptr);
 ```
 
 Swap `ftp` for `sftp`, `smb`, `dropbox`, `webdav`, `gdrive`, `s3`, or
-`onedrive` — same symbol shape per driver. The SFTP archive additionally
-exports `sftp_readlink`, `sftp_symlink` and `sftp_statfs`.
+`onedrive` — same symbol shape per driver. An archive also exports the
+optional capabilities its driver implements, and only those:
+
+| Export | Archives |
+|---|---|
+| `_checksum` | `ftp`, `dropbox`, `s3` |
+| `_readlink`, `_symlink`, `_statfs` | `sftp` |
+| `_rename_over` | `sftp`, `webdav` |
+| `_get_thumbnail` | `dropbox`, `gdrive`, `onedrive` |
+| `_writefile_if` and the other conditional exports | `webdav` |
+
+Each has the signature of its `networkfs_*` counterpart below, and what it
+returns is freed with the archive's own `_free`.
 
 Combined dispatcher — one archive routes to any driver by `driver_type`:
 
@@ -771,7 +785,8 @@ int  networkfs_symlink(int mount_id, const char* target, const char* link_path, 
 int  networkfs_statfs(int mount_id, const char* path, char** out_json);
 int  networkfs_rename_over(int mount_id, const char* old_path, const char* new_path,
                            char** out_err);
-int  networkfs_get_thumbnail(int mount_id, const char* path, int size_px, ByteSlice* out);
+int  networkfs_get_thumbnail(int mount_id, const char* path, int size_px, ByteSlice* out,
+                             char** out_err);
 int  networkfs_get_stats(int32_t mount_id, char** out_json);
 int  networkfs_drivers(char** out_json);
 char* networkfs_version(void);
@@ -891,7 +906,8 @@ docs/                            - ROADMAP, DRIVERS, plan notes
 - `hack/genabi/templates/` holds one template per file. An export added
   there reaches all eight drivers.
 - `hack/genabi/drivers.go` is the per-driver spec: names, the documented
-  config, and the capabilities whose exports a driver has.
+  config, and the capabilities whose exports a driver has. A test fails if
+  a driver implements a capability its archive does not export.
 
 ```bash
 chore generate          # write the wrappers
