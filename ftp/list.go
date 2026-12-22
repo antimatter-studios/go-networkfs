@@ -20,6 +20,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/antimatter-studios/go-networkfs/internal/observe"
 	"github.com/antimatter-studios/go-networkfs/pkg/api"
 	"github.com/antimatter-studios/goftp"
 )
@@ -87,6 +88,12 @@ func openListing(client *goftp.Client, cmd string) (goftp.RawConn, net.Conn, err
 // lost later fails the listing, which cannot resume where it was. Stopping
 // early closes the listing's connections, which tells the server to stop.
 func (d *FTPDriver) ListDirFunc(ctx context.Context, path string, yield func(api.FileInfo) error) error {
+	return observe.List(&d.observed, path, yield, func(yield func(api.FileInfo) error) error {
+		return d.listDirFunc(ctx, path, yield)
+	})
+}
+
+func (d *FTPDriver) listDirFunc(ctx context.Context, path string, yield func(api.FileInfo) error) error {
 	done, yield := d.log.Load().TimeListing(yield)
 	defer done()
 	current, rootPath := d.current()
