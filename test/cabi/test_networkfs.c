@@ -22,6 +22,7 @@
 #endif
 
 #include "libnetworkfs.h"
+#include "secrets_check.h"
 #include "http_fixture.h"
 #include "revision.h"
 #include "conditional_stream_check.h"
@@ -44,8 +45,8 @@ static int checks = 0;
 // EQUALITY, NOT "AT LEAST". A check added without moving the number is an
 // unreviewed change to what this file claims to prove, and it is exactly as
 // interesting as one removed. Raise it in the same commit that adds the check.
-#define EXPECTED_CHECKS_OFFLINE 72
-#define EXPECTED_CHECKS_MOUNTED 196
+#define EXPECTED_CHECKS_OFFLINE 76
+#define EXPECTED_CHECKS_MOUNTED 200
 
 static void check(int cond, const char *what) {
     checks++;
@@ -897,11 +898,17 @@ static void test_same_revision(void) {
 extern int networkfs_flush_coverage(char *dir);
 #endif
 
+#define MOUNT_SECRETS(config, keys, values, count, err) \
+    networkfs_mount_secrets(1, 3, config, keys, values, count, err)
+
+static void test_mount_secrets(void) { SECRETS_CHECK(MOUNT_SECRETS, networkfs_free); }
+
 int main(void) {
     test_version();
     test_free_tolerates_null();
     test_drivers_are_all_linked();
     test_mount_failure_codes();
+    test_mount_secrets();
     test_openfile_on_unknown_mount();
     test_writefile_on_unknown_mount();
     test_operations_on_unknown_mount();
