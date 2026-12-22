@@ -318,3 +318,30 @@ func TestStatFSOperationsOnUnknownMount(t *testing.T) {
 		}
 	}
 }
+
+func TestChecksumOperationOnUnknownMount(t *testing.T) {
+	const unknown = 4242
+	path := stringToC("/f")
+	defer networkfs_free(path)
+	algo := stringToC("MD5")
+	defer networkfs_free(algo)
+
+	outHash := stringToC("sentinel")
+	networkfs_free(outHash)
+	outErr := stringToC("")
+	networkfs_free(outErr)
+	if rc := networkfs_checksum(unknown, path, algo, &outHash, &outErr); int(rc) == 0 {
+		t.Error("checksum succeeded on an unknown mount")
+	}
+	if outHash != nil {
+		t.Error("failed checksum returned a hash")
+	}
+	if outErr == nil {
+		t.Error("failed checksum wrote no error message")
+	} else {
+		defer networkfs_free(outErr)
+		if !strings.Contains(stringFromC(outErr), "mount not found") {
+			t.Errorf("message %q does not say the mount is missing", stringFromC(outErr))
+		}
+	}
+}
