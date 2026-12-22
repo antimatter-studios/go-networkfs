@@ -93,6 +93,22 @@ signatures. Practical notes beyond the types:
   anything else exactly, so a driver whose revisions are not entity tags
   must report one string per state.
 
+## Logging
+
+A driver logs through `internal/oplog`, never through `log`, `slog`'s default
+logger or standard error. `Mount` calls `oplog.New(ctx, name)`, which takes the
+logger `api.WithLogger` attached, and keeps the result with the mount. Use:
+
+- `Time` (or `TimeListing`) in every exported operation, for slow ones;
+- `Reconnect` around making a lost connection again;
+- `Retry` before a request is sent again, or `RetryTransport` below a client
+  library that retries by itself;
+- `TokenRefresh` after asking for an access token.
+
+These take an operation's name, a status or an error, and log an error only as
+one of a fixed set of reasons. Do not add one that logs free text: errors and
+servers' answers can repeat credentials and paths.
+
 ## Security defaults
 
 Drivers that transport user data are all covered by the same rule:

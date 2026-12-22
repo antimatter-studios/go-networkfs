@@ -367,6 +367,8 @@ func (m *sftpMount) dirReader() (*dirReader, error) {
 // answer at a time. A connection lost before the directory is open is made
 // again; one lost later fails the listing, which cannot resume where it was.
 func (d *SFTPDriver) ListDirFunc(ctx context.Context, dir string, yield func(api.FileInfo) error) error {
+	done, yield := d.log.Load().TimeListing(yield)
+	defer done()
 	m, release := d.mounts.Acquire()
 	if m == nil {
 		return api.ErrNotConnected
@@ -378,7 +380,7 @@ func (d *SFTPDriver) ListDirFunc(ctx context.Context, dir string, yield func(api
 
 	var r *dirReader
 	var handle string
-	err := m.withReconnect(func(*sftp.Client) error {
+	err := m.withReconnect("list_dir", func(*sftp.Client) error {
 		reader, err := m.dirReader()
 		if err != nil {
 			return err

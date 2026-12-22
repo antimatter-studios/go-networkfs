@@ -17,9 +17,11 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/antimatter-studios/go-networkfs/internal/mountslot"
+	"github.com/antimatter-studios/go-networkfs/internal/oplog"
 	"github.com/antimatter-studios/go-networkfs/pkg/api"
 	smb2 "github.com/antimatter-studios/go-smb2-hirochachacha/v2"
 )
@@ -38,10 +40,13 @@ func init() {
 
 // SMBDriver implements the Driver interface for SMB/CIFS connections
 type SMBDriver struct {
+	// log is the current mount's (api.WithLogger).
+	log    atomic.Pointer[oplog.Log]
 	mounts mountslot.Slot[*smbMount]
 }
 
 type smbMount struct {
+	log      *oplog.Log
 	mu       sync.Mutex
 	host     string
 	port     int
@@ -96,7 +101,7 @@ func (d *SMBDriver) CheckConfig(config map[string]string) error {
 
 // Mount establishes the SMB connection, session and mounts the share.
 // Config expects: host, port, user, pass, share, root
-func (d *SMBDriver) mount(config map[string]string) error {
+func (d *SMBDriver) mount(config map[string]string, log *oplog.Log) error {
 	if err := d.CheckConfig(config); err != nil {
 		return err
 	}
@@ -118,6 +123,7 @@ func (d *SMBDriver) mount(config map[string]string) error {
 	}
 
 	m := &smbMount{
+		log:      log,
 		host:     host,
 		port:     port,
 		user:     user,
@@ -130,6 +136,7 @@ func (d *SMBDriver) mount(config map[string]string) error {
 		return &api.DriverError{Code: 12, Message: "connection failed: " + err.Error()}
 	}
 	d.mounts.Replace(m, m.stats, m.close, nil)
+	d.log.Store(log)
 	return nil
 }
 
@@ -220,7 +227,7 @@ func isConnError(err error) bool {
 // withReconnect retries an operation on this mount, even if a remount has
 // already published another one. Only the goroutine that sees the failed
 // connection still installed needs to reconnect.
-func (d *smbMount) withReconnect(op func(*smb2.Share) error) error {
+func (d *smbMount) withReconnect(name string, op func(*smb2.Share) error) error {
 	d.mu.Lock()
 	current := d.shareFS
 	d.mu.Unlock()
@@ -236,7 +243,7 @@ func (d *smbMount) withReconnect(op func(*smb2.Share) error) error {
 	d.mu.Lock()
 	if d.shareFS == current || d.shareFS == nil {
 		_ = d.close()
-		if retryErr := d.connect(); retryErr != nil {
+		if retryErr := d.log.Reconnect(name, err, d.connect); retryErr != nil {
 			d.mu.Unlock()
 			return retryErr
 		}
@@ -284,7 +291,7 @@ func (d *SMBDriver) stat(path string) (api.FileInfo, error) {
 	var info api.FileInfo
 	cp := m.cleanPath(path)
 
-	err := m.withReconnect(func(client *smb2.Share) error {
+	err := m.withReconnect("stat", func(client *smb2.Share) error {
 		fi, err := client.Stat(cp)
 		if err != nil {
 			return err
@@ -314,7 +321,7 @@ func (d *SMBDriver) listdir(path string) ([]api.FileInfo, error) {
 	cp := m.cleanPath(path)
 	var result []api.FileInfo
 
-	err := m.withReconnect(func(client *smb2.Share) error {
+	err := m.withReconnect("list_dir", func(client *smb2.Share) error {
 		files, err := client.ReadDir(cp)
 		if err != nil {
 			return err
@@ -354,6 +361,8 @@ const listBatch = 512
 // time. A connection lost before the first batch is made again; one lost later
 // fails the listing, which cannot resume where it was.
 func (d *SMBDriver) ListDirFunc(ctx context.Context, path string, yield func(api.FileInfo) error) error {
+	done, yield := d.log.Load().TimeListing(yield)
+	defer done()
 	m, release := d.mounts.Acquire()
 	if m == nil {
 		return api.ErrNotConnected
@@ -367,7 +376,7 @@ func (d *SMBDriver) ListDirFunc(ctx context.Context, path string, yield func(api
 	var dir *smb2.File
 	var batch []os.FileInfo
 	var end error
-	err := m.withReconnect(func(client *smb2.Share) error {
+	err := m.withReconnect("list_dir", func(client *smb2.Share) error {
 		f, err := client.Open(cp)
 		if err != nil {
 			return err
@@ -432,7 +441,7 @@ func (d *SMBDriver) openfile(path string) (io.ReadCloser, error) {
 	cp := m.cleanPath(path)
 	var file *smb2.File
 
-	err := m.withReconnect(func(client *smb2.Share) error {
+	err := m.withReconnect("open_file", func(client *smb2.Share) error {
 		f, err := client.Open(cp)
 		if err != nil {
 			return err
@@ -464,6 +473,7 @@ func (d *SMBDriver) readAt(path string, offset, length int64) ([]byte, error) {
 
 // ReadAt implements api.RangeReader using SMB's native offset reads.
 func (d *SMBDriver) ReadAt(ctx context.Context, path string, offset, length int64) ([]byte, error) {
+	defer d.log.Load().Time("read_at")()
 	return api.Await(ctx, func() ([]byte, error) { return d.readAt(path, offset, length) })
 }
 
@@ -482,7 +492,7 @@ func (d *SMBDriver) createfile(path string) (io.WriteCloser, error) {
 
 	var file *smb2.File
 
-	err := m.withReconnect(func(client *smb2.Share) error {
+	err := m.withReconnect("create_file", func(client *smb2.Share) error {
 		f, err := client.Create(cp)
 		if err != nil {
 			return err
@@ -507,7 +517,7 @@ func (d *SMBDriver) mkdir(path string) error {
 	defer release()
 
 	cp := m.cleanPath(path)
-	return m.withReconnect(func(client *smb2.Share) error {
+	return m.withReconnect("mkdir", func(client *smb2.Share) error {
 		return client.Mkdir(cp, 0755)
 	})
 }
@@ -526,7 +536,7 @@ func (d *SMBDriver) remove(path string) error {
 	}
 
 	// Try as file first.
-	err := m.withReconnect(func(client *smb2.Share) error {
+	err := m.withReconnect("remove", func(client *smb2.Share) error {
 		return client.Remove(cp)
 	})
 	if err == nil {
@@ -534,7 +544,7 @@ func (d *SMBDriver) remove(path string) error {
 	}
 
 	// Fall back to recursive directory removal.
-	return m.withReconnect(func(client *smb2.Share) error {
+	return m.withReconnect("remove", func(client *smb2.Share) error {
 		return client.RemoveAll(cp)
 	})
 }
@@ -550,7 +560,7 @@ func (d *SMBDriver) rename(oldPath, newPath string) error {
 	absOld := m.cleanPath(oldPath)
 	absNew := m.cleanPath(newPath)
 
-	return m.withReconnect(func(client *smb2.Share) error {
+	return m.withReconnect("rename", func(client *smb2.Share) error {
 		return client.Rename(absOld, absNew)
 	})
 }
@@ -571,37 +581,47 @@ func (f *leasedFile) Close() error {
 // returns as soon as the context is cancelled.
 
 func (d *SMBDriver) Mount(ctx context.Context, config map[string]string) error {
-	return api.AwaitErr(ctx, func() error { return d.mount(config) })
+	log := oplog.New(ctx, "smb")
+	defer log.Time("mount")()
+	return api.AwaitErr(ctx, func() error { return d.mount(config, log) })
 }
 
 func (d *SMBDriver) Unmount(ctx context.Context) error {
+	defer d.log.Load().Time("unmount")()
 	return api.AwaitErr(ctx, func() error { return d.unmount() })
 }
 
 func (d *SMBDriver) Stat(ctx context.Context, path string) (api.FileInfo, error) {
+	defer d.log.Load().Time("stat")()
 	return api.Await(ctx, func() (api.FileInfo, error) { return d.stat(path) })
 }
 
 func (d *SMBDriver) ListDir(ctx context.Context, path string) ([]api.FileInfo, error) {
+	defer d.log.Load().Time("list_dir")()
 	return api.Await(ctx, func() ([]api.FileInfo, error) { return d.listdir(path) })
 }
 
 func (d *SMBDriver) OpenFile(ctx context.Context, path string) (io.ReadCloser, error) {
+	defer d.log.Load().Time("open_file")()
 	return api.Await(ctx, func() (io.ReadCloser, error) { return d.openfile(path) })
 }
 
 func (d *SMBDriver) CreateFile(ctx context.Context, path string) (io.WriteCloser, error) {
+	defer d.log.Load().Time("create_file")()
 	return api.Await(ctx, func() (io.WriteCloser, error) { return d.createfile(path) })
 }
 
 func (d *SMBDriver) Mkdir(ctx context.Context, path string) error {
+	defer d.log.Load().Time("mkdir")()
 	return api.AwaitErr(ctx, func() error { return d.mkdir(path) })
 }
 
 func (d *SMBDriver) Remove(ctx context.Context, path string) error {
+	defer d.log.Load().Time("remove")()
 	return api.AwaitErr(ctx, func() error { return d.remove(path) })
 }
 
 func (d *SMBDriver) Rename(ctx context.Context, oldPath, newPath string) error {
+	defer d.log.Load().Time("rename")()
 	return api.AwaitErr(ctx, func() error { return d.rename(oldPath, newPath) })
 }
