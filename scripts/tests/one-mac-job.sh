@@ -25,8 +25,8 @@ readers="$(awk '/^  [a-z]/ { name = $1 } /test-macos-gate/ && name != "test-maco
 # The checks hang on the ready step: it has no condition, and runs when all is set up.
 ready="$(awk '$0 == "      - name: ready to check" { on = 1 } on && /^ *$/ { next } on && started && /^      [-#]/ { exit } on { print; started = 1 }' <<<"$job")"
 [ "$ready" = "$(printf '      - name: ready to check\n        id: ready\n        run: go version')" ] || fail "the ready step is not the plain one"
-order="$(grep -nE '^      - uses: actions/setup-go@|^        run: scripts/ci-install-chore.sh$|^        id: ready$|^        run: chore ' <<<"$job" |
-    sed -E 's/^[0-9]+://; s/^ *(- )?//; s/^uses: actions\/setup-go@.*/go/; s/^run: scripts.*/chore/; s/^id: //; s/^run: chore .*/check/' | uniq | tr '\n' ' ')"
+order="$(grep -nE '^      - uses: actions/setup-go@|^        uses: antimatter-studios/rust-fs-core/.github/actions/install-chore@latest$|^        id: ready$|^        run: chore ' <<<"$job" |
+    sed -E 's/^[0-9]+://; s/^ *(- )?//; s/^uses: actions\/setup-go@.*/go/; s/^uses: .*install-chore@latest$/chore/; s/^id: //; s/^run: chore .*/check/' | uniq | tr '\n' ' ')"
 [ "$order" = "go chore ready check " ] || fail "ready is not between the setup and the checks: $order"
 for check in deps:verify vet siblings test:scripts test:native archives:host tui; do
     step="$(awk -v want="      - name: chore $check" '$0 == want { on = 1; next } on && /^      [-#]/ { exit } on' <<<"$job")"
