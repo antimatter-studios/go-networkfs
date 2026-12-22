@@ -66,14 +66,26 @@ func (d *WebDAVDriver) enterContext(ctx context.Context) func() {
 	d.ctxMu.Lock()
 	d.opCtx = ctx
 	d.ctxMu.Unlock()
-	context.AfterFunc(ctx, func() {
+	stop := context.AfterFunc(ctx, func() {
+		d.ctxMu.RLock()
+		defer d.ctxMu.RUnlock()
+		if d.opCtx != ctx {
+			return
+		}
 		m, release := d.mounts.Acquire()
 		if m != nil {
 			m.pool.CloseActive()
 			release()
 		}
 	})
-	return func() {}
+	return func() {
+		stop()
+		d.ctxMu.Lock()
+		if d.opCtx == ctx {
+			d.opCtx = nil
+		}
+		d.ctxMu.Unlock()
+	}
 }
 
 // webdavMount is one mount. A call reads the driver's current mount once and stays on
