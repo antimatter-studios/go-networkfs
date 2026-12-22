@@ -330,6 +330,18 @@ jobs:
         if: runner.os == 'Linux'
         run: command -v gcc >/dev/null || { sudo apt-get update && sudo apt-get install -y build-essential; }
 
+      # Restored here and saved by the last step, not by setup-go, which saves
+      # whatever the run compiled: a documentation-only run left the entry on
+      # main nearly empty, for every later run to restore (#241). go.mod names
+      # the Go version, so the hash covers it. The paths are Go's defaults.
+      - uses: actions/cache/restore@v4
+        id: gocache
+        with:
+          path: |
+            ~/.cache/go-build
+            ~/go/pkg/mod
+          key: ${{ runner.os }}-${{ runner.arch }}-networkfs-checks-full-${{ hashFiles('go.mod', 'go.sum') }}
+
       # The antimatter-vps image has no Go in its tool cache: extracting it there
       # first spares setup-go a minute-long copy into the cache (issue #121).
       - name: Go in the tool cache for the gated runner
@@ -339,7 +351,7 @@ jobs:
       - uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
-          cache: true
+          cache: false
 
       - name: install chore
         run: scripts/ci-install-chore.sh
@@ -429,6 +441,18 @@ jobs:
             bad="$bad $check"
           done
           [ -z "$bad" ] || { echo "failed:$bad"; exit 1; }
+
+      # Only a run that compiled everything, and only when it restored nothing.
+      # With no status function in the condition, a failed run does not save. A
+      # queue run never saves: no other run can read what it saved.
+      # scripts/tests/go-cache-from-full-runs.sh holds this.
+      - uses: actions/cache/save@v4
+        if: github.event_name != 'merge_group' && steps.gocache.outputs.cache-hit != 'true' && steps.vet.outcome == 'success' && steps.native.outcome == 'success' && steps.archives.outcome == 'success' && steps.tui.outcome == 'success'
+        with:
+          path: |
+            ~/.cache/go-build
+            ~/go/pkg/mod
+          key: ${{ runner.os }}-${{ runner.arch }}-networkfs-checks-full-${{ hashFiles('go.mod', 'go.sum') }}
 
   integration-gate:
     needs: [run-pipeline, changes]
