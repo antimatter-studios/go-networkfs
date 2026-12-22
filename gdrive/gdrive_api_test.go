@@ -129,6 +129,45 @@ func filesResponse(items ...[3]string) string {
 	return `{"files":[` + strings.Join(parts, ",") + `]}`
 }
 
+// A token answer without an access token is no token: the mount is refused, and
+// the mount before it goes on with the token it has.
+func TestMountFailsWhenTheTokenAnswerHasNoAccessToken(t *testing.T) {
+	for name, accessToken := range map[string]string{
+		"no access token given":      "",
+		"given access token refused": "refused",
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newFakeDrive(t)
+			d := mountFake(t, f)
+			f.json("POST /token", http.StatusOK, `{}`)
+			f.json("GET /oauth2/v1/tokeninfo", http.StatusBadRequest, `{}`)
+
+			err := d.Mount(context.Background(), map[string]string{
+				"client_id":     "cid",
+				"client_secret": "csec",
+				"refresh_token": "rtok",
+				"access_token":  accessToken,
+				"api_base_url":  f.server.URL,
+			})
+			if err == nil {
+				t.Error("Mount succeeded without an access token")
+			}
+
+			var authorization string
+			f.handle("GET /drive/v3/files", func(w http.ResponseWriter, r *http.Request) {
+				authorization = r.Header.Get("Authorization")
+				_, _ = io.WriteString(w, `{"files":[]}`)
+			})
+			if _, err := d.ListDir(context.Background(), "/"); err != nil {
+				t.Errorf("ListDir on the previous mount: %v", err)
+			}
+			if authorization != "Bearer tok-1" {
+				t.Errorf("Authorization = %q, want the previous mount's token", authorization)
+			}
+		})
+	}
+}
+
 func TestMountRefreshesWhenNoAccessToken(t *testing.T) {
 	f := newFakeDrive(t)
 	mountFake(t, f)
