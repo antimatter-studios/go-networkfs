@@ -23,6 +23,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/antimatter-studios/go-networkfs/internal/observe"
 	"github.com/antimatter-studios/go-networkfs/pkg/api"
 	"github.com/pkg/sftp"
 	"golang.org/x/crypto/ssh"
@@ -367,6 +368,12 @@ func (m *sftpMount) dirReader() (*dirReader, error) {
 // answer at a time. A connection lost before the directory is open is made
 // again; one lost later fails the listing, which cannot resume where it was.
 func (d *SFTPDriver) ListDirFunc(ctx context.Context, dir string, yield func(api.FileInfo) error) error {
+	return observe.List(&d.observed, dir, yield, func(yield func(api.FileInfo) error) error {
+		return d.listDirFunc(ctx, dir, yield)
+	})
+}
+
+func (d *SFTPDriver) listDirFunc(ctx context.Context, dir string, yield func(api.FileInfo) error) error {
 	done, yield := d.log.Load().TimeListing(yield)
 	defer done()
 	m, release := d.mounts.Acquire()

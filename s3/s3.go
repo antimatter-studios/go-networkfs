@@ -22,6 +22,7 @@ import (
 	"sync/atomic"
 
 	"github.com/antimatter-studios/go-networkfs/internal/mountslot"
+	"github.com/antimatter-studios/go-networkfs/internal/observe"
 	"github.com/antimatter-studios/go-networkfs/internal/oplog"
 	"github.com/antimatter-studios/go-networkfs/internal/uploadbuffer"
 	"github.com/antimatter-studios/go-networkfs/pkg/api"
@@ -42,8 +43,10 @@ func init() {
 // S3Driver implements the Driver interface for S3-compatible storage.
 type S3Driver struct {
 	// log is the current mount's (api.WithLogger).
-	log    atomic.Pointer[oplog.Log]
-	mounts mountslot.Slot[*s3Mount]
+	log atomic.Pointer[oplog.Log]
+	// observed is the current mount's observer (api.WithObserver).
+	observed observe.Slot
+	mounts   mountslot.Slot[*s3Mount]
 }
 
 type s3Mount struct {
@@ -219,7 +222,7 @@ func (d *S3Driver) stat(path string) (api.FileInfo, error) {
 // ListDir returns a directory whole: ListDirFunc collected.
 func (d *S3Driver) listdir(path string) ([]api.FileInfo, error) {
 	return api.CollectDir(func(yield func(api.FileInfo) error) error {
-		return d.ListDirFunc(context.Background(), path, yield)
+		return d.listDirFunc(context.Background(), path, yield)
 	})
 }
 
@@ -230,6 +233,12 @@ const listPageSize = 1000
 // yielded together in the order of their keys. A file and a directory of one
 // name are reported once, as the file.
 func (d *S3Driver) ListDirFunc(ctx context.Context, path string, yield func(api.FileInfo) error) error {
+	return observe.List(&d.observed, path, yield, func(yield func(api.FileInfo) error) error {
+		return d.listDirFunc(ctx, path, yield)
+	})
+}
+
+func (d *S3Driver) listDirFunc(ctx context.Context, path string, yield func(api.FileInfo) error) error {
 	done, yield := d.log.Load().TimeListing(yield)
 	defer done()
 	ctx = oplog.WithOp(ctx, "list_dir")
@@ -404,7 +413,7 @@ func (d *S3Driver) readAt(ctx context.Context, path string, offset, length int64
 // ReadAt implements api.RangeReader with a Range request to the object.
 func (d *S3Driver) ReadAt(ctx context.Context, path string, offset, length int64) ([]byte, error) {
 	defer d.log.Load().Time("read_at")()
-	return api.Await(ctx, func() ([]byte, error) { return d.readAt(oplog.WithOp(ctx, "read_at"), path, offset, length) })
+	return observe.Await(ctx, &d.observed, "read_at", path, func() ([]byte, error) { return d.readAt(oplog.WithOp(ctx, "read_at"), path, offset, length) })
 }
 
 // leasedObject keeps the old HTTP pool associated with a lazy download
@@ -696,50 +705,50 @@ func normalizePrefix(prefix string) string {
 func (d *S3Driver) Mount(ctx context.Context, config map[string]string) error {
 	log := oplog.New(ctx, "s3")
 	defer log.Time("mount")()
-	return api.AwaitErr(ctx, func() error { return d.mount(config, log) })
+	return d.observed.Mount(ctx, func() error { return d.mount(config, log) })
 }
 
 func (d *S3Driver) Unmount(ctx context.Context) error {
 	defer d.log.Load().Time("unmount")()
-	return api.AwaitErr(ctx, func() error { return d.unmount() })
+	return d.observed.Unmount(ctx, func() error { return d.unmount() })
 }
 
 func (d *S3Driver) Stat(ctx context.Context, path string) (api.FileInfo, error) {
 	defer d.log.Load().Time("stat")()
-	return api.Await(ctx, func() (api.FileInfo, error) { return d.stat(path) })
+	return observe.Await(ctx, &d.observed, "stat", path, func() (api.FileInfo, error) { return d.stat(path) })
 }
 
 func (d *S3Driver) ListDir(ctx context.Context, path string) ([]api.FileInfo, error) {
-	return api.Await(ctx, func() ([]api.FileInfo, error) { return d.listdir(path) })
+	return observe.Await(ctx, &d.observed, "list_dir", path, func() ([]api.FileInfo, error) { return d.listdir(path) })
 }
 
 func (d *S3Driver) OpenFile(ctx context.Context, path string) (io.ReadCloser, error) {
 	defer d.log.Load().Time("open_file")()
-	return api.Await(ctx, func() (io.ReadCloser, error) { return d.openfile(path) })
+	return observe.Open(ctx, &d.observed, path, func() (io.ReadCloser, error) { return d.openfile(path) })
 }
 
 func (d *S3Driver) CreateFile(ctx context.Context, path string) (io.WriteCloser, error) {
 	defer d.log.Load().Time("create_file")()
-	return api.Await(ctx, func() (io.WriteCloser, error) { return d.createfile(path) })
+	return observe.Create(ctx, &d.observed, "create_file", path, func() (io.WriteCloser, error) { return d.createfile(path) })
 }
 
 func (d *S3Driver) Mkdir(ctx context.Context, path string) error {
 	defer d.log.Load().Time("mkdir")()
-	return api.AwaitErr(ctx, func() error { return d.mkdir(path) })
+	return observe.AwaitErr(ctx, &d.observed, "mkdir", path, func() error { return d.mkdir(path) })
 }
 
 func (d *S3Driver) Remove(ctx context.Context, path string) error {
 	defer d.log.Load().Time("remove")()
-	return api.AwaitErr(ctx, func() error { return d.remove(path) })
+	return observe.AwaitErr(ctx, &d.observed, "remove", path, func() error { return d.remove(path) })
 }
 
 func (d *S3Driver) Rename(ctx context.Context, oldPath, newPath string) error {
 	defer d.log.Load().Time("rename")()
-	return api.AwaitErr(ctx, func() error { return d.rename(oldPath, newPath) })
+	return observe.AwaitErr(ctx, &d.observed, "rename", oldPath, func() error { return d.rename(oldPath, newPath) })
 }
 
 // Checksum implements api.Checksumer from the object's ETag, read with HEAD.
 func (d *S3Driver) Checksum(ctx context.Context, path, algorithm string) (string, error) {
 	defer d.log.Load().Time("checksum")()
-	return api.Await(ctx, func() (string, error) { return d.checksum(path, algorithm) })
+	return observe.Await(ctx, &d.observed, "checksum", path, func() (string, error) { return d.checksum(path, algorithm) })
 }

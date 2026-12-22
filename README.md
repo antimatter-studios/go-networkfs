@@ -226,6 +226,42 @@ change it.
 - **The C ABI has no logging.** The hook is for Go callers only: no export takes
   a logger or a callback, and a mount made through a C archive logs nothing.
 
+## Metrics and tracing
+
+A Go caller can attach an `api.Observer` to a mount, through the context it
+mounts with, and is told when each operation starts and ends:
+
+```go
+type Observer interface {
+    OpStart(op, path string)
+    OpEnd(op, path string, err error, duration time.Duration)
+}
+
+ctx = api.WithObserver(ctx, observer)
+err := driver.Mount(ctx, config) // or MountManager.Mount
+```
+
+Export what it is told to OpenTelemetry, Prometheus or anything else: the
+library depends on none of them. Without an observer nothing is measured, and
+open files are the driver's own.
+
+- `op` is the operation in snake case, such as `stat`, `list_dir` or
+  `open_file`. An open file adds a `read`, `write`, `close` or `abort` for each
+  call; `io.Copy` on SFTP or SMB can make one `read` or `write` of a whole file.
+- `path` is the path the driver was called with, and the old one for a rename.
+- `err` is the error the operation returned. The end of a file is not one.
+- `duration` is how long the caller waited. A streamed listing leaves out the
+  time its caller spent on the entries.
+- Every start is followed by one end. Unmounting a mount, or replacing it, ends
+  what still runs on it with `api.ErrMountEnded`; there are no callbacks after
+  that, even for a file still open.
+- Paths and errors are not redacted, and an error can repeat a server's answer.
+- The observer must be quick and safe for concurrent use, and must not use the
+  mount it is attached to.
+- **The C ABI has no observer.** The hook is for Go callers only: no export takes
+  a callback, and a mount made through a C archive is not observed. A C host has
+  the byte and operation counters of `networkfs_get_stats`.
+
 ## What doesn't work
 
 - **Paged listings for FTP and SFTP** — their listing calls return a
