@@ -482,6 +482,10 @@ eighteen of them, and a consumer copies the contents.
 `2` mount failed, `-1` invalid JSON. `networkfs_get_stats` returns
 zero counters for drivers that don't implement `StatsProvider`.
 
+A `char**` parameter may be `NULL` when the caller does not want the string;
+the return code is the same. The one exception is `out_json` of `list_next`,
+whose entries would be lost: `NULL` there returns `1`.
+
 ### Streaming file transfers
 
 `openfile` and `writefile` hold a whole file in memory, twice over while it
