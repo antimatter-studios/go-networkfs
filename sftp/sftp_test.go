@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"golang.org/x/crypto/ssh"
 
@@ -507,30 +508,15 @@ func TestIntegrationStatFS(t *testing.T) {
 	srv := startSFTPServer(t)
 	d := mount(t, srv)
 
-	info, err := d.StatFS(context.Background(), "/")
-	if err != nil {
-		t.Fatalf("StatFS: %v", err)
-	}
-
+	driver := func() (api.FSInfo, error) { return d.StatFS(context.Background(), "/") }
 	// The OS reads the same filesystem independently of the driver.
-	total, free, avail, used, err := hostStatFS(srv.rootDir)
-	if err != nil {
-		t.Fatalf("host statfs: %v", err)
+	host := func() (api.FSInfo, error) {
+		total, free, avail, used, err := hostStatFS(srv.rootDir)
+		return api.FSInfo{Total: total, Free: free, Available: avail, Used: used}, err
 	}
-	if info.Total == 0 {
-		t.Error("Total = 0, want a positive filesystem size")
-	}
-	if info.Total != total {
-		t.Errorf("Total = %d, want %d", info.Total, total)
-	}
-	if info.Free != free {
-		t.Errorf("Free = %d, want %d", info.Free, free)
-	}
-	if info.Available != avail {
-		t.Errorf("Available = %d, want %d", info.Available, avail)
-	}
-	if info.Used != used {
-		t.Errorf("Used = %d, want %d", info.Used, used)
+	pause := func() { time.Sleep(25 * time.Millisecond) }
+	if err := checkStatFS(driver, host, pause); err != nil {
+		t.Error(err)
 	}
 }
 
