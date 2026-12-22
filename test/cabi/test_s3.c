@@ -37,8 +37,8 @@ static int checks = 0;
 // EQUALITY, NOT "AT LEAST". A check added without moving the number is an
 // unreviewed change to what this file claims to prove, and it is exactly as
 // interesting as one removed. Raise it in the same commit that adds the check.
-#define EXPECTED_CHECKS_OFFLINE 29
-#define EXPECTED_CHECKS_MOUNTED 73
+#define EXPECTED_CHECKS_OFFLINE 32
+#define EXPECTED_CHECKS_MOUNTED 79
 
 static void check(int cond, const char *what) {
     checks++;
@@ -126,6 +126,16 @@ static void test_operations_unmounted(void) {
     check(s3_unmount(99) == 0, "unmount of a never-mounted driver succeeds");
 }
 
+// NULL for a string out-pointer means the caller does not want the string. The
+// documented code still comes back, and the process survives (#248).
+static void test_null_out_pointers(void) {
+    check(s3_stat(99, "/p", NULL) == 1, "a failed stat takes a NULL out-pointer");
+    check(s3_listdir(99, "/p", NULL) == 1, "a failed listdir takes a NULL out-pointer");
+
+    char *hash = NULL;
+    check(s3_checksum(99, "/p", "MD5", &hash, NULL) == 1, "a failed checksum takes a NULL error pointer");
+}
+
 static const stream_abi streams_abi = NETWORKFS_STREAM_ABI(s3);
 
 // Mounted round trip.
@@ -208,6 +218,10 @@ static void test_mounted_round_trip(void) {
     if (listing) s3_free(listing);
 
     capability_check_mounted(&capabilities_abi, id, (char *)path, check);
+    // The same pointers on a call that succeeds (#248).
+    check(s3_stat(id, (char *)path, NULL) == 0, "stat succeeds with a NULL out-pointer");
+    check(s3_listdir(id, "/", NULL) == 0, "listdir succeeds with a NULL out-pointer");
+    check(s3_checksum(id, (char *)path, "MD5", NULL, NULL) == 0, "checksum succeeds with NULL out-pointers");
 
     check(s3_remove(id, (char *)path) == 0, "remove succeeds");
     const char *streamed = "/cabi-s3-streamed.bin";
@@ -248,6 +262,7 @@ int main(void) {
     test_openfile_unmounted();
     test_writefile_unmounted();
     test_operations_unmounted();
+    test_null_out_pointers();
     test_free_contract_under_repetition();
     stream_check_unmounted(&streams_abi, check);
     test_mounted_round_trip();

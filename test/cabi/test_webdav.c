@@ -39,8 +39,8 @@ static int checks = 0;
 // EQUALITY, NOT "AT LEAST". A check added without moving the number is an
 // unreviewed change to what this file claims to prove, and it is exactly as
 // interesting as one removed. Raise it in the same commit that adds the check.
-#define EXPECTED_CHECKS_OFFLINE 71
-#define EXPECTED_CHECKS_MOUNTED 157
+#define EXPECTED_CHECKS_OFFLINE 73
+#define EXPECTED_CHECKS_MOUNTED 161
 
 static void check(int cond, const char *what) {
     checks++;
@@ -132,6 +132,13 @@ static void test_operations_unmounted(void) {
     // Every mount ID names its own driver, so an ID that was never mounted
     // names nothing, and unmounting it is an error (#66).
     check(webdav_unmount(99) != 0, "unmount of a never-mounted ID fails");
+}
+
+// NULL for a string out-pointer means the caller does not want the string. The
+// documented code still comes back, and the process survives (#248).
+static void test_null_out_pointers(void) {
+    check(webdav_stat(99, "/p", NULL) == 1, "a failed stat takes a NULL out-pointer");
+    check(webdav_listdir(99, "/p", NULL) == 1, "a failed listdir takes a NULL out-pointer");
 }
 
 // A download is all of the file or a failure, never a successful prefix (#64).
@@ -373,6 +380,9 @@ static void test_mounted_round_trip(void) {
     rename_over_check_mounted(webdav_rename_over, webdav_writefile, webdav_openfile, webdav_free, id,
                               "/cabi-webdav-over-from.txt", "/cabi-webdav-over-to.txt", check);
     check(webdav_remove(id, "/cabi-webdav-over-to.txt") == 0, "remove of the replaced target succeeds");
+    // The same pointers on a call that succeeds (#248).
+    check(webdav_stat(id, (char *)path, NULL) == 0, "stat succeeds with a NULL out-pointer");
+    check(webdav_listdir(id, "/", NULL) == 0, "listdir succeeds with a NULL out-pointer");
 
     check(webdav_remove(id, (char *)path) == 0, "remove succeeds");
 
@@ -574,6 +584,7 @@ int main(void) {
     test_openfile_unmounted();
     test_writefile_unmounted();
     test_operations_unmounted();
+    test_null_out_pointers();
     test_same_revision();
     test_free_contract_under_repetition();
     test_download_fidelity();
