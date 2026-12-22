@@ -23,7 +23,7 @@
 # the floors are read out of the harness sources. What the numbers themselves
 # are worth was measured by running the harnesses both ways — 22 without a
 # config, 60 with, for a plain driver; 26 and 73 for SFTP; 65 and 143 for
-# WebDAV; 24 and 67 for S3; and 72 and 183 for the unified harness after its
+# WebDAV; 24 and 67 for S3; and 72 and 196 for the unified harness after its
 # capability checks — and recorded beside them in the C.
 #
 # Quiet on success: this tier's output is budgeted, so a check that passes
@@ -148,7 +148,7 @@ check_floors() { # HARNESS OFFLINE MOUNTED
 check_floors test_webdav.c 65 143
 check_floors test_sftp.c 26 73
 check_floors test_s3.c 24 67
-check_floors test_networkfs.c 72 183
+check_floors test_networkfs.c 72 196
 
 # --- CI reaches the harnesses at all. --------------------------------------
 #
