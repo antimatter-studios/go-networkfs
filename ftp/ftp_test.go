@@ -1150,3 +1150,28 @@ func checkReadAt(t *testing.T, ctx context.Context, d api.Driver, path, body str
 		t.Errorf("short tail = %q, want %q", got, body[12:])
 	}
 }
+
+// The password arrives through a Secret and the server accepts it, which it
+// does not for another value.
+func TestIntegrationMountWithSecrets(t *testing.T) {
+	host, port, err := net.SplitHostPort(startFTPServer(t).addr)
+	if err != nil {
+		t.Fatalf("split addr: %v", err)
+	}
+	config := map[string]string{"host": host, "port": port, "user": "admin", "root": "/"}
+	d := &FTPDriver{}
+	if err := api.MountWithSecrets(context.Background(), d, config, api.Secrets{"pass": api.NewMemorySecret([]byte("wrong"))}); err == nil {
+		_ = d.Unmount(context.Background())
+		t.Fatal("a wrong secret was accepted")
+	}
+	secrets := api.Secrets{"pass": api.NewMemorySecret([]byte("admin"))}
+	if err := api.MountWithSecrets(context.Background(), d, config, secrets); err != nil {
+		t.Fatalf("MountWithSecrets: %v", err)
+	}
+	t.Cleanup(func() { _ = d.Unmount(context.Background()) })
+	// The mount outlives the caller's secret.
+	secrets.Zero()
+	if _, err := d.ListDir(context.Background(), "/"); err != nil {
+		t.Errorf("ListDir after the secret was wiped: %v", err)
+	}
+}
