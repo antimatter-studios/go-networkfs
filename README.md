@@ -323,7 +323,7 @@ when they should land, not by theme.
 **P5 — packaging**
 - [x] Tag-triggered release workflow producing `darwin-universal`,
       `linux-{amd64,arm64}`, `windows-amd64` archives + `.h` files
-- [ ] iOS `.xcframework` + Android `.aar` artefacts
+- [x] iOS `.xcframework` + Android `.aar` artefacts, on the same release
 
 **P6 — observability**
 - [x] Structured logging through `api.WithLogger` (`log/slog`, Go callers)
@@ -493,8 +493,30 @@ where `<name>` is `networkfs` or a driver:
 | Linux arm64 (glibc) | `lib<name>-linux-arm64.a` | `lib<name>-linux-arm64.h` |
 | Windows x86-64 (MinGW-w64) | `lib<name>-windows-amd64.a` | `lib<name>-windows-amd64.h` |
 
-A release holds all 72 files or is not published. `chore release:build --
-<platform>` builds one platform's into `build/release/`.
+The same release carries `libnetworkfs`, which holds every driver, for mobile:
+
+| File | Contents | Runs on |
+|---|---|---|
+| `networkfs.xcframework.zip` | a static library for `ios-arm64`, `ios-arm64-simulator` and `ios-x86_64-simulator`, with the header and a `NetworkFS` module map | iOS 15 or later |
+| `networkfs.aar` | `libnetworkfs.so` for `arm64-v8a`, `armeabi-v7a` and `x86_64`, each with its header | Android 7 (API 24) or later |
+
+- **iOS:** unzip the framework and add it to the target. From Swift,
+  `import NetworkFS`; the module map links the system libraries it needs. From
+  C, include `libnetworkfs.h` and link `CoreFoundation`, `Security` and
+  `-lresolv`. The two simulator slices are one file of two architectures, in
+  `ios-arm64_x86_64-simulator`, because that is the only way an `.xcframework`
+  holds them.
+- **Android:** the archive is a [Prefab](https://google.github.io/prefab/)
+  package for native code. With `buildFeatures { prefab true }`, CMake finds it
+  by `find_package(networkfs REQUIRED CONFIG)` and links
+  `networkfs::networkfs`. It has no Java or Kotlin classes.
+
+A release holds all 72 archives and headers and both mobile files, or is not
+published. `chore release:build -- <platform>` builds one platform's into
+`build/release/`. `chore release:mobile -- ios` (on a Mac with Xcode) or
+`-- android` (with `ANDROID_NDK_HOME` set) builds a mobile file into
+`build/mobile/`, and `chore test:mobile` with the same argument links a small
+C program against every slice or ABI in it.
 
 `networkfs_mount` return codes: `0` success, `1` unknown driver type,
 `2` mount failed, `-1` invalid JSON. `networkfs_get_stats` returns

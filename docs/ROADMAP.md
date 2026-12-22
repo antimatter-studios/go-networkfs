@@ -313,15 +313,22 @@ archives and their generated headers to the tag's GitHub release:
 The release is published only after every platform has built and the whole
 set of 72 files has been checked and uploaded; anything less stays a draft.
 
-### 25. iOS / Android targets · L
-For mobile consumers, produce:
+### 25. iOS / Android targets · L · ✅ done
+The release of §24 also carries the combined `libnetworkfs` for mobile, under
+the same all-or-nothing rule:
 
-- an `.xcframework` containing static archives for
-  `ios-arm64`, `ios-arm64-simulator`, `ios-x86_64-simulator`
-- Android `.aar` via `gomobile bind` or a raw `.so` per ABI
-  (`arm64-v8a`, `armeabi-v7a`, `x86_64`)
+- `networkfs.xcframework.zip`: static archives for `ios-arm64`,
+  `ios-arm64-simulator` and `ios-x86_64-simulator`, the two simulator slices
+  `lipo`-merged because an `.xcframework` holds one library per platform.
+- `networkfs.aar`: a `.so` per ABI (`arm64-v8a`, `armeabi-v7a`, `x86_64`) in a
+  Prefab package, so CMake consumers get the C header and the library.
 
-Hooked into the same release workflow.
+Not `gomobile bind`: it would generate a second API over Go types, where these
+carry the C ABI every other platform has. One library rather than nine,
+because each would bring its own Go runtime into the application.
+
+`ci.yml` builds both, iOS in `test-macos` and Android in `mobile-android`,
+and links a C program against each slice and ABI.
 
 ### 26. Semver + CHANGELOG · S
 Start tagging `v0.1.0` now while the API is still fluid; bump minor on

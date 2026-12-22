@@ -750,12 +750,29 @@ tasks:
     cmds: ['scripts/release-archives.sh build {{.CLI_ARGS}} build/release']
 
   release:check:
-    desc: Fail unless build/release holds every archive and header of a release
-    cmds: ['scripts/release-archives.sh check build/release']
+    desc: Fail unless build/release and build/mobile hold every file of a release
+    cmds:
+      - scripts/release-archives.sh check build/release
+      - scripts/release-mobile.sh check build/mobile
 
   release:publish:
-    desc: "Attach build/release to a tag's GitHub release and publish it (release.yml runs this)"
-    cmds: ['scripts/release-archives.sh publish {{.CLI_ARGS}} build/release']
+    desc: "Attach build/release and build/mobile to a tag's GitHub release and publish it (release.yml runs this)"
+    cmds: ['scripts/release-archives.sh publish {{.CLI_ARGS}} build/release build/mobile']
+
+  release:mobile:
+    desc: "One mobile file of a release into build/mobile (ios needs Xcode, android needs ANDROID_NDK_HOME)"
+    cmds: ['scripts/release-mobile.sh build {{.CLI_ARGS}} build/mobile']
+
+  test:mobile:
+    desc: "A minimal C program links against build/mobile's ios or android file, for every slice or ABI"
+    cmds:
+      - |
+        case "{{.CLI_ARGS}}" in
+          ios) file=networkfs.xcframework.zip ;;
+          android) file=networkfs.aar ;;
+          *) echo "usage: chore test:mobile -- ios|android" >&2; exit 2 ;;
+        esac
+        scripts/link-mobile.sh "{{.CLI_ARGS}}" "build/mobile/$file"
 
   tui:
     desc: Build the bubbletea TUI binary into OUT
