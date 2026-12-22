@@ -23,12 +23,14 @@ type driver struct {
 	Checksum    bool // _checksum
 	Symlinks    bool // _readlink, _symlink
 	StatFS      bool // _statfs
+	RenameOver  bool // _rename_over
+	Thumbnails  bool // _get_thumbnail
 	Conditional bool // the *_if exports and _same_revision
 }
 
 // NeedsErrors reports whether main.go tells one error from another.
 func (d driver) NeedsErrors() bool {
-	return d.Checksum || d.Symlinks || d.StatFS || d.Conditional
+	return d.Checksum || d.Symlinks || d.StatFS || d.RenameOver || d.Conditional
 }
 
 // drivers is every per-driver archive.
@@ -41,10 +43,11 @@ var drivers = []driver{
 	},
 	{
 		Name: "sftp", Title: "SFTP", Type: "SFTPDriver",
-		Config:    `{"host":"...","port":"22","user":"...","pass":"...","root":"/","use_ssh_agent":"false"}`,
-		SecretKey: "pass",
-		Symlinks:  true,
-		StatFS:    true,
+		Config:     `{"host":"...","port":"22","user":"...","pass":"...","root":"/","use_ssh_agent":"false"}`,
+		SecretKey:  "pass",
+		Symlinks:   true,
+		StatFS:     true,
+		RenameOver: true,
 	},
 	{
 		Name: "smb", Title: "SMB", Type: "SMBDriver",
@@ -53,9 +56,10 @@ var drivers = []driver{
 	},
 	{
 		Name: "dropbox", Title: "Dropbox", Type: "DropboxDriver",
-		Config:    `{"access_token":"..."}`,
-		SecretKey: "refresh_token",
-		Checksum:  true,
+		Config:     `{"access_token":"..."}`,
+		SecretKey:  "refresh_token",
+		Thumbnails: true,
+		Checksum:   true,
 	},
 	{
 		Name: "webdav", Title: "WebDAV", Type: "WebDAVDriver",
@@ -63,11 +67,13 @@ var drivers = []driver{
 		SecretKey:   "pass",
 		MountTable:  true,
 		Conditional: true,
+		RenameOver:  true,
 	},
 	{
 		Name: "gdrive", Title: "Google Drive", Type: "GDriveDriver",
-		Config:    `{"client_id":"...","client_secret":"...","refresh_token":"...","access_token":"..."}`,
-		SecretKey: "client_secret",
+		Config:     `{"client_id":"...","client_secret":"...","refresh_token":"...","access_token":"..."}`,
+		SecretKey:  "client_secret",
+		Thumbnails: true,
 	},
 	{
 		Name: "s3", Title: "S3", Type: "S3Driver",
@@ -80,5 +86,6 @@ var drivers = []driver{
 		Config:      `{"client_id":"...","client_secret":"...","refresh_token":"..."}`,
 		ConfigNotes: []string{"client_secret may be empty for PKCE public clients."},
 		SecretKey:   "refresh_token",
+		Thumbnails:  true,
 	},
 }
