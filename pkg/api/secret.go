@@ -3,55 +3,140 @@ package api
 import (
 	"context"
 	"errors"
+	"fmt"
+	"io"
+	"maps"
+	"sync"
 )
 
-// The declarations the tests compile against. Nothing here works yet.
-
-var errSecretsUnimplemented = errors.New("secrets are not implemented")
-
-// ErrInvalidSecret reports a secret that cannot be used.
+// ErrInvalidSecret reports a secret a mount cannot use: one that is nil or
+// empty, as a wiped one is, one without a config key, or one whose key is
+// also in the config.
 var ErrInvalidSecret = errors.New("invalid secret")
 
-// Secret is a credential.
+// Secret is a credential its holder can wipe. A host implements it over its
+// own credential store, or uses MemorySecret.
+//
+// Wiping has limits. Reveal returns a Go string, which is immutable: neither
+// it nor any copy of it can be overwritten, and it lasts until the garbage
+// collector reuses its memory. The drivers' protocol libraries take strings
+// and keep them for as long as the mount lives, some of them to reconnect. So
+// Zero ends the secret's own copy and no other.
 type Secret interface {
+	// Reveal returns the credential, or "" once it has been wiped. Call it as
+	// late as possible and do not keep the result.
 	Reveal() string
+	// Zero wipes the credential. It may be called more than once.
 	Zero()
 }
 
-// Secrets maps config keys to credentials.
+// Secrets maps a driver's config keys, such as "pass" or "refresh_token", to
+// the credentials that belong under them.
 type Secrets map[string]Secret
 
-// Zero does nothing yet.
-func (s Secrets) Zero() {}
+// Zero wipes every secret in s.
+func (s Secrets) Zero() {
+	for _, secret := range s {
+		if secret != nil {
+			secret.Zero()
+		}
+	}
+}
 
-// MemorySecret is a Secret held in memory.
-type MemorySecret struct{ value []byte }
+// MemorySecret is a Secret held in a byte slice, which Zero overwrites. It is
+// safe for concurrent use, and formatting it prints no part of the value.
+type MemorySecret struct {
+	mu    sync.Mutex
+	value []byte
+}
 
-// NewMemorySecret returns a secret over value.
+// NewMemorySecret returns a secret that takes ownership of value: it is not
+// copied, so that Zero wipes the caller's bytes too, and the caller must not
+// change it afterwards. A value converted from a string leaves that string
+// behind.
 func NewMemorySecret(value []byte) *MemorySecret { return &MemorySecret{value: value} }
 
-// Reveal returns the value.
-func (s *MemorySecret) Reveal() string { return string(s.value) }
+// Reveal implements Secret.
+func (s *MemorySecret) Reveal() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return string(s.value)
+}
 
-// Zero does nothing yet.
-func (s *MemorySecret) Zero() {}
+// Zero implements Secret by overwriting the backing bytes.
+func (s *MemorySecret) Zero() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	clear(s.value)
+	s.value = nil
+}
 
-// SecretStore is a host's credential store.
+// Format implements fmt.Formatter, so that no verb prints the value.
+func (s *MemorySecret) Format(f fmt.State, _ rune) { _, _ = io.WriteString(f, "[secret]") }
+
+// SecretStore is what a host's credential store implements to supply mounts:
+// a system keychain, a vault, or a map in a test. This package includes no
+// platform's store.
 type SecretStore interface {
+	// LookupSecret returns the secret stored under name. Each call returns a
+	// secret of its own, which the caller wipes.
 	LookupSecret(ctx context.Context, name string) (Secret, error)
 }
 
-// LoadSecrets is not implemented yet.
-func LoadSecrets(context.Context, SecretStore, map[string]string) (Secrets, error) {
-	return nil, errSecretsUnimplemented
+// LoadSecrets looks up the secrets of one mount. names maps each config key to
+// the name its credential has in store. When a lookup fails, those already
+// loaded are wiped. The caller wipes the result once the mount has returned.
+func LoadSecrets(ctx context.Context, store SecretStore, names map[string]string) (Secrets, error) {
+	secrets := make(Secrets, len(names))
+	for key, name := range names {
+		secret, err := store.LookupSecret(ctx, name)
+		if err != nil {
+			secrets.Zero()
+			return nil, fmt.Errorf("look up the secret for %q: %w", key, err)
+		}
+		secrets[key] = secret
+	}
+	return secrets, nil
 }
 
-// MountWithSecrets is not implemented yet.
-func MountWithSecrets(context.Context, Driver, map[string]string, Secrets) error {
-	return errSecretsUnimplemented
+// WithSecrets calls use with a copy of config that also holds secrets, and
+// takes them out of the copy when use returns. use must not keep the map.
+// config is not changed, and secrets are not wiped: they stay the caller's.
+func WithSecrets(config map[string]string, secrets Secrets, use func(config map[string]string) error) error {
+	merged := make(map[string]string, len(config)+len(secrets))
+	maps.Copy(merged, config)
+	defer clear(merged)
+	for key, secret := range secrets {
+		if key == "" {
+			return fmt.Errorf("%w: it has no config key", ErrInvalidSecret)
+		}
+		if _, ok := config[key]; ok {
+			return fmt.Errorf("%w: %q is also in the config", ErrInvalidSecret, key)
+		}
+		if secret == nil {
+			return fmt.Errorf("%w: %q is nil", ErrInvalidSecret, key)
+		}
+		value := secret.Reveal()
+		if value == "" {
+			return fmt.Errorf("%w: %q is empty or was wiped", ErrInvalidSecret, key)
+		}
+		merged[key] = value
+	}
+	return use(merged)
 }
 
-// MountWithSecrets is not implemented yet.
-func (m *MountManager) MountWithSecrets(context.Context, int, int, map[string]string, Secrets) error {
-	return errSecretsUnimplemented
+// MountWithSecrets mounts driver with config and secrets, for any driver. The
+// caller may wipe the secrets as soon as it returns.
+func MountWithSecrets(ctx context.Context, driver Driver, config map[string]string, secrets Secrets) error {
+	return WithSecrets(config, secrets, func(merged map[string]string) error {
+		return driver.Mount(ctx, merged)
+	})
+}
+
+// MountWithSecrets is Mount with credentials supplied apart from config. The
+// caller may wipe the secrets as soon as it returns.
+func (m *MountManager) MountWithSecrets(ctx context.Context, mountID, driverType int, config map[string]string, secrets Secrets) error {
+	return WithSecrets(config, secrets, func(merged map[string]string) error {
+		return m.Mount(ctx, mountID, driverType, merged)
+	})
 }

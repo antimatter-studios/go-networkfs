@@ -1,7 +1,8 @@
 // cmd/networkfs/main.go - Unified C library exports for all drivers
 //
 // Builds as: go build -buildmode=c-archive -o libnetworkfs.a ./cmd/networkfs
-// Exports: networkfs_version, networkfs_mount, networkfs_unmount,
+// Exports: networkfs_version, networkfs_mount,
+// networkfs_mount_secrets, networkfs_unmount,
 // networkfs_stat, networkfs_listdir, networkfs_openfile, networkfs_writefile,
 // networkfs_mkdir, networkfs_remove, networkfs_rename, networkfs_writefile_if,
 // networkfs_writefile_if_revision, networkfs_remove_if, networkfs_rename_if,
@@ -187,6 +188,11 @@ func networkfs_mount(mountID C.int, driverType C.int, configJSON *C.char, outErr
 		setOutString(outErr, "invalid config JSON: "+err.Error())
 		return -1
 	}
+	return mountConfig(mountID, driverType, config, nil, outErr)
+}
+
+// mountConfig is a mount once its arguments are read. outErr may be nil.
+func mountConfig(mountID, driverType C.int, config map[string]string, secrets api.Secrets, outErr **C.char) C.int {
 	if v := config["deadline_ms"]; v != "" {
 		if ms, err := strconv.Atoi(v); err == nil && ms >= 0 {
 			deadlineMu.Lock()
@@ -196,15 +202,11 @@ func networkfs_mount(mountID C.int, driverType C.int, configJSON *C.char, outErr
 	}
 	ctx, cancel := callContext(int(mountID))
 	defer cancel()
-	if err := manager.Mount(ctx, int(mountID), int(driverType), config); err != nil {
-		if err == api.ErrUnknownDriverType {
-			setOutString(outErr, fmt.Sprintf("unknown driver type: %d", int(driverType)))
-			return 1
-		}
-		setOutString(outErr, err.Error())
-		return 2
+	err := manager.MountWithSecrets(ctx, int(mountID), int(driverType), config, secrets)
+	if errors.Is(err, api.ErrUnknownDriverType) {
+		return secretsResult(outErr, fmt.Errorf("unknown driver type: %d", int(driverType)), 1)
 	}
-	return 0
+	return secretsResult(outErr, err, 2)
 }
 
 //export networkfs_unmount
