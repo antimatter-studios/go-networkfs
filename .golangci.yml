@@ -32,6 +32,9 @@ linters:
       checks: ["SA*"]
 
   exclusions:
+    # The C wrappers are generated (hack/genabi) and are this repository's own
+    # code: by default they would stop being linted.
+    generated: disable
     rules:
       # cgo //export functions legitimately live in package main and
       # don't need individual godoc comments above each one.
@@ -41,6 +44,8 @@ linters:
 formatters:
   enable:
     - gofmt
+  exclusions:
+    generated: disable
 
 issues:
   # Don't limit the issue count per linter — surface them all.
