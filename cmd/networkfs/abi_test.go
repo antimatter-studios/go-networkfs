@@ -298,3 +298,23 @@ func TestSymlinkOperationsOnUnknownMount(t *testing.T) {
 		}
 	})
 }
+
+func TestStatFSOperationsOnUnknownMount(t *testing.T) {
+	const unknown = 4242
+	path := stringToC("/")
+	defer networkfs_free(path)
+
+	outJSON := stringToC("")
+	networkfs_free(outJSON)
+	if rc := networkfs_statfs(unknown, path, &outJSON); int(rc) == 0 {
+		t.Error("statfs succeeded on an unknown mount")
+	}
+	if outJSON == nil {
+		t.Error("failed statfs wrote no error message")
+	} else {
+		defer networkfs_free(outJSON)
+		if !strings.Contains(stringFromC(outJSON), "mount not found") {
+			t.Errorf("message %q does not say the mount is missing", stringFromC(outJSON))
+		}
+	}
+}

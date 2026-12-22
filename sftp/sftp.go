@@ -462,6 +462,39 @@ func (d *SFTPDriver) symlink(target, linkPath string) error {
 	})
 }
 
+// statfs returns the space on the filesystem holding path, as the server
+// reports it through statvfs@openssh.com.
+func (d *SFTPDriver) statfs(path string) (api.FSInfo, error) {
+	m, release := d.mounts.Acquire()
+	if m == nil {
+		return api.FSInfo{}, api.ErrNotConnected
+	}
+	defer release()
+
+	absPath := m.rootPath + path
+	var info api.FSInfo
+
+	err := m.withReconnect(func(client *sftp.Client) error {
+		vfs, err := client.StatVFS(absPath)
+		if err != nil {
+			return err
+		}
+		info = api.FSInfo{
+			Total:     vfs.TotalSpace(),
+			Free:      vfs.FreeSpace(),
+			Available: vfs.Frsize * vfs.Bavail,
+		}
+		if info.Total >= info.Free {
+			info.Used = info.Total - info.Free
+		}
+		return nil
+	})
+	if err != nil {
+		return api.FSInfo{}, err
+	}
+	return info, nil
+}
+
 // Rename moves/renames a file
 func (d *SFTPDriver) rename(oldPath, newPath string) error {
 	m, release := d.mounts.Acquire()
@@ -537,4 +570,9 @@ func (d *SFTPDriver) Readlink(ctx context.Context, path string) (string, error) 
 // Symlink implements api.Symlinker.
 func (d *SFTPDriver) Symlink(ctx context.Context, target, linkPath string) error {
 	return api.AwaitErr(ctx, func() error { return d.symlink(target, linkPath) })
+}
+
+// StatFS implements api.StatFSer.
+func (d *SFTPDriver) StatFS(ctx context.Context, path string) (api.FSInfo, error) {
+	return api.Await(ctx, func() (api.FSInfo, error) { return d.statfs(path) })
 }

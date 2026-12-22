@@ -30,13 +30,13 @@ static int checks = 0;
 // TWO NUMBERS, because a skip is right on a laptop with no servers up and
 // wrong in the job whose whole reason for existing is that the servers are
 // there. Without CABI_CONFIG the mounted round trip does not run and 23
-// checks is the honest total; with it, all 52 must.
+// checks is the honest total; with it, all 58 must.
 //
 // EQUALITY, NOT "AT LEAST". A check added without moving the number is an
 // unreviewed change to what this file claims to prove, and it is exactly as
 // interesting as one removed. Raise it in the same commit that adds the check.
-#define EXPECTED_CHECKS_OFFLINE 23
-#define EXPECTED_CHECKS_MOUNTED 52
+#define EXPECTED_CHECKS_OFFLINE 24
+#define EXPECTED_CHECKS_MOUNTED 58
 
 static void check(int cond, const char *what) {
     checks++;
@@ -44,6 +44,14 @@ static void check(int cond, const char *what) {
         failures++;
         fprintf(stderr, "FAIL: %s\n", what);
     }
+}
+
+static unsigned long long json_u64(const char *json, const char *key) {
+    char pat[64];
+    snprintf(pat, sizeof pat, "\"%s\":", key);
+    const char *p = strstr(json, pat);
+    if (!p) return 0;
+    return strtoull(p + strlen(pat), NULL, 10);
 }
 
 static void test_version(void) {
@@ -112,6 +120,9 @@ static void test_operations_unmounted(void) {
     if (err) { sftp_free(err); err = NULL; }
     check(sftp_symlink(99, "target", "/p", &err) != 0, "symlink while unmounted fails");
     if (err) { sftp_free(err); err = NULL; }
+
+    check(sftp_statfs(99, "/", &out) != 0, "statfs while unmounted fails");
+    if (out) { sftp_free(out); out = NULL; }
 
     // Unmount is idempotent by design: tearing down what was never set up is
     // not an error.
@@ -194,6 +205,20 @@ static void test_mounted_round_trip(void) {
           "readlink returns the target");
     if (link_target) sftp_free(link_target);
     check(sftp_remove(id, (char *)"/cabi-sftp-link") == 0, "remove of a symlink succeeds");
+
+    char *stats = NULL;
+    check(sftp_statfs(id, "/", &stats) == 0, "statfs succeeds");
+    if (stats) {
+        unsigned long long total = json_u64(stats, "total");
+        unsigned long long free = json_u64(stats, "free");
+        unsigned long long used = json_u64(stats, "used");
+        unsigned long long available = json_u64(stats, "available");
+        check(total > 0, "statfs reports a positive total");
+        check(free <= total, "statfs free fits in total");
+        check(available <= free, "statfs available fits in free");
+        check(used == total - free, "statfs used is total minus free");
+        sftp_free(stats);
+    }
 
     check(sftp_remove(id, (char *)path) == 0, "remove succeeds");
     const char *streamed = "/cabi-sftp-streamed.bin";

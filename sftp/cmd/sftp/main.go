@@ -3,7 +3,7 @@
 // Builds as: go build -buildmode=c-archive -o libsftp.a ./sftp/cmd/sftp
 // Exports: sftp_version, sftp_mount, sftp_unmount, sftp_stat, sftp_listdir,
 // sftp_openfile, sftp_writefile, sftp_mkdir, sftp_remove, sftp_rename,
-// sftp_readlink, sftp_symlink, sftp_free.
+// sftp_readlink, sftp_symlink, sftp_statfs, sftp_free.
 //
 // NOTE: cgo marshaling helpers (StringFromC, JSONToC, SetOutString, …)
 // are intentionally inlined here rather than imported from
@@ -290,8 +290,31 @@ func sftp_symlink(mountID C.int, target *C.char, linkPath *C.char, outErr **C.ch
 	return 0
 }
 
+// Returns JSON of api.FSInfo for the filesystem holding path (caller must
+// free with sftp_free). On non-zero return, *outJSON carries a message to
+// free with sftp_free. Returns 0 on success, 1 on failure, 2 when the
+// driver does not support free-space queries, and 4 when the context
+// deadline expired.
+//
+//export sftp_statfs
+func sftp_statfs(mountID C.int, path *C.char, outJSON **C.char) C.int {
+	if outJSON != nil {
+		*outJSON = nil
+	}
+	info, err := api.StatFS(context.Background(), driver, stringFromC(path))
+	if err != nil {
+		setOutString(outJSON, err.Error())
+		if errors.Is(err, api.ErrNotSupported) {
+			return 2
+		}
+		return 1
+	}
+	*outJSON = jsonToC(info)
+	return 0
+}
+
 // Frees memory allocated by sftp_stat, sftp_listdir, sftp_openfile,
-// sftp_writefile, sftp_readlink, sftp_version. Safe to call with NULL.
+// sftp_writefile, sftp_readlink, sftp_statfs, sftp_version. Safe to call with NULL.
 //
 //export sftp_free
 func sftp_free(ptr *C.char) {

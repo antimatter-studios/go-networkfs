@@ -6,7 +6,7 @@
 // networkfs_mkdir, networkfs_remove, networkfs_rename, networkfs_writefile_if,
 // networkfs_writefile_if_revision, networkfs_remove_if, networkfs_rename_if,
 // networkfs_same_revision, networkfs_readlink, networkfs_symlink,
-// networkfs_get_thumbnail, networkfs_free.
+// networkfs_statfs, networkfs_get_thumbnail, networkfs_free.
 //
 // Unlike the per-driver libraries (libftp.a, libsftp.a, etc.), this archive
 // links every registered driver and dispatches by driver_type at mount time.
@@ -574,6 +574,40 @@ func networkfs_symlink(mountID C.int, target *C.char, linkPath *C.char, outErr *
 		}
 		return contextStatus(err)
 	}
+	return 0
+}
+
+// Returns JSON of api.FSInfo for the filesystem holding path (caller must
+// free with networkfs_free). On non-zero return, *outJSON carries a
+// message to free with networkfs_free:
+//
+//	0  success
+//	1  failure: bad arguments, unmounted ID, or a transport/server error
+//	2  the driver does not support free-space queries; nothing was sent
+//	4  the context deadline expired
+//
+//export networkfs_statfs
+func networkfs_statfs(mountID C.int, path *C.char, outJSON **C.char) C.int {
+	if outJSON != nil {
+		*outJSON = nil
+	}
+	driver, release, ok := manager.Acquire(int(mountID))
+	if !ok {
+		setOutString(outJSON, "mount not found")
+		return 1
+	}
+	defer release()
+	ctx, cancel := callContext(int(mountID))
+	defer cancel()
+	info, err := api.StatFS(ctx, driver, stringFromC(path))
+	if err != nil {
+		setOutString(outJSON, err.Error())
+		if errors.Is(err, api.ErrNotSupported) {
+			return 2
+		}
+		return contextStatus(err)
+	}
+	*outJSON = jsonToC(info)
 	return 0
 }
 

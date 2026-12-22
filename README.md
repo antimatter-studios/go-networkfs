@@ -40,6 +40,12 @@ All drivers implement `Mount`, `Unmount`, `Stat`, `ListDir`, `OpenFile`,
   server. The other drivers don't implement these capabilities, and
   `api.Readlink`/`api.Symlink` (and the C ABI) return
   `api.ErrNotSupported` without attempting the operation.
+- **`StatFSer`** — SFTP. `StatFS` returns an `api.FSInfo` with the
+  filesystem's total, free, used and available bytes from the server's
+  `statvfs@openssh.com` extension: used is total minus free, and available
+  is the space a non-root caller may use. The other drivers don't implement
+  this capability, and `api.StatFS` (and the C ABI) return
+  `api.ErrNotSupported` without sending anything.
 - **`StatsProvider`** — every driver. HTTP-based drivers (Dropbox /
   GDrive / OneDrive / WebDAV / S3) wire the shared `CountingTransport`
   into their `*http.Client`. Socket-based drivers (FTP / SFTP / SMB)
@@ -159,10 +165,12 @@ mount stays usable for later calls. The C ABI creates a context per call: set
   mount. ROADMAP §12.
 - **GDrive integration tests** against a fake — only unit tests on pure
   helpers. ROADMAP §11.
-- **Free-space queries, checksums, atomic
-  rename-into-place** — none of these are exposed (ROADMAP §P7).
+- **Checksums, atomic rename-into-place** — none of these are exposed
+  (ROADMAP §P7).
 - **Symlinks outside SFTP** — only SFTP implements `Readlinker` /
   `Symlinker` today; other drivers return `api.ErrNotSupported`.
+- **Free-space queries outside SFTP** — only SFTP implements `StatFSer`
+  today; other drivers return `api.ErrNotSupported`.
 - **Credential storage** — passwords go through `map[string]string`,
   no `Secret` wrapping. ROADMAP §16.
 
@@ -246,6 +254,8 @@ when they should land, not by theme.
 - [ ] `StatFS(mountID) (FSInfo, error)` for free-space queries
 - [x] `Readlink`/`Symlink` on SFTP with an `ErrNotSupported` path for
       drivers that can't
+- [x] `StatFS(path)` returning `FSInfo` via `StatFSer` on SFTP, with an
+      `ErrNotSupported` path for drivers that can't
 - [ ] `Checksum(path, algo)`, `RenameOver`
 
 ## Changelog
@@ -689,7 +699,7 @@ void ftp_free(char* ptr);
 
 Swap `ftp` for `sftp`, `smb`, `dropbox`, `webdav`, `gdrive`, `s3`, or
 `onedrive` — same symbol shape per driver. The SFTP archive additionally
-exports `sftp_readlink` and `sftp_symlink`.
+exports `sftp_readlink`, `sftp_symlink` and `sftp_statfs`.
 
 Combined dispatcher — one archive routes to any driver by `driver_type`:
 
@@ -712,6 +722,7 @@ int  networkfs_remove(int mount_id, const char* path);
 int  networkfs_rename(int mount_id, const char* old_path, const char* new_path);
 int  networkfs_readlink(int mount_id, const char* path, char** out_target, char** out_err);
 int  networkfs_symlink(int mount_id, const char* target, const char* link_path, char** out_err);
+int  networkfs_statfs(int mount_id, const char* path, char** out_json);
 int  networkfs_get_thumbnail(int mount_id, const char* path, int size_px, ByteSlice* out);
 int  networkfs_get_stats(int32_t mount_id, char** out_json);
 int  networkfs_drivers(char** out_json);
@@ -732,6 +743,14 @@ a server error), `2` when the driver does not implement `Readlinker` /
 context deadline expired. On a non-zero return, `*out_target` is `NULL`
 and `*out_err` is a message to free with `networkfs_free`. SFTP implements
 both capabilities; every other driver returns `2`.
+
+`networkfs_statfs` writes `{"total":…,"free":…,"used":…,"available":…}`
+(in bytes) to `*out_json` (free it with `networkfs_free`). It returns `0`
+success, `1` failure (an unmounted ID or a server error), `2` when the
+driver does not implement `StatFSer` (nothing was sent), or `4` when the
+context deadline expired. On a non-zero return, `*out_json` is a message
+to free with `networkfs_free`. SFTP implements `StatFSer`; every other
+driver returns `2`.
 
 In a Swift package, drop the `.a` and `.h` into a binary target and
 declare a bridging header:

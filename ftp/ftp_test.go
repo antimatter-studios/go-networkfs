@@ -1046,3 +1046,15 @@ func TestIntegrationSymlinkUnsupported(t *testing.T) {
 		t.Errorf("FTP created a link despite refusing: %v", err)
 	}
 }
+
+func TestIntegrationStatFSUnsupported(t *testing.T) {
+	ft := startFTPServer(t)
+	d := mount(t, ft)
+
+	if _, ok := any(d).(api.StatFSer); ok {
+		t.Error("FTPDriver unexpectedly implements api.StatFSer")
+	}
+	if _, err := api.StatFS(context.Background(), d, "/"); !errors.Is(err, api.ErrNotSupported) {
+		t.Errorf("StatFS on FTP = %v, want ErrNotSupported", err)
+	}
+}

@@ -330,7 +330,13 @@ when a consumer actually needs them.
   `sftp_readlink`/`sftp_symlink`) with return code `2` for a driver without
   the capability. WebDAV doesn't support symlinks; FTP's `SITE SYMLINK` is
   not exposed.
-- **Free space / quota** — `StatFS(mountID) (FSInfo, error)`.
+- **Free space / quota** · DONE — optional `api.StatFSer` returning
+  `api.FSInfo` (total, free, used and available bytes); `api.StatFS(path)`
+  returns `api.ErrNotSupported` without attempting anything for drivers
+  that don't implement it. SFTP implements it through the server's
+  `statvfs@openssh.com` extension, and the C ABI exports
+  `networkfs_statfs`/`sftp_statfs` with return code `2` for a driver
+  without the capability.
 - **Recursive Walk** — a free function on top of the interface, not a
   driver method; `filepath.WalkDir` equivalent.
 - **Glob** / **search** — same: free function.
