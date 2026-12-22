@@ -15,6 +15,7 @@
 #include <string.h>
 
 #include "libonedrive.h"
+#include "capability_check.h"
 #include "secrets_check.h"
 #include "stream_check.h"
 
@@ -36,8 +37,8 @@ static int checks = 0;
 // EQUALITY, NOT "AT LEAST". A check added without moving the number is an
 // unreviewed change to what this file claims to prove, and it is exactly as
 // interesting as one removed. Raise it in the same commit that adds the check.
-#define EXPECTED_CHECKS_OFFLINE 26
-#define EXPECTED_CHECKS_MOUNTED 64
+#define EXPECTED_CHECKS_OFFLINE 27
+#define EXPECTED_CHECKS_MOUNTED 66
 
 static void check(int cond, const char *what) {
     checks++;
@@ -93,6 +94,13 @@ static void test_writefile_unmounted(void) {
           "writefile with an empty slice fails cleanly rather than dereferencing it");
 }
 
+static const capability_abi capabilities_abi = {
+    .get_stats = onedrive_get_stats,
+    .release = onedrive_free,
+    .get_thumbnail = onedrive_get_thumbnail,
+    .thumbnail = "thumbnail small /cabi-onedrive-roundtrip.txt",
+};
+
 static void test_operations_unmounted(void) {
     char *out = NULL;
 
@@ -105,6 +113,8 @@ static void test_operations_unmounted(void) {
     check(onedrive_mkdir(99, "/p") != 0, "mkdir while unmounted fails");
     check(onedrive_remove(99, "/p") != 0, "remove while unmounted fails");
     check(onedrive_rename(99, "/a", "/b") != 0, "rename while unmounted fails");
+
+    capability_check_unmounted(&capabilities_abi, 99, check);
 
     // Unmount is idempotent by design: tearing down what was never set up is
     // not an error.
@@ -175,6 +185,8 @@ static void test_mounted_round_trip(void) {
     char *listing = NULL;
     check(onedrive_listdir(id, "/", &listing) == 0, "listdir succeeds");
     if (listing) onedrive_free(listing);
+
+    capability_check_mounted(&capabilities_abi, id, (char *)path, check);
 
     check(onedrive_remove(id, (char *)path) == 0, "remove succeeds");
     const char *streamed = "/cabi-onedrive-streamed.bin";

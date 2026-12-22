@@ -15,6 +15,7 @@
 #include <string.h>
 
 #include "libwebdav.h"
+#include "capability_check.h"
 #include "secrets_check.h"
 #include "conditional_stream_check.h"
 #include "http_fixture.h"
@@ -38,8 +39,8 @@ static int checks = 0;
 // EQUALITY, NOT "AT LEAST". A check added without moving the number is an
 // unreviewed change to what this file claims to prove, and it is exactly as
 // interesting as one removed. Raise it in the same commit that adds the check.
-#define EXPECTED_CHECKS_OFFLINE 69
-#define EXPECTED_CHECKS_MOUNTED 147
+#define EXPECTED_CHECKS_OFFLINE 71
+#define EXPECTED_CHECKS_MOUNTED 157
 
 static void check(int cond, const char *what) {
     checks++;
@@ -95,6 +96,11 @@ static void test_writefile_unmounted(void) {
           "writefile with an empty slice fails cleanly rather than dereferencing it");
 }
 
+static const capability_abi capabilities_abi = {
+    .get_stats = webdav_get_stats,
+    .release = webdav_free,
+};
+
 static void test_operations_unmounted(void) {
     char *out = NULL;
 
@@ -119,6 +125,9 @@ static void test_operations_unmounted(void) {
           "writefile_if_revision while unmounted returns 1 and no revision");
     check(webdav_writefile_if_revision(99, "/p", data, "\"r\"", NULL) == 1,
           "writefile_if_revision takes a NULL revision out-pointer");
+
+    capability_check_unmounted(&capabilities_abi, 99, check);
+    rename_over_check_unmounted(webdav_rename_over, webdav_free, 99, check);
 
     // Every mount ID names its own driver, so an ID that was never mounted
     // names nothing, and unmounting it is an error (#66).
@@ -359,6 +368,11 @@ static void test_mounted_round_trip(void) {
     char *listing = NULL;
     check(webdav_listdir(id, "/", &listing) == 0, "listdir succeeds");
     if (listing) webdav_free(listing);
+
+    capability_check_mounted(&capabilities_abi, id, (char *)path, check);
+    rename_over_check_mounted(webdav_rename_over, webdav_writefile, webdav_openfile, webdav_free, id,
+                              "/cabi-webdav-over-from.txt", "/cabi-webdav-over-to.txt", check);
+    check(webdav_remove(id, "/cabi-webdav-over-to.txt") == 0, "remove of the replaced target succeeds");
 
     check(webdav_remove(id, (char *)path) == 0, "remove succeeds");
 

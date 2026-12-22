@@ -15,6 +15,7 @@
 #include <string.h>
 
 #include "libs3.h"
+#include "capability_check.h"
 #include "secrets_check.h"
 #include "stream_check.h"
 
@@ -36,8 +37,8 @@ static int checks = 0;
 // EQUALITY, NOT "AT LEAST". A check added without moving the number is an
 // unreviewed change to what this file claims to prove, and it is exactly as
 // interesting as one removed. Raise it in the same commit that adds the check.
-#define EXPECTED_CHECKS_OFFLINE 28
-#define EXPECTED_CHECKS_MOUNTED 71
+#define EXPECTED_CHECKS_OFFLINE 29
+#define EXPECTED_CHECKS_MOUNTED 73
 
 static void check(int cond, const char *what) {
     checks++;
@@ -93,6 +94,12 @@ static void test_writefile_unmounted(void) {
           "writefile with an empty slice fails cleanly rather than dereferencing it");
 }
 
+static const capability_abi capabilities_abi = {
+    .get_stats = s3_get_stats,
+    .release = s3_free,
+    .checksum = s3_checksum,
+};
+
 static void test_operations_unmounted(void) {
     char *out = NULL;
 
@@ -111,6 +118,8 @@ static void test_operations_unmounted(void) {
     check(s3_checksum(99, "/p", "MD5", &hash, &cerr) != 0, "checksum while unmounted fails");
     check(cerr != NULL, "a failed checksum writes an error message");
     if (cerr) s3_free(cerr);
+
+    capability_check_unmounted(&capabilities_abi, 99, check);
 
     // Unmount is idempotent by design: tearing down what was never set up is
     // not an error.
@@ -197,6 +206,8 @@ static void test_mounted_round_trip(void) {
     char *listing = NULL;
     check(s3_listdir(id, "/", &listing) == 0, "listdir succeeds");
     if (listing) s3_free(listing);
+
+    capability_check_mounted(&capabilities_abi, id, (char *)path, check);
 
     check(s3_remove(id, (char *)path) == 0, "remove succeeds");
     const char *streamed = "/cabi-s3-streamed.bin";
