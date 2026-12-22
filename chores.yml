@@ -185,6 +185,8 @@ chore_min_version: 0.6.0
 #                                                    budget is for
 #     smb           2 /     130       20 /   2,000   two packages
 #     s3            2 /     127       20 /   2,000   two packages
+#     secretservice 1 /      74       20 /   2,000   one package. Measured on a
+#                                                    Linux host on 2026-12-22
 #     cabi          9 /    ~300       30 /   3,000   DERIVED, not measured: no
 #                                                    CI job runs this tier on
 #                                                    its own, but `suite` runs
