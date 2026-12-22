@@ -15,6 +15,7 @@
 #include <string.h>
 
 #include "libftp.h"
+#include "secrets_check.h"
 #include "stream_check.h"
 
 static int failures = 0;
@@ -35,8 +36,8 @@ static int checks = 0;
 // EQUALITY, NOT "AT LEAST". A check added without moving the number is an
 // unreviewed change to what this file claims to prove, and it is exactly as
 // interesting as one removed. Raise it in the same commit that adds the check.
-#define EXPECTED_CHECKS_OFFLINE 22
-#define EXPECTED_CHECKS_MOUNTED 60
+#define EXPECTED_CHECKS_OFFLINE 26
+#define EXPECTED_CHECKS_MOUNTED 64
 
 static void check(int cond, const char *what) {
     checks++;
@@ -201,10 +202,16 @@ static void test_free_contract_under_repetition(void) {
 extern int ftp_flush_coverage(char *dir);
 #endif
 
+#define MOUNT_SECRETS(config, keys, values, count, err) \
+    ftp_mount_secrets(1, config, keys, values, count, err)
+
+static void test_mount_secrets(void) { SECRETS_CHECK(MOUNT_SECRETS, ftp_free); }
+
 int main(void) {
     test_version();
     test_free_tolerates_null();
     test_mount_rejects_bad_input();
+    test_mount_secrets();
     test_openfile_unmounted();
     test_writefile_unmounted();
     test_operations_unmounted();
