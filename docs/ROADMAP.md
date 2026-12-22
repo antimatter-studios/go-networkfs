@@ -350,9 +350,9 @@ when a consumer actually needs them.
   per-driver `s3_checksum`/`ftp_checksum`/`dropbox_checksum`.
 - **Atomic rename-over** · DONE — `RenameOver(ctx, driver, oldPath, newPath)`
   through the optional `RenameOverer` capability replaces an existing
-  target atomically as the server supports it: SMB in one rename with
-  `ReplaceIfExists`, WebDAV in one `MOVE` with `Overwrite: T`, and SFTP
-  through `posix-rename@openssh.com`. `api.RenameOver` returns
+  target atomically as the server supports it: WebDAV in one `MOVE` with
+  `Overwrite: T`, and SFTP through `posix-rename@openssh.com`.
+  `api.RenameOver` returns
   `api.ErrNotSupported` for drivers that cannot guarantee replacement and
   never emulates it with remove-then-rename. The C ABI exports
   `networkfs_rename_over`, with `2` for no capability.

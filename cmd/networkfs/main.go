@@ -220,12 +220,16 @@ func networkfs_unmount(mountID C.int) C.int {
 	return 0
 }
 
-// Returns JSON FileInfo or error message (caller must free with networkfs_free).
-// FileInfo includes "revision", the server's opaque revision, when the driver
-// reports one; pass it back unchanged to the *_if exports.
+// Returns JSON FileInfo (caller must free with networkfs_free). On failure
+// *outJSON is NULL, except for an unknown mount where it carries "mount not
+// found". FileInfo includes "revision", the server's opaque revision, when the
+// driver reports one; pass it back unchanged to the *_if exports.
 //
 //export networkfs_stat
 func networkfs_stat(mountID C.int, path *C.char, outJSON **C.char) C.int {
+	if outJSON != nil {
+		*outJSON = nil
+	}
 	driver, release, ok := manager.Acquire(int(mountID))
 	if !ok {
 		setOutString(outJSON, "mount not found")
@@ -236,7 +240,6 @@ func networkfs_stat(mountID C.int, path *C.char, outJSON **C.char) C.int {
 	defer cancel()
 	info, err := driver.Stat(ctx, stringFromC(path))
 	if err != nil {
-		setOutString(outJSON, C.GoString(errorToC(err)))
 		return contextStatus(err)
 	}
 	*outJSON = jsonToC(info)

@@ -57,18 +57,18 @@ All drivers implement `Mount`, `Unmount`, `Stat`, `ListDir`, `OpenFile`,
   `networkfs_checksum` (and `s3_checksum`/`ftp_checksum`/
   `dropbox_checksum`), returning `2` for no capability and `3` for an
   unsupported algorithm.
-- **`RenameOverer`** — WebDAV / SMB / SFTP (where the server offers
+- **`RenameOverer`** — WebDAV / SFTP (where the server offers
   `posix-rename@openssh.com`). `RenameOver` moves a file or directory
   onto an existing target atomically as the server supports it: a
   concurrent reader sees either the old target or the source's contents,
   never a missing target, and a failed move leaves both paths unchanged.
-  SMB uses one rename with `ReplaceIfExists`, WebDAV one `MOVE` with
-  `Overwrite: T`, and SFTP `posix-rename@openssh.com`. Drivers that
-  cannot guarantee atomic replacement do not implement the capability:
-  `api.RenameOver` (and the C ABI) return `api.ErrNotSupported`
-  without attempting anything, never emulating it with remove-then-rename.
-  The C ABI exports `networkfs_rename_over`, returning `2` for no
-  capability and `1` for failure.
+  WebDAV uses one `MOVE` with `Overwrite: T`, and SFTP
+  `posix-rename@openssh.com`. Drivers that cannot guarantee atomic
+  replacement do not implement the capability: `api.RenameOver` (and the
+  C ABI) return `api.ErrNotSupported` without attempting anything,
+  never emulating it with remove-then-rename. The C ABI exports
+  `networkfs_rename_over`, returning `2` for no capability and `1` for
+  failure.
 - **`StatsProvider`** — every driver. HTTP-based drivers (Dropbox /
   GDrive / OneDrive / WebDAV / S3) wire the shared `CountingTransport`
   into their `*http.Client`. Socket-based drivers (FTP / SFTP / SMB)
@@ -124,8 +124,8 @@ Passed to `Mount` as `map[string]string` (Go) or a JSON object (C ABI).
   Dropbox / Google Drive / OneDrive — never downloads the source file.
 - Provider-native checksums via the `Checksumer` capability for S3 / FTP /
   Dropbox — never downloads the source file.
-- Atomic rename-over via the `RenameOverer` capability for WebDAV / SMB /
-  SFTP (`posix-rename@openssh.com`) — replaces an existing target in one
+- Atomic rename-over via the `RenameOverer` capability for WebDAV / SFTP
+  (`posix-rename@openssh.com`) — replaces an existing target in one
   server operation.
 - FTPS verifies against system roots by default (no silent
   `InsecureSkipVerify`); `MinVersion` pinned to TLS 1.2.
@@ -193,7 +193,7 @@ mount stays usable for later calls. The C ABI creates a context per call: set
   mount. ROADMAP §12.
 - **GDrive integration tests** against a fake — only unit tests on pure
   helpers. ROADMAP §11.
-- **Atomic rename-over outside WebDAV/SMB/SFTP** — FTP, S3, Dropbox,
+- **Atomic rename-over outside WebDAV/SFTP** — SMB, FTP, S3, Dropbox,
   GDrive and OneDrive cannot guarantee atomic replacement; `api.RenameOver`
   returns `api.ErrNotSupported` rather than emulating it.
 - **Checksums outside S3/FTP/Dropbox** — only those three implement
@@ -290,8 +290,8 @@ when they should land, not by theme.
 - [x] `Checksum(path, algo)` via `Checksumer` on S3, FTP and Dropbox
       with `ErrNotSupported` and `ErrUnsupportedAlgorithm` paths
 - [x] `RenameOver` replacing an existing target via `RenameOverer` on
-      WebDAV, SMB and SFTP (with `ErrNotSupported` when the server or
-      driver cannot guarantee it)
+      WebDAV and SFTP (with `ErrNotSupported` when the server or driver
+      cannot guarantee it)
 
 ## Changelog
 
