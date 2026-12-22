@@ -17,7 +17,8 @@ var ErrMountEnded = errors.New("mount ended: it was unmounted or replaced")
 // op is the operation in snake case: mount, unmount, stat, list_dir,
 // open_file, create_file, mkdir, remove, rename, and of the optional
 // capabilities read_at, checksum, get_thumbnail, symlink, readlink, statfs,
-// rename_over, create_file_if_match, remove_if_match and rename_if_match. An
+// refresh_token, rename_over, create_file_if_match, remove_if_match and
+// rename_if_match. An
 // open file adds read, write, close and abort, one for each call.
 //
 // path is the path the driver was called with: for a rename the old one, for a

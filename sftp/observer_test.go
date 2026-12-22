@@ -18,6 +18,6 @@ func TestOperationsAreObserved(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	config := map[string]string{"host": host, "port": port, "user": "test", "pass": "test", "root": server.rootDir}
+	config := map[string]string{"host": host, "port": port, "user": "test", "pass": "test", "root": server.rootDir, "insecure_host_key": "true"}
 	streamtest.Observer(t, &SFTPDriver{}, config, "/file.txt")
 }

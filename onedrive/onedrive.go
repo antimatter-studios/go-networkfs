@@ -140,7 +140,12 @@ func (d *OneDriveDriver) Stats() *api.MountStats { return d.mounts.Stats() }
 // rotated during the mount. It remains readable after Unmount so a host can
 // persist it and mount again with it.
 func (d *OneDriveDriver) RefreshToken() string {
-	return d.refreshToken.Load().get()
+	var token string
+	_ = observe.Do(&d.observed, "refresh_token", "", func() error {
+		token = d.refreshToken.Load().get()
+		return nil
+	})
+	return token
 }
 
 // base and tokenEndpoint return the endpoints this driver was mounted with,

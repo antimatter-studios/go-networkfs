@@ -228,6 +228,9 @@ func (o *operations) capabilities(driver api.Driver, file string) {
 	if d, ok := driver.(api.StatFSer); ok {
 		_ = o.call("StatFS", "statfs", "/", func() error { _, err := d.StatFS(ctx, "/"); return err })
 	}
+	if d, ok := driver.(api.RefreshTokenProvider); ok {
+		_ = o.call("RefreshToken", "refresh_token", "", func() error { _ = d.RefreshToken(); return nil })
+	}
 	if d, ok := driver.(api.RenameOverer); ok {
 		_ = o.call("RenameOver", "rename_over", "/absent.txt", func() error { return d.RenameOver(ctx, "/absent.txt", "/other.txt") })
 	}
