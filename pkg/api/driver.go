@@ -187,13 +187,15 @@ func NewMountManager() *MountManager {
 
 // Mount creates a driver of driverType, mounts it, and records it under
 // mountID. A mount already recorded under mountID is replaced, and then
-// unmounted once its in-flight operations finish.
+// unmounted once its in-flight operations finish. A logger WithLogger attached
+// to ctx names the mount in what it logs.
 func (m *MountManager) Mount(ctx context.Context, mountID, driverType int, config map[string]string) error {
 	driver, ok := GetDriver(driverType)
 	if !ok {
 		return ErrUnknownDriverType
 	}
-	if err := driver.Mount(ctx, config); err != nil {
+	mountCtx := WithLogger(ctx, LoggerFromContext(ctx).With("mount", mountID))
+	if err := driver.Mount(mountCtx, config); err != nil {
 		return err
 	}
 	m.mu.Lock()

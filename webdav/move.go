@@ -30,6 +30,8 @@ type boundedMoveTransport struct {
 	created bool
 	// done is set once nothing further may be sent.
 	done bool
+	// retry logs the retry when it is sent, the first time only.
+	retry func(status int)
 }
 
 // maxMoves is the MOVE and its one retry.
@@ -45,6 +47,10 @@ func (t *boundedMoveTransport) RoundTrip(request *http.Request) (*http.Response,
 		}
 		return nil, fmt.Errorf("webdav: MOVE answered %d: refused to follow it with %s %s, which would repeat it with nothing changed",
 			t.status, request.Method, request.URL.Path)
+	}
+	if request.Method == "MOVE" && t.moves > 0 && t.retry != nil {
+		t.retry(t.status)
+		t.retry = nil
 	}
 	response, err := t.base.RoundTrip(request)
 	if response == nil {
@@ -86,8 +92,8 @@ func successfulMove(status int) bool {
 // client of its own whose transport bounds gowebdav's retry. That client
 // shares the mount's authorizer and counting transport, and is used by one
 // goroutine and then dropped.
-func (m *webdavMount) rename(fullOld, fullNew string) error {
-	bounded := &boundedMoveTransport{base: m.transport}
+func (m *webdavMount) rename(op, fullOld, fullNew string) error {
+	bounded := &boundedMoveTransport{base: m.transport, retry: func(status int) { m.log.Retry(op, 1, status, nil, 0) }}
 	client := gowebdav.NewAuthClient(m.clientRoot, m.auth)
 	client.SetTransport(bounded)
 	err := client.Rename(fullOld, fullNew, true)

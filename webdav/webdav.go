@@ -25,8 +25,10 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 
 	"github.com/antimatter-studios/go-networkfs/internal/mountslot"
+	"github.com/antimatter-studios/go-networkfs/internal/oplog"
 	"github.com/antimatter-studios/go-networkfs/internal/uploadbuffer"
 	"github.com/antimatter-studios/go-networkfs/pkg/api"
 	"github.com/antimatter-studios/go-networkfs/pkg/fsutil"
@@ -45,6 +47,8 @@ func init() {
 
 // WebDAVDriver implements the Driver interface for WebDAV connections
 type WebDAVDriver struct {
+	// log is the current mount's (api.WithLogger).
+	log    atomic.Pointer[oplog.Log]
 	mounts mountslot.Slot[*webdavMount]
 	ctxMu  sync.RWMutex
 	opCtx  context.Context
@@ -91,6 +95,7 @@ func (d *WebDAVDriver) enterContext(ctx context.Context) func() {
 // webdavMount is one mount. A call reads the driver's current mount once and stays on
 // it, and an upload stays on it until it is closed.
 type webdavMount struct {
+	log     *oplog.Log
 	baseURL string
 	// clientRoot is the root URL gowebdav is given for baseURL, and authority
 	// maps it back to baseURL's (#116; see ipv6_authority.go).
@@ -131,7 +136,7 @@ func (d *WebDAVDriver) Stats() *api.MountStats { return d.mounts.Stats() }
 //
 // gowebdav.NewClient does not actually dial, so Mount is essentially
 // validate-only; real connection errors surface on the first request.
-func (d *WebDAVDriver) mount(config map[string]string) (err error) {
+func (d *WebDAVDriver) mount(config map[string]string, log *oplog.Log) (err error) {
 	defer func() {
 		if r := recover(); r != nil {
 			fmt.Fprintf(os.Stderr, "[WebDAV][PANIC][Mount] %v\n%s\n", r, debug.Stack())
@@ -180,7 +185,7 @@ func (d *WebDAVDriver) mount(config map[string]string) (err error) {
 	}
 
 	// The current mount stays as it is until this one has connected.
-	next := &webdavMount{pool: mountslot.NewTransport()}
+	next := &webdavMount{log: log, pool: mountslot.NewTransport()}
 	published := false
 	defer func() {
 		if !published {
@@ -239,6 +244,7 @@ func (d *WebDAVDriver) mount(config map[string]string) (err error) {
 
 	published = true
 	d.mounts.Replace(next, stats, nil, next.pool.Retire)
+	d.log.Store(log)
 	return nil
 }
 
@@ -392,6 +398,7 @@ func (d *WebDAVDriver) readAt(ctx context.Context, path string, offset, length i
 
 // ReadAt implements api.RangeReader with a Range header.
 func (d *WebDAVDriver) ReadAt(ctx context.Context, path string, offset, length int64) ([]byte, error) {
+	defer d.log.Load().Time("read_at")()
 	defer d.enterContext(ctx)()
 	return api.Await(ctx, func() ([]byte, error) { return d.readAt(ctx, path, offset, length) })
 }
@@ -493,7 +500,7 @@ func (d *WebDAVDriver) createfile(path string) (io.WriteCloser, error) {
 	// The upload stays with the mount it was begun on.
 	w := &webdavWriter{mount: m, path: path}
 	w.commit = func(fullTemporary string) error {
-		return m.rename(fullTemporary, m.fullPath(path))
+		return m.rename("create_file", fullTemporary, m.fullPath(path))
 	}
 	return w, nil
 }
@@ -554,7 +561,7 @@ func (d *WebDAVDriver) remove(path string) (err error) {
 }
 
 // Rename moves/renames a file or directory (overwrite=true).
-func (d *WebDAVDriver) rename(oldPath, newPath string) (err error) {
+func (d *WebDAVDriver) rename(op, oldPath, newPath string) (err error) {
 	defer func() {
 		if r := recover(); r != nil {
 			fmt.Fprintf(os.Stderr, "[WebDAV][PANIC][Rename] %v\n%s\n", r, debug.Stack())
@@ -567,23 +574,27 @@ func (d *WebDAVDriver) rename(oldPath, newPath string) (err error) {
 		return api.ErrNotConnected
 	}
 	defer release()
-	return m.rename(m.fullPath(oldPath), m.fullPath(newPath))
+	return m.rename(op, m.fullPath(oldPath), m.fullPath(newPath))
 }
 
 // Context-aware api.Driver methods; each delegates the blocking call and
 // returns as soon as the context is cancelled.
 
 func (d *WebDAVDriver) Mount(ctx context.Context, config map[string]string) error {
+	log := oplog.New(ctx, "webdav")
+	defer log.Time("mount")()
 	defer d.enterContext(ctx)()
-	return api.AwaitErr(ctx, func() error { return d.mount(config) })
+	return api.AwaitErr(ctx, func() error { return d.mount(config, log) })
 }
 
 func (d *WebDAVDriver) Unmount(ctx context.Context) error {
+	defer d.log.Load().Time("unmount")()
 	defer d.enterContext(ctx)()
 	return api.AwaitErr(ctx, func() error { return d.unmount() })
 }
 
 func (d *WebDAVDriver) Stat(ctx context.Context, path string) (api.FileInfo, error) {
+	defer d.log.Load().Time("stat")()
 	defer d.enterContext(ctx)()
 	return api.Await(ctx, func() (api.FileInfo, error) { return d.stat(ctx, path) })
 }
@@ -594,26 +605,31 @@ func (d *WebDAVDriver) ListDir(ctx context.Context, path string) ([]api.FileInfo
 }
 
 func (d *WebDAVDriver) OpenFile(ctx context.Context, path string) (io.ReadCloser, error) {
+	defer d.log.Load().Time("open_file")()
 	defer d.enterContext(ctx)()
 	return api.Await(ctx, func() (io.ReadCloser, error) { return d.openfile(ctx, path) })
 }
 
 func (d *WebDAVDriver) CreateFile(ctx context.Context, path string) (io.WriteCloser, error) {
+	defer d.log.Load().Time("create_file")()
 	defer d.enterContext(ctx)()
 	return api.Await(ctx, func() (io.WriteCloser, error) { return d.createfile(path) })
 }
 
 func (d *WebDAVDriver) Mkdir(ctx context.Context, path string) error {
+	defer d.log.Load().Time("mkdir")()
 	defer d.enterContext(ctx)()
 	return api.AwaitErr(ctx, func() error { return d.mkdir(path) })
 }
 
 func (d *WebDAVDriver) Remove(ctx context.Context, path string) error {
+	defer d.log.Load().Time("remove")()
 	defer d.enterContext(ctx)()
 	return api.AwaitErr(ctx, func() error { return d.remove(path) })
 }
 
 func (d *WebDAVDriver) Rename(ctx context.Context, oldPath, newPath string) error {
+	defer d.log.Load().Time("rename")()
 	defer d.enterContext(ctx)()
-	return api.AwaitErr(ctx, func() error { return d.rename(oldPath, newPath) })
+	return api.AwaitErr(ctx, func() error { return d.rename("rename", oldPath, newPath) })
 }

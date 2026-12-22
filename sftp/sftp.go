@@ -18,9 +18,11 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/antimatter-studios/go-networkfs/internal/mountslot"
+	"github.com/antimatter-studios/go-networkfs/internal/oplog"
 	"github.com/antimatter-studios/go-networkfs/pkg/api"
 	"github.com/pkg/sftp"
 	"golang.org/x/crypto/ssh"
@@ -41,10 +43,13 @@ func init() {
 
 // SFTPDriver implements the Driver interface for SFTP connections
 type SFTPDriver struct {
+	// log is the current mount's (api.WithLogger).
+	log    atomic.Pointer[oplog.Log]
 	mounts mountslot.Slot[*sftpMount]
 }
 
 type sftpMount struct {
+	log         *oplog.Log
 	mu          sync.Mutex
 	host        string
 	port        int
@@ -95,7 +100,7 @@ func (d *SFTPDriver) CheckConfig(config map[string]string) error {
 
 // Mount establishes SFTP connection
 // Config expects: host, port, user, pass, root, use_ssh_agent
-func (d *SFTPDriver) mount(config map[string]string) error {
+func (d *SFTPDriver) mount(config map[string]string, log *oplog.Log) error {
 	if err := d.CheckConfig(config); err != nil {
 		return err
 	}
@@ -116,6 +121,7 @@ func (d *SFTPDriver) mount(config map[string]string) error {
 	useAgent := config["use_ssh_agent"] == "true" || config["use_ssh_agent"] == "1"
 
 	m := &sftpMount{
+		log:         log,
 		host:        host,
 		port:        port,
 		user:        user,
@@ -128,6 +134,7 @@ func (d *SFTPDriver) mount(config map[string]string) error {
 		return &api.DriverError{Code: 12, Message: "connection failed: " + err.Error()}
 	}
 	d.mounts.Replace(m, m.stats, m.close, nil)
+	d.log.Store(log)
 	return nil
 }
 
@@ -237,7 +244,7 @@ func isConnError(err error) bool {
 // withReconnect retries an operation on this mount, even if a remount has
 // already published another one. Only the goroutine that sees the failed
 // connection still installed needs to reconnect.
-func (d *sftpMount) withReconnect(op func(*sftp.Client) error) error {
+func (d *sftpMount) withReconnect(name string, op func(*sftp.Client) error) error {
 	d.mu.Lock()
 	current := d.client
 	d.mu.Unlock()
@@ -253,7 +260,7 @@ func (d *sftpMount) withReconnect(op func(*sftp.Client) error) error {
 	d.mu.Lock()
 	if d.client == current || d.client == nil {
 		_ = d.close()
-		if retryErr := d.connect(); retryErr != nil {
+		if retryErr := d.log.Reconnect(name, err, d.connect); retryErr != nil {
 			d.mu.Unlock()
 			return retryErr
 		}
@@ -274,7 +281,7 @@ func (d *SFTPDriver) stat(path string) (api.FileInfo, error) {
 	var info api.FileInfo
 	absPath := m.rootPath + path
 
-	err := m.withReconnect(func(client *sftp.Client) error {
+	err := m.withReconnect("stat", func(client *sftp.Client) error {
 		fi, err := client.Stat(absPath)
 		if err != nil {
 			return err
@@ -304,7 +311,7 @@ func (d *SFTPDriver) listdir(path string) ([]api.FileInfo, error) {
 	absPath := m.rootPath + path
 	var result []api.FileInfo
 
-	err := m.withReconnect(func(client *sftp.Client) error {
+	err := m.withReconnect("list_dir", func(client *sftp.Client) error {
 		files, err := client.ReadDir(absPath)
 		if err != nil {
 			return err
@@ -345,7 +352,7 @@ func (d *SFTPDriver) openfile(path string) (io.ReadCloser, error) {
 	absPath := m.rootPath + path
 	var file *sftp.File
 
-	err := m.withReconnect(func(client *sftp.Client) error {
+	err := m.withReconnect("open_file", func(client *sftp.Client) error {
 		f, err := client.Open(absPath)
 		if err != nil {
 			return err
@@ -371,7 +378,7 @@ func (d *SFTPDriver) createfile(path string) (io.WriteCloser, error) {
 	absPath := m.rootPath + path
 	var file *sftp.File
 
-	err := m.withReconnect(func(client *sftp.Client) error {
+	err := m.withReconnect("create_file", func(client *sftp.Client) error {
 		f, err := client.Create(absPath)
 		if err != nil {
 			return err
@@ -396,7 +403,7 @@ func (d *SFTPDriver) mkdir(path string) error {
 	defer release()
 
 	absPath := m.rootPath + path
-	return m.withReconnect(func(client *sftp.Client) error {
+	return m.withReconnect("mkdir", func(client *sftp.Client) error {
 		return client.Mkdir(absPath)
 	})
 }
@@ -412,7 +419,7 @@ func (d *SFTPDriver) remove(path string) error {
 	absPath := m.rootPath + path
 
 	// Try to delete as file first
-	err := m.withReconnect(func(client *sftp.Client) error {
+	err := m.withReconnect("remove", func(client *sftp.Client) error {
 		return client.Remove(absPath)
 	})
 	if err == nil {
@@ -420,7 +427,7 @@ func (d *SFTPDriver) remove(path string) error {
 	}
 
 	// If that fails, try to remove as directory
-	return m.withReconnect(func(client *sftp.Client) error {
+	return m.withReconnect("remove", func(client *sftp.Client) error {
 		return client.RemoveDirectory(absPath)
 	})
 }
@@ -437,7 +444,7 @@ func (d *SFTPDriver) readlink(path string) (string, error) {
 	absPath := m.rootPath + path
 	var target string
 
-	err := m.withReconnect(func(client *sftp.Client) error {
+	err := m.withReconnect("readlink", func(client *sftp.Client) error {
 		t, err := client.ReadLink(absPath)
 		if err != nil {
 			return err
@@ -459,7 +466,7 @@ func (d *SFTPDriver) symlink(target, linkPath string) error {
 	defer release()
 
 	absLinkPath := m.rootPath + linkPath
-	return m.withReconnect(func(client *sftp.Client) error {
+	return m.withReconnect("symlink", func(client *sftp.Client) error {
 		return client.Symlink(target, absLinkPath)
 	})
 }
@@ -476,7 +483,7 @@ func (d *SFTPDriver) statfs(path string) (api.FSInfo, error) {
 	absPath := m.rootPath + path
 	var info api.FSInfo
 
-	err := m.withReconnect(func(client *sftp.Client) error {
+	err := m.withReconnect("statfs", func(client *sftp.Client) error {
 		vfs, err := client.StatVFS(absPath)
 		if err != nil {
 			return err
@@ -508,7 +515,7 @@ func (d *SFTPDriver) rename(oldPath, newPath string) error {
 	absOldPath := m.rootPath + oldPath
 	absNewPath := m.rootPath + newPath
 
-	return m.withReconnect(func(client *sftp.Client) error {
+	return m.withReconnect("rename", func(client *sftp.Client) error {
 		return client.Rename(absOldPath, absNewPath)
 	})
 }
@@ -528,7 +535,7 @@ func (d *SFTPDriver) renameOver(oldPath, newPath string) error {
 	absOldPath := m.rootPath + oldPath
 	absNewPath := m.rootPath + newPath
 
-	err := m.withReconnect(func(client *sftp.Client) error {
+	err := m.withReconnect("rename_over", func(client *sftp.Client) error {
 		return client.PosixRename(absOldPath, absNewPath)
 	})
 	if errors.Is(err, sftp.ErrSSHFxOpUnsupported) {
@@ -539,6 +546,7 @@ func (d *SFTPDriver) renameOver(oldPath, newPath string) error {
 
 // RenameOver implements api.RenameOverer through posix-rename@openssh.com.
 func (d *SFTPDriver) RenameOver(ctx context.Context, oldPath, newPath string) error {
+	defer d.log.Load().Time("rename_over")()
 	return api.AwaitErr(ctx, func() error { return d.renameOver(oldPath, newPath) })
 }
 
@@ -558,48 +566,60 @@ func (f *leasedFile) Close() error {
 // returns as soon as the context is cancelled.
 
 func (d *SFTPDriver) Mount(ctx context.Context, config map[string]string) error {
-	return api.AwaitErr(ctx, func() error { return d.mount(config) })
+	log := oplog.New(ctx, "sftp")
+	defer log.Time("mount")()
+	return api.AwaitErr(ctx, func() error { return d.mount(config, log) })
 }
 
 func (d *SFTPDriver) Unmount(ctx context.Context) error {
+	defer d.log.Load().Time("unmount")()
 	return api.AwaitErr(ctx, func() error { return d.unmount() })
 }
 
 func (d *SFTPDriver) Stat(ctx context.Context, path string) (api.FileInfo, error) {
+	defer d.log.Load().Time("stat")()
 	return api.Await(ctx, func() (api.FileInfo, error) { return d.stat(path) })
 }
 
 func (d *SFTPDriver) ListDir(ctx context.Context, path string) ([]api.FileInfo, error) {
+	defer d.log.Load().Time("list_dir")()
 	return api.Await(ctx, func() ([]api.FileInfo, error) { return d.listdir(path) })
 }
 
 func (d *SFTPDriver) OpenFile(ctx context.Context, path string) (io.ReadCloser, error) {
+	defer d.log.Load().Time("open_file")()
 	return api.Await(ctx, func() (io.ReadCloser, error) { return d.openfile(path) })
 }
 
 func (d *SFTPDriver) CreateFile(ctx context.Context, path string) (io.WriteCloser, error) {
+	defer d.log.Load().Time("create_file")()
 	return api.Await(ctx, func() (io.WriteCloser, error) { return d.createfile(path) })
 }
 
 func (d *SFTPDriver) Mkdir(ctx context.Context, path string) error {
+	defer d.log.Load().Time("mkdir")()
 	return api.AwaitErr(ctx, func() error { return d.mkdir(path) })
 }
 
 func (d *SFTPDriver) Remove(ctx context.Context, path string) error {
+	defer d.log.Load().Time("remove")()
 	return api.AwaitErr(ctx, func() error { return d.remove(path) })
 }
 
 func (d *SFTPDriver) Rename(ctx context.Context, oldPath, newPath string) error {
+	defer d.log.Load().Time("rename")()
 	return api.AwaitErr(ctx, func() error { return d.rename(oldPath, newPath) })
 }
 
 // Readlink implements api.Readlinker.
 func (d *SFTPDriver) Readlink(ctx context.Context, path string) (string, error) {
+	defer d.log.Load().Time("readlink")()
 	return api.Await(ctx, func() (string, error) { return d.readlink(path) })
 }
 
 // Symlink implements api.Symlinker.
 func (d *SFTPDriver) Symlink(ctx context.Context, target, linkPath string) error {
+	defer d.log.Load().Time("symlink")()
 	return api.AwaitErr(ctx, func() error { return d.symlink(target, linkPath) })
 }
 
@@ -619,10 +639,12 @@ func (d *SFTPDriver) readAt(path string, offset, length int64) ([]byte, error) {
 
 // ReadAt implements api.RangeReader using SFTP's native offset reads.
 func (d *SFTPDriver) ReadAt(ctx context.Context, path string, offset, length int64) ([]byte, error) {
+	defer d.log.Load().Time("read_at")()
 	return api.Await(ctx, func() ([]byte, error) { return d.readAt(path, offset, length) })
 }
 
 // StatFS implements api.StatFSer.
 func (d *SFTPDriver) StatFS(ctx context.Context, path string) (api.FSInfo, error) {
+	defer d.log.Load().Time("statfs")()
 	return api.Await(ctx, func() (api.FSInfo, error) { return d.statfs(path) })
 }

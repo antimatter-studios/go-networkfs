@@ -305,11 +305,20 @@ hand-written `CHANGELOG.md` — `git log` is not a changelog.
 
 ## P6 — observability
 
-### 27. Structured logging hook · S
+### 27. Structured logging hook · S — DONE
 Drivers are currently silent. Add a logger interface on `api.Driver`
 (optional — set via `WithLogger(...)`) so consumers can see retries,
 reconnects, slow ops. Use `log/slog` (std lib) so we don't pick a
 flavour for downstream users.
+
+**Done:** `api.WithLogger` attaches a `*slog.Logger` to one mount through the
+context given to `Mount`, so `api.Driver` did not change; `api.WithSlowThreshold`
+sets what counts as slow. Every driver logs the reconnects, retries and token
+refreshes it makes, and its slow operations, at the levels the README's Logging
+section lists. The default discards.
+
+**Not included:** the C ABI. Logging is scoped to Go callers; a C host gets no
+callback.
 
 ### 28. Metrics / tracing hooks · M
 A tiny `Observer` interface with `OpStart(op, path)` /

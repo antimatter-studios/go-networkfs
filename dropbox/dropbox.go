@@ -16,9 +16,11 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"sync/atomic"
 
 	"github.com/antimatter-studios/go-networkfs/internal/bodylimit"
 	"github.com/antimatter-studios/go-networkfs/internal/mountslot"
+	"github.com/antimatter-studios/go-networkfs/internal/oplog"
 	"github.com/antimatter-studios/go-networkfs/internal/uploadbuffer"
 	"github.com/antimatter-studios/go-networkfs/pkg/api"
 	"github.com/antimatter-studios/go-networkfs/pkg/fsutil"
@@ -55,6 +57,8 @@ func init() {
 
 // DropboxDriver implements the Driver interface for Dropbox connections
 type DropboxDriver struct {
+	// log is the current mount's (api.WithLogger).
+	log    atomic.Pointer[oplog.Log]
 	mounts mountslot.Slot[*dropboxMount]
 }
 
@@ -135,7 +139,7 @@ func (d *DropboxDriver) CheckConfig(config map[string]string) error {
 	}
 }
 
-func (d *DropboxDriver) mount(config map[string]string) error {
+func (d *DropboxDriver) mount(config map[string]string, log *oplog.Log) error {
 	if err := d.CheckConfig(config); err != nil {
 		return err
 	}
@@ -173,7 +177,11 @@ func (d *DropboxDriver) mount(config map[string]string) error {
 		// Wrap the OAuth-refreshing client so our CountingTransport
 		// sees every request (including the silent token-refresh POSTs
 		// the oauth2 transport issues).
-		httpClient := dropboxHTTPClient(oauthConf.Client(context.WithValue(context.Background(), oauth2.HTTPClient, &http.Client{Transport: pool}), tok), stats)
+		oauthCtx := context.WithValue(context.Background(), oauth2.HTTPClient, &http.Client{Transport: pool})
+		// The outer source keeps the token, and asks the inner one only when
+		// it needs another, so each call of the inner one is a refresh.
+		tokens := oauth2.ReuseTokenSource(nil, refreshLog{source: oauthConf.TokenSource(oauthCtx, tok), log: log})
+		httpClient := dropboxHTTPClient(oauth2.NewClient(oauthCtx, tokens), stats)
 		cfg := dbx.Config{
 			Client:   httpClient,
 			LogLevel: dbx.LogInfo,
@@ -184,6 +192,7 @@ func (d *DropboxDriver) mount(config map[string]string) error {
 			uploadThreshold: threshold,
 			uploadChunkSize: chunkSize,
 		}, stats, nil, pool.Retire)
+		d.log.Store(log)
 		return nil
 	}
 
@@ -201,7 +210,26 @@ func (d *DropboxDriver) mount(config map[string]string) error {
 		uploadThreshold: threshold,
 		uploadChunkSize: chunkSize,
 	}, stats, nil, pool.Retire)
+	d.log.Store(log)
 	return nil
+}
+
+// refreshLog logs each token its source gets. The oauth2 library gets them on
+// its own, not knowing for which operation.
+type refreshLog struct {
+	source oauth2.TokenSource
+	log    *oplog.Log
+}
+
+func (r refreshLog) Token() (*oauth2.Token, error) {
+	token, err := r.source.Token()
+	status := 0
+	var refused *oauth2.RetrieveError
+	if errors.As(err, &refused) && refused.Response != nil {
+		status = refused.Response.StatusCode
+	}
+	r.log.TokenRefresh("token_refresh", status, err)
+	return token, err
 }
 
 // Unmount closes the mount's idle connections, and the others as their
@@ -328,6 +356,8 @@ func (d *DropboxDriver) listdir(path string) ([]api.FileInfo, error) {
 // ListDirFunc implements api.DirStreamer, following list_folder's cursor
 // until Dropbox reports no more.
 func (d *DropboxDriver) ListDirFunc(ctx context.Context, path string, yield func(api.FileInfo) error) error {
+	done, yield := d.log.Load().TimeListing(yield)
+	defer done()
 	m, release := d.mounts.Acquire()
 	if m == nil {
 		return api.ErrNotConnected
@@ -672,6 +702,7 @@ func (d *DropboxDriver) readAt(path string, offset, length int64) ([]byte, error
 
 // ReadAt implements api.RangeReader with a Dropbox Range download.
 func (d *DropboxDriver) ReadAt(ctx context.Context, path string, offset, length int64) ([]byte, error) {
+	defer d.log.Load().Time("read_at")()
 	return api.Await(ctx, func() ([]byte, error) { return d.readAt(path, offset, length) })
 }
 
@@ -679,14 +710,18 @@ func (d *DropboxDriver) ReadAt(ctx context.Context, path string, offset, length 
 // returns as soon as the context is cancelled.
 
 func (d *DropboxDriver) Mount(ctx context.Context, config map[string]string) error {
-	return api.AwaitErr(ctx, func() error { return d.mount(config) })
+	log := oplog.New(ctx, "dropbox")
+	defer log.Time("mount")()
+	return api.AwaitErr(ctx, func() error { return d.mount(config, log) })
 }
 
 func (d *DropboxDriver) Unmount(ctx context.Context) error {
+	defer d.log.Load().Time("unmount")()
 	return api.AwaitErr(ctx, func() error { return d.unmount() })
 }
 
 func (d *DropboxDriver) Stat(ctx context.Context, path string) (api.FileInfo, error) {
+	defer d.log.Load().Time("stat")()
 	return api.Await(ctx, func() (api.FileInfo, error) { return d.stat(path) })
 }
 
@@ -695,30 +730,37 @@ func (d *DropboxDriver) ListDir(ctx context.Context, path string) ([]api.FileInf
 }
 
 func (d *DropboxDriver) OpenFile(ctx context.Context, path string) (io.ReadCloser, error) {
+	defer d.log.Load().Time("open_file")()
 	return api.Await(ctx, func() (io.ReadCloser, error) { return d.openfile(path) })
 }
 
 func (d *DropboxDriver) CreateFile(ctx context.Context, path string) (io.WriteCloser, error) {
+	defer d.log.Load().Time("create_file")()
 	return api.Await(ctx, func() (io.WriteCloser, error) { return d.createfile(path) })
 }
 
 func (d *DropboxDriver) Mkdir(ctx context.Context, path string) error {
+	defer d.log.Load().Time("mkdir")()
 	return api.AwaitErr(ctx, func() error { return d.mkdir(path) })
 }
 
 func (d *DropboxDriver) Remove(ctx context.Context, path string) error {
+	defer d.log.Load().Time("remove")()
 	return api.AwaitErr(ctx, func() error { return d.remove(path) })
 }
 
 func (d *DropboxDriver) Rename(ctx context.Context, oldPath, newPath string) error {
+	defer d.log.Load().Time("rename")()
 	return api.AwaitErr(ctx, func() error { return d.rename(oldPath, newPath) })
 }
 
 func (d *DropboxDriver) GetThumbnail(ctx context.Context, path string, sizePx int) ([]byte, error) {
+	defer d.log.Load().Time("get_thumbnail")()
 	return api.Await(ctx, func() ([]byte, error) { return d.getthumbnail(path, sizePx) })
 }
 
 // Checksum implements api.Checksumer from Dropbox's content_hash metadata.
 func (d *DropboxDriver) Checksum(ctx context.Context, path, algorithm string) (string, error) {
+	defer d.log.Load().Time("checksum")()
 	return api.Await(ctx, func() (string, error) { return d.checksum(path, algorithm) })
 }
