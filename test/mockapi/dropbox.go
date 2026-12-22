@@ -127,6 +127,20 @@ func registerDropbox(mux *http.ServeMux, s *store) {
 		writeContent(w, r, n.body)
 	})
 
+	handle("get_thumbnail_v2", func(w http.ResponseWriter, r *http.Request) {
+		arg := jsonArg(r)
+		resource, _ := arg["resource"].(map[string]any)
+		size, _ := arg["size"].(map[string]any)
+		p := dbxPath(argString(resource, "path"))
+		n, ok := s.get(p)
+		if !ok || n.dir {
+			dbxNotFound(w)
+			return
+		}
+		w.Header().Set("Dropbox-API-Result", fmt.Sprintf(`{"file_metadata":%s}`, dbxMeta(p, n)))
+		writeThumbnail(w, argString(size, ".tag"), p)
+	})
+
 	handle("upload", func(w http.ResponseWriter, r *http.Request) {
 		p := dbxPath(argString(jsonArg(r), "path"))
 		body, ok := readFixtureBody(w, r)

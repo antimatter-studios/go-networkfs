@@ -276,6 +276,13 @@ func writeContent(w http.ResponseWriter, r *http.Request, body []byte) {
 	_, _ = w.Write(body[start : end+1])
 }
 
+// writeThumbnail answers with text, not an image: no driver decodes one, and
+// naming the size and the file shows that both reached the provider.
+func writeThumbnail(w http.ResponseWriter, size, path string) {
+	w.Header().Set("Content-Type", "application/octet-stream")
+	_, _ = fmt.Fprintf(w, "thumbnail %s %s", size, path)
+}
+
 func main() {
 	addr := os.Getenv("MOCKAPI_ADDR")
 	if addr == "" {
