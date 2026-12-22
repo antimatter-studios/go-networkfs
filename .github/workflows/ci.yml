@@ -399,6 +399,18 @@ jobs:
         if: ${{ !cancelled() && needs.changes.outputs.code == 'true' }}
         run: chore test:native
 
+      # The real store: GNOME Keyring on a private bus, no desktop session.
+      - name: GNOME Keyring for the Secret Service tests
+        if: ${{ !cancelled() && needs.changes.outputs.code == 'true' }}
+        run: |
+          command -v gnome-keyring-daemon && command -v dbus-daemon && command -v dbus-send && command -v secret-tool ||
+            { sudo apt-get update && sudo apt-get install -y --no-install-recommends gnome-keyring dbus libsecret-tools; }
+
+      - name: chore test:secretservice
+        id: secretservice
+        if: ${{ !cancelled() && needs.changes.outputs.code == 'true' }}
+        run: chore test:secretservice
+
       # The log is where the detail went, so it is kept whatever the tests did.
       - uses: actions/upload-artifact@v4
         if: ${{ always() && needs.changes.outputs.code == 'true' }}
@@ -428,7 +440,7 @@ jobs:
         run: |
           set -euo pipefail
           bad=
-          for check in lint vulncheck deps vet scripts native archives tui; do
+          for check in lint vulncheck deps vet scripts native secretservice archives tui; do
             outcome="$(echo "$STEPS" | jq -r --arg c "$check" '.[$c].outcome // "missing"')"
             echo "$check: $outcome"
             [ "$outcome" = success ] && continue

@@ -519,6 +519,17 @@ tasks:
     cmds:
       - 'scripts/with-servers.sh webdav sabredav lighttpd lighttpd-sess lighttpd-sha256 squid -- bash ../rust-fs-core/scripts/tier.sh test:webdav webdav 20 2000 -- go test -race -count=1 -tags=webdav_integration -run Integration ./webdav/...'
 
+  test:secretservice:
+    desc: "The Secret Service credential store against a real GNOME Keyring on a private bus — Linux only"
+    # A tag that matched no test would pass having run nothing, so the tests are
+    # listed first.
+    cmds:
+      - task: deps
+      - |
+        go test -tags=secretservice_integration -list '^TestSecretService' ./pkg/secretservice | grep -q '^TestSecretService' ||
+          { echo "test:secretservice: no test to run; it needs Linux" >&2; exit 1; }
+      - 'bash ../rust-fs-core/scripts/tier.sh test:secretservice secretservice 20 2000 -- go test -race -count=1 -tags=secretservice_integration ./pkg/secretservice'
+
   test:cabi:
     desc: "The C ABI, exercised from C against real servers — the only caller that can reach three of its entry points"
     # A Go test file may not import "C", so it cannot name a ByteSlice or a
