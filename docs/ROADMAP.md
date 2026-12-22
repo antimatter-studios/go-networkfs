@@ -159,15 +159,30 @@ For a file-browser UI, walking the same tree repeatedly is common. Add
 an opt-in LRU keyed by `(mountID, path)` with a short TTL (5–30s). Bust
 on any mutating op (`Mkdir`, `Remove`, `Rename`, `CreateFile`).
 
-### 14. Benchmarks · S
-Nothing in the repo measures throughput. Add `go test -bench` for the
-FTP driver against the embedded server:
+### 14. Benchmarks · S — DONE
+**Done:** `chore bench` runs `ftp/bench_test.go` against the in-process
+server and fails if no benchmark reports a result. Client, server and
+loopback share the process, so the figures compare revisions of this
+driver; they do not predict a real network.
 
-- stream upload throughput (1 MB, 10 MB, 100 MB)
-- ListDir on a 10 000-file directory
-- Stat on cold vs. warm cache (after §13)
+| Benchmark | Iterations | Time/op | Throughput | B/op | allocs/op |
+|---|---:|---:|---:|---:|---:|
+| `Upload/1MB` | 2,376 | 0.492 ms | 2,132 MB/s | 72,023 | 137 |
+| `Upload/10MB` | 309 | 3.73 ms | 2,814 MB/s | 72,010 | 137 |
+| `Upload/100MB` | 40 | 35.8 ms | 2,928 MB/s | 72,057 | 138 |
+| `ListDir/10000` | 38 | 31.5 ms | | 21,589,677 | 300,255 |
+| `Stat/cold` | 3,962 | 0.260 ms | | 40,497 | 366 |
+| `Stat/warm` | 69,956 | 0.0171 ms | | 2,437 | 57 |
 
-Benchmarks give §3 and §12 a numeric target instead of a vibe.
+Measured 2026-12-22 in one run at the default 1s benchtime: AMD Ryzen 9
+9950X (32 threads), linux/amd64, go1.27.4, files on btrfs. The host was
+shared and busy (load average 22), so the times are rough; the
+allocation counts are the steadier baseline. Upload memory does not grow
+with the file's size.
+
+There is no metadata cache yet (§13), so `Stat/cold` is a new mount and
+its first Stat, and `Stat/warm` is a Stat over a pooled connection. A
+cache hit needs its own benchmark when §13 lands.
 
 ### 15. Zero-copy on the C boundary · M
 The current C-ABI always goes `[]byte → C.CBytes → C.free`. For reads
@@ -235,7 +250,7 @@ chore test:unit     no server, no container
 chore test:native   the same with -race and a coverage profile
 chore test          everything CI runs: nine servers, every driver's
                     tagged integration tests and the C ABI, in containers
-chore bench         go test -bench=. ./ftp
+chore bench         the FTP benchmarks; fails if none ran
 chore archives      the nine c-archives into dist/
 chore tui           build the TUI
 chore coverage:html open the HTML report

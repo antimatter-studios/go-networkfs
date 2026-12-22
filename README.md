@@ -399,7 +399,7 @@ chore --list
 | `chore archives` | The nine c-archives (darwin, for the macOS consumer) into `dist/`; `chore artifact` prints that directory. |
 | `chore archives:host` | The same nine built for THIS host — what the `c-archive builds` job checks. |
 | `chore tui` | `build/networkfs`, the TUI binary. |
-| `chore bench` | Streaming and list benchmarks against the embedded FTP server. |
+| `chore bench` | Upload, list and Stat benchmarks against the embedded FTP server, in about ten seconds. `chore bench -- -benchtime=1x` runs each once. Results are printed and kept in `tmp/logs/bench.log`; the recorded baseline is in [docs/ROADMAP.md](docs/ROADMAP.md) §14. |
 | `chore coverage:html` | Open an HTML report for the last coverage profile. |
 | `chore clean` | Remove `build/`, `dist/`, `tmp/` and `coverage.out`. |
 

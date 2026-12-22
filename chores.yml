@@ -551,8 +551,10 @@ tasks:
     cmds: ['scripts/fuzz.sh {{.CLI_ARGS}}']
 
   bench:
-    desc: Streaming and list benchmarks against the embedded FTP server
-    cmds: ['go test -run=^$ -bench=. -benchmem ./ftp/...']
+    desc: Upload, list and Stat benchmarks against the embedded FTP server
+    # Not a tier: the numbers are the output. Arguments go to `go test`:
+    #   chore bench -- -benchtime=1x
+    cmds: ['scripts/bench.sh {{.CLI_ARGS}}']
 
   coverage:html:
     desc: Open an HTML coverage report for the last profile in the browser
