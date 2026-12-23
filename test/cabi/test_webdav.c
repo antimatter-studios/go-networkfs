@@ -17,6 +17,7 @@
 #include "libwebdav.h"
 #include "conditional_stream_check.h"
 #include "http_fixture.h"
+#include "leak_check.h"
 #include "revision.h"
 
 static int failures = 0;
@@ -37,8 +38,8 @@ static int checks = 0;
 // EQUALITY, NOT "AT LEAST". A check added without moving the number is an
 // unreviewed change to what this file claims to prove, and it is exactly as
 // interesting as one removed. Raise it in the same commit that adds the check.
-#define EXPECTED_CHECKS_OFFLINE 67
-#define EXPECTED_CHECKS_MOUNTED 147
+#define EXPECTED_CHECKS_OFFLINE 69
+#define EXPECTED_CHECKS_MOUNTED 149
 
 static void check(int cond, const char *what) {
     checks++;
@@ -551,6 +552,28 @@ static void test_same_revision(void) {
     check(webdav_same_revision(NULL, "\"7-a\"") == 0, "same_revision: NULL is not the same as a tag");
 }
 
+// A failed stat or listdir hands over its message and keeps no copy (#250).
+// The fixture refuses PROPFIND, so every call on this mount fails.
+static void test_failed_calls_do_not_leak(void) {
+    static http_fixture fx;
+    if (fixture_start(&fx) != 0) {
+        check(0, "the HTTP fixture starts");
+        return;
+    }
+    const int id = 20;
+    char cfg[256];
+    fixture_config(&fx, cfg, sizeof cfg);
+    if (webdav_mount(id, cfg) != 0) {
+        check(0, "mount the HTTP fixture");
+        return;
+    }
+    check(leak_free_of("stat", webdav_stat, webdav_free, 1, id, "/missing"),
+          "a failed stat keeps no copy of its message");
+    check(leak_free_of("listdir", webdav_listdir, webdav_free, 1, id, "/missing"),
+          "a failed listdir keeps no copy of its message");
+    webdav_unmount(id);
+}
+
 // Built with -cover, the archive exposes a flush hook. A c-archive has no Go
 // main, so the runtime never writes its counters on the way out.
 #ifdef NETWORKFS_COVERAGE
@@ -570,6 +593,7 @@ int main(void) {
     test_download_fidelity();
     test_write_length_bounds();
     test_mounts_are_isolated();
+    test_failed_calls_do_not_leak();
     stream_check_unmounted(&streams_abi, check);
     conditional_check_unmounted(&conditional_streams_abi, check);
     test_mounted_round_trip();
