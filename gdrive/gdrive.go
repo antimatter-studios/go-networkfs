@@ -1073,6 +1073,9 @@ func (m *gdriveMount) uploadFile(ctx context.Context, path string, data *io.Sect
 	return nil
 }
 
+// queryEscaper escapes a name for a quoted string in a Drive search query.
+var queryEscaper = strings.NewReplacer(`\`, `\\`, `'`, `\'`)
+
 // resolvePath walks the path segment-by-segment, consulting the cache
 // and falling back to Drive queries by (parent, name).
 func (m *gdriveMount) resolvePath(ctx context.Context, path string) (string, error) {
@@ -1095,8 +1098,7 @@ func (m *gdriveMount) resolvePath(ctx context.Context, path string) (string, err
 			continue
 		}
 
-		escaped := strings.ReplaceAll(comp, "'", "\\'")
-		query := fmt.Sprintf("'%s' in parents and name = '%s' and trashed = false", currentID, escaped)
+		query := fmt.Sprintf("'%s' in parents and name = '%s' and trashed = false", currentID, queryEscaper.Replace(comp))
 		urlStr := fmt.Sprintf(
 			m.driveBase+"/files?q=%s&fields=files(id)&pageSize=1",
 			url.QueryEscape(query))
