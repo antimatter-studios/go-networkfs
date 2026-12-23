@@ -1,7 +1,7 @@
 package api
 
 import (
-	"errors"
+	"context"
 	"io"
 	"strings"
 )
@@ -109,6 +109,14 @@ func WriteFileIfMatch(driver Driver, path, revision string, data []byte) error {
 // conditional write. It is "" when the driver cannot establish it (see the
 // package notes above ConditionalDriver), and always "" with an error.
 func WriteFileIfMatchRevision(driver Driver, path, revision string, data []byte) (string, error) {
+	return WriteFileIfMatchContext(context.Background(), driver, path, revision, data)
+}
+
+// WriteFileIfMatchContext is WriteFileIfMatchRevision, waiting no longer than
+// ctx. An error wrapping ctx.Err() does not say whether the server applied
+// the write, or still will: read the file again before the next change to it.
+// The same holds for RemoveIfMatchContext and RenameIfMatchContext.
+func WriteFileIfMatchContext(ctx context.Context, driver Driver, path, revision string, data []byte) (string, error) {
 	conditional, ok := driver.(ConditionalDriver)
 	if !ok {
 		return "", ErrConditionNotSupported
@@ -117,11 +125,7 @@ func WriteFileIfMatchRevision(driver Driver, path, revision string, data []byte)
 	if err != nil {
 		return "", err
 	}
-	written, writeErr := writer.Write(data)
-	if writeErr == nil && written != len(data) {
-		writeErr = io.ErrShortWrite
-	}
-	if err := errors.Join(writeErr, writer.Close()); err != nil {
+	if err := writeAll(ctx, writer, data); err != nil {
 		return "", err
 	}
 	if reporter, ok := writer.(RevisionWriter); ok {
@@ -132,21 +136,33 @@ func WriteFileIfMatchRevision(driver Driver, path, revision string, data []byte)
 
 // RemoveIfMatch removes path through driver only if it is still at revision.
 func RemoveIfMatch(driver Driver, path, revision string) error {
+	return RemoveIfMatchContext(context.Background(), driver, path, revision)
+}
+
+// RemoveIfMatchContext is RemoveIfMatch, waiting no longer than ctx.
+func RemoveIfMatchContext(ctx context.Context, driver Driver, path, revision string) error {
 	conditional, ok := driver.(ConditionalDriver)
 	if !ok {
 		return ErrConditionNotSupported
 	}
-	return conditional.RemoveIfMatch(path, revision)
+	return AwaitErr(ctx, func() error { return conditional.RemoveIfMatch(path, revision) })
 }
 
 // RenameIfMatch moves oldPath to newPath through driver under the conditions
 // ConditionalDriver.RenameIfMatch describes.
 func RenameIfMatch(driver Driver, oldPath, newPath, oldRevision, newRevision string) error {
+	return RenameIfMatchContext(context.Background(), driver, oldPath, newPath, oldRevision, newRevision)
+}
+
+// RenameIfMatchContext is RenameIfMatch, waiting no longer than ctx.
+func RenameIfMatchContext(ctx context.Context, driver Driver, oldPath, newPath, oldRevision, newRevision string) error {
 	conditional, ok := driver.(ConditionalDriver)
 	if !ok {
 		return ErrConditionNotSupported
 	}
-	return conditional.RenameIfMatch(oldPath, newPath, oldRevision, newRevision)
+	return AwaitErr(ctx, func() error {
+		return conditional.RenameIfMatch(oldPath, newPath, oldRevision, newRevision)
+	})
 }
 
 // SameRevision reports whether revisions a and b name the same state of a

@@ -24,7 +24,13 @@ func Await[T any](ctx context.Context, fn func() (T, error)) (T, error) {
 		var zero T
 		return zero, fmt.Errorf("%w", err)
 	}
-	// Unbuffered, so that a result is handed over only while Await is here to
+	return race(ctx, fn)
+}
+
+// race is Await for an fn that must run even if ctx has already ended,
+// because it releases something.
+func race[T any](ctx context.Context, fn func() (T, error)) (T, error) {
+	// Unbuffered, so that a result is handed over only while race is here to
 	// return it.
 	done := make(chan awaitResult[T])
 	abandoned := make(chan struct{})
