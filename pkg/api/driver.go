@@ -55,7 +55,8 @@ type Driver interface {
 	// Mkdir creates a directory
 	Mkdir(ctx context.Context, path string) error
 
-	// Remove deletes a file or directory
+	// Remove deletes a file or directory. A path that does not exist is an
+	// error, ErrNotFound where the driver can recognise it.
 	Remove(ctx context.Context, path string) error
 
 	// Rename moves/renames a file or directory
