@@ -26,7 +26,6 @@ import "C"
 import (
 	"encoding/json"
 	"errors"
-	"io"
 	"math"
 	"unsafe"
 
@@ -191,7 +190,8 @@ func webdav_listdir(mountID C.int, path *C.char, outJSON **C.char) C.int {
 // Returns file data in out buffer (caller must free out.data with webdav_free).
 // On failure, and for an empty file, out.data is NULL and out.len is 0: there
 // is nothing to free. The whole file is read before 0 is returned; a download
-// that ends early returns 1, never a successful prefix.
+// that ends early returns 1, never a successful prefix. 4 means that the
+// call's deadline passed before the whole file had arrived.
 //
 //export webdav_openfile
 func webdav_openfile(mountID C.int, path *C.char, out *C.ByteSlice) C.int {
@@ -207,17 +207,9 @@ func webdav_openfile(mountID C.int, path *C.char, out *C.ByteSlice) C.int {
 	defer release()
 	ctx, cancel := deadlines.Context(int(mountID))
 	defer cancel()
-	reader, err := driver.OpenFile(ctx, stringFromC(path))
+	data, err := api.ReadFileContext(ctx, driver, stringFromC(path))
 	if err != nil {
 		return contextStatus(err)
-	}
-	// Only io.EOF ends a read cleanly; io.ReadAll does not report it. Any
-	// other error, io.ErrUnexpectedEOF from a body cut short of its
-	// Content-Length included, fails the call.
-	data, readErr := io.ReadAll(reader)
-	closeErr := reader.Close()
-	if readErr != nil || closeErr != nil {
-		return 1
 	}
 
 	setOutBytes(&out.data, &out.len, data)
@@ -228,7 +220,9 @@ func webdav_openfile(mountID C.int, path *C.char, out *C.ByteSlice) C.int {
 // data.len needs a non-NULL data.data; a buffer that breaks either rule is
 // refused before it is read, and nothing is sent. A zero data.len writes an
 // empty file whatever data.data holds.
-// Returns: 0 once the driver has accepted the whole file, closing it included.
+// Returns: 0 once the driver has accepted the whole file, closing it included,
+// 1 on failure, 4 when the call's deadline passed. After a 4 the server may
+// still replace the file, or may have already.
 //
 //export webdav_writefile
 func webdav_writefile(mountID C.int, path *C.char, data C.ByteSlice) C.int {
@@ -244,7 +238,7 @@ func webdav_writefile(mountID C.int, path *C.char, data C.ByteSlice) C.int {
 	ctx, cancel := deadlines.Context(int(mountID))
 	defer cancel()
 	if err := api.WriteFileContext(ctx, driver, stringFromC(path), goData); err != nil {
-		return 1
+		return contextStatus(err)
 	}
 	return 0
 }
@@ -312,11 +306,14 @@ func webdav_rename(mountID C.int, oldPath *C.char, newPath *C.char) C.int {
 //	   at the named paths was changed
 //	3  the driver cannot have the condition enforced by its server; nothing
 //	   was sent, and the operation is never performed unconditionally instead
+//	4  the call's deadline passed. The server may have applied the change, or
+//	   may still: treat the file as after a conflict, and read it again
 const (
 	conditionalOK          = 0
 	conditionalFailed      = 1
 	conditionalConflict    = 2
 	conditionalUnsupported = 3
+	conditionalExpired     = 4
 )
 
 func conditionalStatus(err error) C.int {
@@ -327,13 +324,15 @@ func conditionalStatus(err error) C.int {
 		return conditionalConflict
 	case errors.Is(err, api.ErrConditionNotSupported):
 		return conditionalUnsupported
+	case api.IsContextError(err):
+		return conditionalExpired
 	}
 	return conditionalFailed
 }
 
 // Writes data to path only if the file there is at revision. An empty or NULL
 // revision writes only if nothing exists at path, so an existing file is never
-// replaced. data follows webdav_writefile's rules. A refused or failed write
+// replaced. data follows webdav_writefile's rules. A write that returns 1, 2 or 3
 // leaves the existing file and its directory as they were.
 //
 //export webdav_writefile_if
@@ -347,7 +346,10 @@ func webdav_writefile_if(mountID C.int, path *C.char, data C.ByteSlice, revision
 		return conditionalFailed
 	}
 	defer release()
-	return conditionalStatus(api.WriteFileIfMatch(driver, stringFromC(path), stringFromC(revision), goData))
+	ctx, cancel := deadlines.Context(int(mountID))
+	defer cancel()
+	_, err := api.WriteFileIfMatchContext(ctx, driver, stringFromC(path), stringFromC(revision), goData)
+	return conditionalStatus(err)
 }
 
 // Writes exactly as webdav_writefile_if does, and on success sets *newRevision
@@ -377,7 +379,9 @@ func webdav_writefile_if_revision(mountID C.int, path *C.char, data C.ByteSlice,
 		return conditionalFailed
 	}
 	defer release()
-	created, err := api.WriteFileIfMatchRevision(driver, stringFromC(path), stringFromC(revision), goData)
+	ctx, cancel := deadlines.Context(int(mountID))
+	defer cancel()
+	created, err := api.WriteFileIfMatchContext(ctx, driver, stringFromC(path), stringFromC(revision), goData)
 	if err == nil && created != "" && newRevision != nil {
 		*newRevision = C.CString(created)
 	}
@@ -394,7 +398,9 @@ func webdav_remove_if(mountID C.int, path *C.char, revision *C.char) C.int {
 		return conditionalFailed
 	}
 	defer release()
-	return conditionalStatus(api.RemoveIfMatch(driver, stringFromC(path), stringFromC(revision)))
+	ctx, cancel := deadlines.Context(int(mountID))
+	defer cancel()
+	return conditionalStatus(api.RemoveIfMatchContext(ctx, driver, stringFromC(path), stringFromC(revision)))
 }
 
 // Moves oldPath to newPath only if oldPath is at oldRevision, which may not be
@@ -408,7 +414,9 @@ func webdav_rename_if(mountID C.int, oldPath *C.char, newPath *C.char, oldRevisi
 		return conditionalFailed
 	}
 	defer release()
-	return conditionalStatus(api.RenameIfMatch(driver, stringFromC(oldPath), stringFromC(newPath),
+	ctx, cancel := deadlines.Context(int(mountID))
+	defer cancel()
+	return conditionalStatus(api.RenameIfMatchContext(ctx, driver, stringFromC(oldPath), stringFromC(newPath),
 		stringFromC(oldRevision), stringFromC(newRevision)))
 }
 

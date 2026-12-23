@@ -22,7 +22,8 @@ var deadlines calldeadline.Deadlines
 // Sets the deadline, in milliseconds, of each later call on a mount whose
 // config has no deadline_ms. 0 clears it, and NETWORKFS_CALL_TIMEOUT_MS in
 // the environment then applies. A call still waiting for the server at its
-// deadline returns 4; ftp_mount and ftp_writefile return 1.
+// deadline returns 4; ftp_mount returns 1. The handle-based transfers and
+// listings have no deadline.
 //
 //export ftp_set_deadline_ms
 func ftp_set_deadline_ms(ms C.int) {
