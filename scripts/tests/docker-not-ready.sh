@@ -9,7 +9,7 @@
 set -uo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
-EXPECTED_CHECKS=26
+EXPECTED_CHECKS=32
 checks=0
 fails=0
 is() { # is DESCRIPTION EXPECTED ACTUAL
@@ -30,6 +30,7 @@ mkdir -p "$sandbox/bin"
 cat > "$sandbox/bin/docker" <<'FAKE'
 #!/usr/bin/env bash
 [ "$1" = info ] || exit 0
+if [ -n "${FAKE_TAKES:-}" ]; then sleep "$FAKE_TAKES"; fi # a slow runner: late to start
 echo asked >> "$FAKE_DIR/asked"
 if [ -n "${FAKE_IGNORES:-}" ]; then # the signal to stop
     trap '' TERM
@@ -74,6 +75,8 @@ asked() { wc -l < "$dir/asked" | tr -d ' '; }
 ask answers 30
 ask late 30 FAKE_REFUSALS=2
 ask never 3 FAKE_REFUSALS=999
+ask never-in-1s 3 FAKE_REFUSALS=999 FAKE_TAKES=1
+ask never-in-2s 3 FAKE_REFUSALS=999 FAKE_TAKES=2
 ask hangs 2 FAKE_HANGS=1
 ask ignores 2 FAKE_IGNORES=1
 ask then-hangs 4 FAKE_REFUSALS=999 FAKE_THEN_HANGS=1
@@ -92,6 +95,12 @@ is "in the time given" 1 "$((took <= 8))"
 is "and not at once" 1 "$(($(asked) > 1))"
 is "with Docker's own last words" 1 "$(grep -c 'Cannot connect to the daemon: try [0-9]' "$dir/said")"
 is "and what that means" 1 "$(grep -c 'did not answer in 3 s' "$dir/said")"
+
+# A runner that is slow to start each try is no reason to ask only once (#252).
+for slow in never-in-1s never-in-2s; do
+    result "$slow"; is "$slow: one that never answers fails" 1 "$status"
+    is "$slow: and not at once" 1 "$(($(asked) > 1))"
+done
 
 result hangs; is "one that hangs fails" 1 "$status"
 is "in the time given too" 1 "$((took <= 8))"
