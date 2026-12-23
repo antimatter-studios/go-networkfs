@@ -380,14 +380,14 @@ func (d *SFTPDriver) ListDirFunc(ctx context.Context, dir string, yield func(api
 
 	var r *dirReader
 	var handle string
-	err := m.withReconnect("list_dir", func(*sftp.Client) error {
+	err := m.withReconnect("list_dir", func(client *sftp.Client) error {
 		reader, err := m.dirReader()
 		if err != nil {
 			return err
 		}
 		h, err := reader.opendir(m.rootPath + dir)
 		if err != nil {
-			return err
+			return mapMissing(err, client.Stat, m.rootPath+dir)
 		}
 		r, handle = reader, h
 		return nil
