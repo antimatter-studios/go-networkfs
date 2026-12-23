@@ -19,6 +19,7 @@ import (
 
 	"github.com/antimatter-studios/go-networkfs/internal/bodylimit"
 	"github.com/antimatter-studios/go-networkfs/internal/mountslot"
+	"github.com/antimatter-studios/go-networkfs/internal/sentinel"
 	"github.com/antimatter-studios/go-networkfs/internal/uploadbuffer"
 	"github.com/antimatter-studios/go-networkfs/pkg/api"
 	"github.com/antimatter-studios/go-networkfs/pkg/fsutil"
@@ -223,7 +224,8 @@ func dbxPath(path string) string {
 	return path
 }
 
-// wrapDbxError adds a helpful hint when the Dropbox API reports a
+// wrapDbxError makes an error about a missing path match api.ErrNotFound,
+// with the SDK's error still in reach. It adds a helpful hint when the Dropbox API reports a
 // missing_scope error, and surfaces dead-refresh-token failures with
 // the `oauth_reauth_required:` prefix so the host-side supervisor can
 // auto-trigger an OAuth re-authorise flow without the user touching
@@ -250,6 +252,9 @@ func wrapDbxError(err error) error {
 	msg := err.Error()
 	if strings.Contains(msg, "missing_scope") {
 		return fmt.Errorf("Dropbox API error: missing required permission scope. Please check your app's permissions and access token. (error: %s)", msg)
+	}
+	if isNotFound(err) {
+		return sentinel.Wrap(err, api.ErrNotFound)
 	}
 	return err
 }
