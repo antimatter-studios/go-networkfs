@@ -180,7 +180,8 @@ func (d *S3Driver) stat(path string) (api.FileInfo, error) {
 	key := m.toKey(p)
 
 	// File?
-	if info, err := m.client.StatObject(oplog.Background("stat"), m.bucket, key, minio.StatObjectOptions{}); err == nil {
+	info, headErr := m.client.StatObject(oplog.Background("stat"), m.bucket, key, minio.StatObjectOptions{})
+	if headErr == nil {
 		return api.FileInfo{
 			Name:    fsutil.NameFromPath(p),
 			Path:    p,
@@ -204,7 +205,7 @@ func (d *S3Driver) stat(path string) (api.FileInfo, error) {
 	defer stopListing(cancel, ch)
 	if obj, ok := <-ch; ok {
 		if obj.Err != nil {
-			return api.FileInfo{}, obj.Err
+			return api.FileInfo{}, mapError(obj.Err)
 		}
 		return api.FileInfo{
 			Name:  fsutil.NameFromPath(p),
@@ -213,6 +214,11 @@ func (d *S3Driver) stat(path string) (api.FileInfo, error) {
 		}, nil
 	}
 
+	// No directory either. Unless S3 said the file is missing, what it did say
+	// is the answer.
+	if !isMissingKey(headErr) {
+		return api.FileInfo{}, mapError(headErr)
+	}
 	return api.FileInfo{}, api.ErrNotFound
 }
 
@@ -254,7 +260,7 @@ func (d *S3Driver) ListDirFunc(ctx context.Context, path string, yield func(api.
 		}
 		page, err := core.ListObjectsV2(m.bucket, dirPrefix, "", token, "/", listPageSize)
 		if err != nil {
-			return err
+			return mapError(err)
 		}
 
 		objects, prefixes := page.Contents, page.CommonPrefixes
@@ -346,13 +352,14 @@ func (d *S3Driver) openfile(path string) (io.ReadCloser, error) {
 	obj, err := m.client.GetObject(oplog.Background("open_file"), m.bucket, key, minio.GetObjectOptions{})
 	if err != nil {
 		release()
-		return nil, err
+		return nil, mapError(err)
 	}
 	// GetObject is lazy: StatObject surfaces not-found / permission errors
 	// before returning the stream so callers see them on OpenFile rather
 	// than on the first Read.
 	if _, err := obj.Stat(); err != nil {
 		obj.Close()
+		err = m.mapHeadError(oplog.Background("open_file"), err)
 		release()
 		return nil, err
 	}
@@ -369,7 +376,7 @@ func (d *S3Driver) readAt(ctx context.Context, path string, offset, length int64
 	key := m.toKey(fsutil.NormPath(path))
 	info, err := m.client.StatObject(ctx, m.bucket, key, minio.StatObjectOptions{})
 	if err != nil {
-		return nil, err
+		return nil, m.mapHeadError(ctx, err)
 	}
 	if offset >= info.Size {
 		return nil, io.EOF
@@ -385,7 +392,7 @@ func (d *S3Driver) readAt(ctx context.Context, path string, offset, length int64
 	opts.SetRange(offset, end)
 	obj, err := m.client.GetObject(ctx, m.bucket, key, opts)
 	if err != nil {
-		return nil, err
+		return nil, mapError(err)
 	}
 	defer obj.Close()
 	data, err := io.ReadAll(io.LimitReader(obj, length))
@@ -393,7 +400,7 @@ func (d *S3Driver) readAt(ctx context.Context, path string, offset, length int64
 		return nil, io.EOF
 	}
 	if err != nil && len(data) == 0 {
-		return nil, err
+		return nil, mapError(err)
 	}
 	if len(data) == 0 {
 		return nil, io.EOF
@@ -413,6 +420,12 @@ type leasedObject struct {
 	*minio.Object
 	release func()
 	once    sync.Once
+}
+
+// Read reports a refusal of the content, which OpenFile does not ask for.
+func (o *leasedObject) Read(p []byte) (int, error) {
+	n, err := o.Object.Read(p)
+	return n, mapError(err)
 }
 
 func (o *leasedObject) Close() error {
@@ -463,7 +476,7 @@ func (w *s3Writer) Close() error {
 		}
 		_, err := w.mount.client.PutObject(oplog.Background("create_file"), w.mount.bucket, w.key,
 			data, data.Size(), minio.PutObjectOptions{ContentType: "application/octet-stream"})
-		return err
+		return mapError(err)
 	})
 }
 
@@ -490,7 +503,7 @@ func (d *S3Driver) mkdir(path string) error {
 	_, err := m.client.PutObject(oplog.Background("mkdir"), m.bucket, key,
 		bytes.NewReader(nil), 0,
 		minio.PutObjectOptions{ContentType: "application/x-directory"})
-	return err
+	return mapError(err)
 }
 
 // Remove deletes a file or an (empty) directory. Directories are
@@ -508,15 +521,16 @@ func (d *S3Driver) remove(path string) error {
 	key := m.toKey(p)
 
 	// File path.
-	if _, err := m.client.StatObject(oplog.Background("remove"), m.bucket, key, minio.StatObjectOptions{}); err == nil {
-		return m.client.RemoveObject(oplog.Background("remove"), m.bucket, key, minio.RemoveObjectOptions{})
+	_, headErr := m.client.StatObject(oplog.Background("remove"), m.bucket, key, minio.StatObjectOptions{})
+	if headErr == nil {
+		return mapError(m.client.RemoveObject(oplog.Background("remove"), m.bucket, key, minio.RemoveObjectOptions{}))
 	}
 
 	// Directory: must be empty (ignoring its own placeholder).
 	dirPrefix := key + "/"
 	ctx, cancel := context.WithCancel(oplog.Background("remove"))
 
-	hasChildren := false
+	hasChildren, hasPlaceholder := false, false
 	objects := m.client.ListObjects(ctx, m.bucket, minio.ListObjectsOptions{
 		Prefix:    dirPrefix,
 		Recursive: true,
@@ -525,9 +539,10 @@ func (d *S3Driver) remove(path string) error {
 	defer stopListing(cancel, objects)
 	for obj := range objects {
 		if obj.Err != nil {
-			return obj.Err
+			return mapError(obj.Err)
 		}
 		if obj.Key == dirPrefix {
+			hasPlaceholder = true
 			continue
 		}
 		hasChildren = true
@@ -537,7 +552,13 @@ func (d *S3Driver) remove(path string) error {
 		return &api.DriverError{Code: 30, Message: "s3: directory not empty: " + p}
 	}
 
-	return m.client.RemoveObject(oplog.Background("remove"), m.bucket, dirPrefix, minio.RemoveObjectOptions{})
+	// Nothing shows a directory, and S3 did not say the file is missing: it may
+	// still be there, so it must not be reported as removed.
+	if !hasPlaceholder && !isMissingKey(headErr) {
+		return mapError(headErr)
+	}
+
+	return mapError(m.client.RemoveObject(oplog.Background("remove"), m.bucket, dirPrefix, minio.RemoveObjectOptions{}))
 }
 
 // Rename moves/renames a file or directory. S3 has no native rename:
@@ -554,13 +575,14 @@ func (d *S3Driver) rename(oldPath, newPath string) error {
 	dstKey := m.toKey(fsutil.NormPath(newPath))
 
 	// File?
-	if _, err := m.client.StatObject(oplog.Background("rename"), m.bucket, srcKey, minio.StatObjectOptions{}); err == nil {
+	_, headErr := m.client.StatObject(oplog.Background("rename"), m.bucket, srcKey, minio.StatObjectOptions{})
+	if headErr == nil {
 		if _, err := m.client.CopyObject(oplog.Background("rename"),
 			minio.CopyDestOptions{Bucket: m.bucket, Object: dstKey},
 			minio.CopySrcOptions{Bucket: m.bucket, Object: srcKey}); err != nil {
-			return err
+			return mapError(err)
 		}
-		return m.client.RemoveObject(oplog.Background("rename"), m.bucket, srcKey, minio.RemoveObjectOptions{})
+		return mapError(m.client.RemoveObject(oplog.Background("rename"), m.bucket, srcKey, minio.RemoveObjectOptions{}))
 	}
 
 	// Directory: walk every descendant.
@@ -577,24 +599,27 @@ func (d *S3Driver) rename(oldPath, newPath string) error {
 	defer stopListing(cancel, objects)
 	for obj := range objects {
 		if obj.Err != nil {
-			return obj.Err
+			return mapError(obj.Err)
 		}
 		newKey := dstPrefix + strings.TrimPrefix(obj.Key, srcPrefix)
 		if _, err := m.client.CopyObject(oplog.Background("rename"),
 			minio.CopyDestOptions{Bucket: m.bucket, Object: newKey},
 			minio.CopySrcOptions{Bucket: m.bucket, Object: obj.Key}); err != nil {
-			return err
+			return mapError(err)
 		}
 		toDelete = append(toDelete, obj.Key)
 	}
 
 	if len(toDelete) == 0 {
+		if !isMissingKey(headErr) {
+			return mapError(headErr)
+		}
 		return api.ErrNotFound
 	}
 
 	for _, k := range toDelete {
 		if err := m.client.RemoveObject(oplog.Background("rename"), m.bucket, k, minio.RemoveObjectOptions{}); err != nil {
-			return err
+			return mapError(err)
 		}
 	}
 	return nil
@@ -621,7 +646,7 @@ func (d *S3Driver) checksum(path, algorithm string) (string, error) {
 
 	info, err := m.client.StatObject(oplog.Background("checksum"), m.bucket, m.toKey(p), minio.StatObjectOptions{})
 	if err != nil {
-		return "", err
+		return "", m.mapHeadError(oplog.Background("checksum"), err)
 	}
 	etag := strings.ToLower(strings.Trim(strings.TrimSpace(info.ETag), "\""))
 	if etag == "" {
