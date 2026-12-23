@@ -139,6 +139,11 @@ func (h *Hung) Checksum(ctx context.Context, _, _ string) (string, error) {
 	return "", h.wait(ctx)
 }
 
+// GetThumbnail makes Hung an api.Thumbnailer.
+func (h *Hung) GetThumbnail(ctx context.Context, _ string, _ int) ([]byte, error) {
+	return nil, h.wait(ctx)
+}
+
 // Deadlines checks the exports every archive has against h, which is mounted
 // as mount 1 with a deadline. unmount comes last.
 func Deadlines[I ~int32, E, B any, R ~int32](
@@ -163,8 +168,7 @@ func Deadlines[I ~int32, E, B any, R ~int32](
 		var out B
 		return int(openfile(1, path, &out))
 	})
-	// libnetworkfs.a reports every failed write as 1, an expired one too.
-	Within(t, "writefile", 1, h.Stop, func() int {
+	Within(t, "writefile", timedOut, h.Stop, func() int {
 		var empty B
 		return int(writefile(1, path, empty))
 	})
