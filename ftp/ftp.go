@@ -511,6 +511,9 @@ func (d *FTPDriver) listdir(path string) ([]api.FileInfo, error) {
 			}
 			out = append(out, fileInfoFrom(e, prefix+e.Name()))
 		}
+		if len(entries) == 0 && client.missing(absPath) {
+			return errMissingDir(path)
+		}
 		result = out
 		return nil
 	})
