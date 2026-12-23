@@ -25,6 +25,7 @@ import (
 
 	"github.com/antimatter-studios/go-networkfs/internal/oplog"
 	"github.com/antimatter-studios/go-networkfs/internal/pathconfine"
+	"github.com/antimatter-studios/go-networkfs/internal/sentinel"
 	"github.com/antimatter-studios/go-networkfs/pkg/api"
 	"github.com/antimatter-studios/goftp"
 )
@@ -500,7 +501,7 @@ func (d *FTPDriver) stat(path string) (api.FileInfo, error) {
 		}
 		fi, err := client.Stat(absPath)
 		if err != nil {
-			return err
+			return client.mapStatMissing(err, absPath)
 		}
 		if fi.IsDir() {
 			entry, err := statViaParent(client, absPath)
@@ -508,7 +509,7 @@ func (d *FTPDriver) stat(path string) (api.FileInfo, error) {
 			case err == nil:
 				fi = entry
 			case errors.Is(err, os.ErrNotExist):
-				return err
+				return sentinel.Wrap(err, api.ErrNotFound)
 			}
 		}
 		info = fileInfoFrom(fi, path)
@@ -571,7 +572,7 @@ func (d *FTPDriver) listdir(path string) ([]api.FileInfo, error) {
 		}
 		entries, err := client.ReadDir(absPath)
 		if err != nil {
-			return err
+			return client.mapMissing(err, absPath)
 		}
 
 		prefix := path
@@ -633,7 +634,7 @@ func (d *FTPDriver) openfile(path string) (io.ReadCloser, error) {
 	n, err := pr.Read(first)
 	if err != nil && err != io.EOF {
 		pr.CloseWithError(err)
-		return nil, err
+		return nil, client.mapMissing(err, absPath)
 	}
 
 	return &primedReader{first: first[:n], rest: pr}, nil
@@ -747,18 +748,18 @@ func (d *FTPDriver) createfile(path string) (io.WriteCloser, error) {
 }
 
 // Mkdir creates a directory
-func (d *FTPDriver) mkdir(path string) error {
+func (d *FTPDriver) mkdir(dir string) error {
 	client, rootPath := d.current()
 	if client == nil {
 		return api.ErrNotConnected
 	}
 
 	return d.withReconnect("mkdir", client, func(client *pool) error {
-		absPath, err := resolveFTPPath(client, rootPath, path, true)
+		absPath, err := resolveFTPPath(client, rootPath, dir, true)
 		if err != nil {
 			return err
 		}
-		return client.Mkdir(absPath)
+		return client.mapMissing(client.Mkdir(absPath), path.Dir(absPath))
 	})
 }
 
@@ -813,14 +814,14 @@ func (d *FTPDriver) remove(path string) error {
 		}
 		entry, err := ftpEntryAt(client, absPath)
 		if err != nil {
-			return err
+			return client.mapMissing(err, absPath)
 		}
 		if entry.Symlink {
 			// Delete the link itself; never fall back to RMD, which some servers
 			// apply to the target directory instead of the link.
-			return client.Delete(absPath)
+			return client.mapMissing(client.Delete(absPath), absPath)
 		}
-		return removeNode(client, absPath)
+		return client.mapMissing(removeNode(client, absPath), absPath)
 	})
 }
 
@@ -840,7 +841,11 @@ func (d *FTPDriver) rename(oldPath, newPath string) error {
 		if err != nil {
 			return err
 		}
-		return client.Rename(absOldPath, absNewPath)
+		err = client.Rename(absOldPath, absNewPath)
+		if mapped := client.mapMissing(err, absOldPath); errors.Is(mapped, api.ErrNotFound) {
+			return mapped
+		}
+		return client.mapMissing(err, path.Dir(absNewPath))
 	})
 }
 
@@ -882,7 +887,7 @@ func (d *FTPDriver) checksum(path, algorithm string) (string, error) {
 			}
 		}
 		sum, err = client.Checksum(absPath, chosen)
-		return err
+		return client.mapMissing(err, absPath)
 	})
 	return sum, err
 }
@@ -985,7 +990,7 @@ func (d *FTPDriver) readAt(path string, offset, length int64) ([]byte, error) {
 	}
 	data, err := client.RetrieveRange(absPath, offset, length)
 	if err != nil {
-		return nil, err
+		return nil, client.mapMissing(err, rootPath+path)
 	}
 	if len(data) == 0 {
 		return nil, io.EOF
