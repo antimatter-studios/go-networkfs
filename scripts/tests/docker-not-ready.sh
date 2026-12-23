@@ -9,7 +9,7 @@
 set -uo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
-EXPECTED_CHECKS=32
+EXPECTED_CHECKS=33
 checks=0
 fails=0
 is() { # is DESCRIPTION EXPECTED ACTUAL
@@ -129,6 +129,8 @@ is "and it is gone" gone "$(kill -0 "$(tail -1 "$dir/pids")" 2>/dev/null && echo
 
 result then-hangs
 is "the error before a try that hangs is shown" 1 "$(grep -c 'daemon: try 1' "$dir/said")"
+# Whole seconds: a wait of 4 s takes more than 3, and a slow runner only adds to it.
+is "and it is not given up early" 1 "$((took >= 3))"
 
 result once; is "with no time given it is asked once" 1 "$(asked)"
 
