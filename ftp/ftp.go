@@ -560,14 +560,17 @@ func (d *FTPDriver) openfile(path string) (io.ReadCloser, error) {
 // primedReader replays the byte OpenFile consumed to find out whether
 // the transfer was going to work, then gets out of the way.
 type primedReader struct {
+	mu    sync.Mutex // guards first: Close may be called during a Read
 	first []byte
 	rest  *io.PipeReader
 }
 
 func (r *primedReader) Read(p []byte) (int, error) {
-	if len(r.first) > 0 {
-		n := copy(p, r.first)
-		r.first = r.first[n:]
+	r.mu.Lock()
+	n := copy(p, r.first)
+	r.first = r.first[n:]
+	r.mu.Unlock()
+	if n > 0 || len(p) == 0 {
 		return n, nil
 	}
 	return r.rest.Read(p)
@@ -576,7 +579,9 @@ func (r *primedReader) Read(p []byte) (int, error) {
 // Close stops the transfer. The goroutine feeding the pipe unblocks on
 // its next write, so abandoning a partly-read file does not leak it.
 func (r *primedReader) Close() error {
+	r.mu.Lock()
 	r.first = nil
+	r.mu.Unlock()
 	return r.rest.Close()
 }
 

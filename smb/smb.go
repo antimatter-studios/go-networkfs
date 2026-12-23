@@ -560,9 +560,19 @@ type leasedFile struct {
 	*smb2.File
 	release func()
 	once    sync.Once
+	busy    sync.Mutex
+}
+
+// Read holds off Close, which clears the handle a read in progress is using.
+func (f *leasedFile) Read(p []byte) (int, error) {
+	f.busy.Lock()
+	defer f.busy.Unlock()
+	return f.File.Read(p)
 }
 
 func (f *leasedFile) Close() error {
+	f.busy.Lock()
+	defer f.busy.Unlock()
 	defer f.once.Do(f.release)
 	return f.File.Close()
 }

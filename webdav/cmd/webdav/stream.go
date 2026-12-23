@@ -66,6 +66,9 @@ func openResult(outHandle *C.int64_t, outErr **C.char, open func() (int64, error
 // otherwise, if it is not NULL, sets it to a message the caller frees with
 // webdav_free.
 //
+// No transfer or listing export has a deadline: each waits as long as the
+// server does, whatever deadline_ms or webdav_set_deadline_ms say.
+//
 //export webdav_open_read
 func webdav_open_read(mountID C.int, path *C.char, outHandle *C.int64_t, outErr **C.char) C.int {
 	return openResult(outHandle, outErr, func() (int64, error) {
