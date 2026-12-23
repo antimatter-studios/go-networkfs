@@ -91,6 +91,18 @@ cabi_faults() {   # $1 = driver
     GOCOVERDIR="$CABI_DIR/drivers/cov-faults-$1" "$CABI_DIR/drivers/faults_$1"
 }
 
+# What the archive does when its server stops answering
+# (test/cabi/deadline.c), against that same archive.
+cabi_deadline() {   # $1 = driver
+    local http=""
+    [ "$1" != webdav ] || http=-DHTTP_MOUNT
+    # shellcheck disable=SC2086
+    $CC -DDRIVER="$1" -DDRIVER_HEADER="\"lib$1.h\"" $http -o "$CABI_DIR/drivers/deadline_$1" \
+        test/cabi/deadline.c -I"$CABI_DIR/drivers" "$CABI_DIR/drivers/lib$1.a" $CABI_LDLIBS
+    mkdir -p "$CABI_DIR/drivers/cov-deadline-$1"
+    GOCOVERDIR="$CABI_DIR/drivers/cov-deadline-$1" "$CABI_DIR/drivers/deadline_$1"
+}
+
 cabi_drivers() {
     check_configs >/dev/null
     rm -rf "$CABI_DIR/drivers"
@@ -106,6 +118,7 @@ cabi_drivers() {
         CABI_CONFIG="$(config_for "$d")" GOCOVERDIR="$CABI_DIR/drivers/cov-$d" \
             "$CABI_DIR/drivers/test_$d"
         cabi_faults "$d"
+        cabi_deadline "$d"
         $GO tool covdata textfmt -i="$CABI_DIR/drivers/cov-$d" \
             -o "$CABI_DIR/drivers/$d.out"
     done
