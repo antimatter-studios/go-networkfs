@@ -791,7 +791,7 @@ func shouldRefreshAndRetry(status int) bool {
 // refresh". Shape matches the prior inline fmt.Errorf so no caller
 // sees a different error string.
 func formatAPIError(status int, body []byte) error {
-	return fmt.Errorf("API HTTP %d: %s", status, string(body))
+	return newAPIError("API", status, body)
 }
 
 // apiRawGET issues an authorized GET and returns the raw response. The
@@ -1023,7 +1023,7 @@ func (m *gdriveMount) uploadFile(path string, data *io.SectionReader) error {
 		// uploadFile keeps its own "upload HTTP ..." prefix rather than
 		// the generic "API HTTP ..." — callers distinguish upload
 		// failures from plain API failures by the string.
-		return fmt.Errorf("upload HTTP %d: %s", resp.StatusCode, string(b))
+		return newAPIError("upload", resp.StatusCode, b)
 	}
 
 	var result struct {
@@ -1070,7 +1070,7 @@ func (m *gdriveMount) resolvePath(path string) (string, error) {
 		}
 		filesArr, _ := result["files"].([]interface{})
 		if len(filesArr) == 0 {
-			return "", &api.DriverError{Code: 5, Message: "not found: " + builtPath}
+			return "", fmt.Errorf("%w: %s", api.ErrNotFound, builtPath)
 		}
 		obj, _ := filesArr[0].(map[string]interface{})
 		childID, _ := obj["id"].(string)
