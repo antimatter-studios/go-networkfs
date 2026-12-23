@@ -42,6 +42,7 @@ if [ -n "${FAKE_THEN_HANGS:-}" ] && [ "$(wc -l < "$FAKE_DIR/asked")" -gt 1 ]; th
 if [ -n "${FAKE_HANGS:-}" ]; then echo $$ >> "$FAKE_DIR/pids"; exec sleep 300; fi
 if [ "$(wc -l < "$FAKE_DIR/asked")" -le "${FAKE_REFUSALS:-0}" ]; then
     echo "Cannot connect to the daemon: try $(wc -l < "$FAKE_DIR/asked" | tr -d ' ')" >&2
+    if [ -n "${FAKE_CLOCK:-}" ] && [ "$(wc -l < "$FAKE_DIR/asked")" -eq "$FAKE_REFUSALS" ]; then : > "$FAKE_DIR/time-up"; fi
     exit 1
 fi
 echo "Server Version: 1"
@@ -50,16 +51,32 @@ chmod +x "$sandbox/bin/docker"
 
 # Only the question is run: the function as servers.sh has it.
 fns="$(sed -n '/^die() {/p; /^need_docker() {/,/^}/p' "$ROOT/scripts/servers.sh")"
+# WITH FAKE_CLOCK THE FAKE DOCKER SAYS WHEN THE TIME IS UP: at its last refusal, however long
+# that took to come, so a slow runner cannot use the time up (#252). One asked after that
+# answers, so a need_docker that does not give up then ends with 0. Unset, SECONDS is a
+# plain variable.
+# shellcheck disable=SC2016 # expanded by the shell that runs need_docker
+clock='unset SECONDS; SECONDS=0
+tick() { if [ -e "$FAKE_DIR/time-up" ]; then SECONDS="$FAKE_CLOCK"; fi; }
+sleep() { command sleep "$@"; tick; }
+wait() { local was=0; builtin wait "$@" || was=$?; tick; return "$was"; }'
 # THE CASES RUN SIDE BY SIDE, each with a folder of its own: most of them only wait.
 ask() { # ask NAME WAIT [VAR=VALUE...]
     mkdir "$sandbox/$1"; : > "$sandbox/$1/asked"; : > "$sandbox/$1/pids"
     worker "$1" ask_now "$@"
 }
 ask_now() {
-    local dir="$sandbox/$1" wait="$2" started status; shift 2
+    local dir="$sandbox/$1" wait="$2" started status pid; shift 2
     started=$SECONDS
     env PATH="$sandbox/bin:$PATH" FAKE_DIR="$dir" "$@" bash -c "set -euo pipefail; $fns
-need_docker $wait" > "$dir/said" 2>&1
+if [ -n \"\${FAKE_CLOCK:-}\" ]; then $clock
+fi
+need_docker $wait" > "$dir/said" 2>&1 &
+    pid=$!
+    # One that never ends is stopped, later than any case may take, and its status says so.
+    while kill -0 "$pid" 2>/dev/null && [ $((SECONDS - started)) -lt 40 ]; do sleep 0.1; done
+    kill -9 "$pid" 2>/dev/null
+    wait "$pid" 2>/dev/null
     status=$?
     echo "$status $((SECONDS - started)) complete" > "$dir/result"
 }
@@ -74,9 +91,9 @@ asked() { wc -l < "$dir/asked" | tr -d ' '; }
 
 ask answers 30
 ask late 30 FAKE_REFUSALS=2
-ask never 3 FAKE_REFUSALS=999
-ask never-in-1s 3 FAKE_REFUSALS=999 FAKE_TAKES=1
-ask never-in-2s 3 FAKE_REFUSALS=999 FAKE_TAKES=2
+ask never 3 FAKE_REFUSALS=2 FAKE_CLOCK=3
+ask never-in-1s 3 FAKE_REFUSALS=2 FAKE_CLOCK=3 FAKE_TAKES=1
+ask never-in-2s 3 FAKE_REFUSALS=2 FAKE_CLOCK=3 FAKE_TAKES=2
 ask hangs 2 FAKE_HANGS=1
 ask ignores 2 FAKE_IGNORES=1
 ask then-hangs 4 FAKE_REFUSALS=999 FAKE_THEN_HANGS=1
