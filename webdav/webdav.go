@@ -530,8 +530,10 @@ func (d *WebDAVDriver) mkdir(path string) (err error) {
 	return nil
 }
 
-// Remove deletes a file or directory. gowebdav's Remove handles both,
-// but fall through to RemoveAll if it fails (e.g. non-empty directory).
+// Remove deletes a file, or a directory with its contents. A path that does
+// not exist returns api.ErrNotFound. gowebdav reports DELETE's 404 as success,
+// so the status is read from the recorder. The DELETE is sent once: a repeat
+// answered 404 would hide why the first one failed.
 func (d *WebDAVDriver) remove(path string) (err error) {
 	defer func() {
 		if r := recover(); r != nil {
@@ -546,11 +548,16 @@ func (d *WebDAVDriver) remove(path string) (err error) {
 	}
 	defer release()
 
-	full := m.fullPath(path)
-	if rmErr := m.client.Remove(full); rmErr == nil {
-		return nil
+	client, recorder := m.conditionalClient(http.MethodDelete, "")
+	ctx := d.currentContext()
+	client.SetInterceptor(func(_ string, request *http.Request) {
+		*request = *request.WithContext(ctx)
+	})
+	err = client.Remove(m.fullPath(path))
+	if recorder.status == http.StatusNotFound {
+		return api.ErrNotFound
 	}
-	return m.client.RemoveAll(full)
+	return err
 }
 
 // Rename moves/renames a file or directory (overwrite=true).
