@@ -22,8 +22,8 @@
 # check with the building taken out precisely so it can be driven from here;
 # the floors are read out of the harness sources. What the numbers themselves
 # are worth was measured by running the harnesses both ways — 30 without a
-# config, 71 with, for a plain driver; 38 and 97 for SFTP; 73 and 161 for
-# WebDAV; 32 and 79 for S3; and 89 and 215 for the unified harness after its
+# config, 71 with, for a plain driver; 38 and 97 for SFTP; 75 and 163 for
+# WebDAV; 32 and 79 for S3; and 95 and 221 for the unified harness after its
 # capability checks, four of each being the mount-with-secrets checks and the
 # rest the capability checks (#211) — and recorded beside them in the C.
 #
@@ -146,10 +146,10 @@ check_floors() { # HARNESS OFFLINE MOUNTED
     if [ "$(awk '/#define EXPECTED_CHECKS_MOUNTED/ {print $3}' "$h")" = "$3" ]; then ok
     else fail "$1's mounted floor is the measured $3" "$(grep EXPECTED_CHECKS_MOUNTED "$h")"; fi
 }
-check_floors test_webdav.c 73 161
+check_floors test_webdav.c 75 163
 check_floors test_sftp.c 38 97
 check_floors test_s3.c 32 79
-check_floors test_networkfs.c 89 215
+check_floors test_networkfs.c 95 221
 
 # --- CI reaches the harnesses at all. --------------------------------------
 #
