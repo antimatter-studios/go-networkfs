@@ -24,7 +24,6 @@ typedef struct {
 import "C"
 
 import (
-	"context"
 	"encoding/json"
 	"errors"
 	"io"
@@ -111,7 +110,10 @@ func sftp_version() *C.char {
 
 // mountID: unique identifier for this mount instance
 // configJSON: {"host":"...","port":"22","user":"...","pass":"...","root":"/","use_ssh_agent":"false"}
-// Returns: 0 on success, 1 on mount failure, -1 on invalid JSON
+// deadline_ms in the config gives this mount and each call on it a deadline;
+// see sftp_set_deadline_ms.
+// Returns: 0 on success, 1 on mount failure, a passed deadline included, -1 on
+// invalid JSON
 //
 //export sftp_mount
 func sftp_mount(mountID C.int, configJSON *C.char) C.int {
@@ -119,14 +121,21 @@ func sftp_mount(mountID C.int, configJSON *C.char) C.int {
 	if err := jsonFromC(configJSON, &config); err != nil {
 		return -1 // Invalid JSON
 	}
+	deadlines.Configure(int(mountID), config)
 	connecting.Lock()
 	defer connecting.Unlock()
-	if err := api.CheckConfig(driver, config); err != nil {
+	if err := api.CheckConfig(currentDriver(), config); err != nil {
 		return 1 // Refused, and the live mount goes on
 	}
 	// A mount replaces the driver's connection, so open transfers end first.
 	mounts.DetachAll()
-	if err := driver.Mount(context.Background(), config); err != nil {
+	driver := currentDriver()
+	ctx, cancel := deadlines.Context(int(mountID))
+	defer cancel()
+	if err := driver.Mount(ctx, config); err != nil {
+		if ctx.Err() != nil {
+			abandonDriver() // This mount may still finish connecting
+		}
 		return 1 // Mount failed
 	}
 	mounts.Attach(int(mountID), driver)
@@ -138,9 +147,15 @@ func sftp_unmount(mountID C.int) C.int {
 	connecting.Lock()
 	defer connecting.Unlock()
 	mounts.DetachAll()
-	if err := driver.Unmount(context.Background()); err != nil {
-		return 1
+	ctx, cancel := deadlines.Context(int(mountID))
+	defer cancel()
+	if err := currentDriver().Unmount(ctx); err != nil {
+		if ctx.Err() != nil {
+			abandonDriver() // This unmount may still be under way
+		}
+		return contextStatus(err)
 	}
+	deadlines.Forget(int(mountID))
 	return 0
 }
 
@@ -148,10 +163,13 @@ func sftp_unmount(mountID C.int) C.int {
 //
 //export sftp_stat
 func sftp_stat(mountID C.int, path *C.char, outJSON **C.char) C.int {
-	info, err := driver.Stat(context.Background(), stringFromC(path))
+	driver := currentDriver()
+	ctx, cancel := deadlines.Context(int(mountID))
+	defer cancel()
+	info, err := driver.Stat(ctx, stringFromC(path))
 	if err != nil {
 		setOutString(outJSON, C.GoString(errorToC(err)))
-		return 1
+		return contextStatus(err)
 	}
 	*outJSON = jsonToC(info)
 	return 0
@@ -161,10 +179,13 @@ func sftp_stat(mountID C.int, path *C.char, outJSON **C.char) C.int {
 //
 //export sftp_listdir
 func sftp_listdir(mountID C.int, path *C.char, outJSON **C.char) C.int {
-	entries, err := driver.ListDir(context.Background(), stringFromC(path))
+	driver := currentDriver()
+	ctx, cancel := deadlines.Context(int(mountID))
+	defer cancel()
+	entries, err := driver.ListDir(ctx, stringFromC(path))
 	if err != nil {
 		setOutString(outJSON, C.GoString(errorToC(err)))
-		return 1
+		return contextStatus(err)
 	}
 	*outJSON = jsonToC(entries)
 	return 0
@@ -182,9 +203,12 @@ func sftp_openfile(mountID C.int, path *C.char, out *C.ByteSlice) C.int {
 	}
 	out.data = nil
 	out.len = 0
-	reader, err := driver.OpenFile(context.Background(), stringFromC(path))
+	driver := currentDriver()
+	ctx, cancel := deadlines.Context(int(mountID))
+	defer cancel()
+	reader, err := driver.OpenFile(ctx, stringFromC(path))
 	if err != nil {
-		return 1
+		return contextStatus(err)
 	}
 	// Only io.EOF ends a read cleanly; io.ReadAll does not report it. Any
 	// other error, io.ErrUnexpectedEOF from a body cut short of its
@@ -211,7 +235,10 @@ func sftp_writefile(mountID C.int, path *C.char, data C.ByteSlice) C.int {
 	if !ok {
 		return 1
 	}
-	if err := api.WriteFile(driver, stringFromC(path), goData); err != nil {
+	driver := currentDriver()
+	ctx, cancel := deadlines.Context(int(mountID))
+	defer cancel()
+	if err := api.WriteFileContext(ctx, driver, stringFromC(path), goData); err != nil {
 		return 1
 	}
 	return 0
@@ -219,24 +246,33 @@ func sftp_writefile(mountID C.int, path *C.char, data C.ByteSlice) C.int {
 
 //export sftp_mkdir
 func sftp_mkdir(mountID C.int, path *C.char) C.int {
-	if err := driver.Mkdir(context.Background(), stringFromC(path)); err != nil {
-		return 1
+	driver := currentDriver()
+	ctx, cancel := deadlines.Context(int(mountID))
+	defer cancel()
+	if err := driver.Mkdir(ctx, stringFromC(path)); err != nil {
+		return contextStatus(err)
 	}
 	return 0
 }
 
 //export sftp_remove
 func sftp_remove(mountID C.int, path *C.char) C.int {
-	if err := driver.Remove(context.Background(), stringFromC(path)); err != nil {
-		return 1
+	driver := currentDriver()
+	ctx, cancel := deadlines.Context(int(mountID))
+	defer cancel()
+	if err := driver.Remove(ctx, stringFromC(path)); err != nil {
+		return contextStatus(err)
 	}
 	return 0
 }
 
 //export sftp_rename
 func sftp_rename(mountID C.int, oldPath *C.char, newPath *C.char) C.int {
-	if err := driver.Rename(context.Background(), stringFromC(oldPath), stringFromC(newPath)); err != nil {
-		return 1
+	driver := currentDriver()
+	ctx, cancel := deadlines.Context(int(mountID))
+	defer cancel()
+	if err := driver.Rename(ctx, stringFromC(oldPath), stringFromC(newPath)); err != nil {
+		return contextStatus(err)
 	}
 	return 0
 }
@@ -255,13 +291,16 @@ func sftp_readlink(mountID C.int, path *C.char, outTarget **C.char, outErr **C.c
 	if outErr != nil {
 		*outErr = nil
 	}
-	target, err := api.Readlink(context.Background(), driver, stringFromC(path))
+	driver := currentDriver()
+	ctx, cancel := deadlines.Context(int(mountID))
+	defer cancel()
+	target, err := api.Readlink(ctx, driver, stringFromC(path))
 	if err != nil {
 		setOutString(outErr, err.Error())
 		if errors.Is(err, api.ErrNotSupported) {
 			return 2
 		}
-		return 1
+		return contextStatus(err)
 	}
 	setOutString(outTarget, target)
 	return 0
@@ -276,12 +315,15 @@ func sftp_symlink(mountID C.int, target *C.char, linkPath *C.char, outErr **C.ch
 	if outErr != nil {
 		*outErr = nil
 	}
-	if err := api.Symlink(context.Background(), driver, stringFromC(target), stringFromC(linkPath)); err != nil {
+	driver := currentDriver()
+	ctx, cancel := deadlines.Context(int(mountID))
+	defer cancel()
+	if err := api.Symlink(ctx, driver, stringFromC(target), stringFromC(linkPath)); err != nil {
 		setOutString(outErr, err.Error())
 		if errors.Is(err, api.ErrNotSupported) {
 			return 2
 		}
-		return 1
+		return contextStatus(err)
 	}
 	return 0
 }
@@ -297,13 +339,16 @@ func sftp_statfs(mountID C.int, path *C.char, outJSON **C.char) C.int {
 	if outJSON != nil {
 		*outJSON = nil
 	}
-	info, err := api.StatFS(context.Background(), driver, stringFromC(path))
+	driver := currentDriver()
+	ctx, cancel := deadlines.Context(int(mountID))
+	defer cancel()
+	info, err := api.StatFS(ctx, driver, stringFromC(path))
 	if err != nil {
 		setOutString(outJSON, err.Error())
 		if errors.Is(err, api.ErrNotSupported) {
 			return 2
 		}
-		return 1
+		return contextStatus(err)
 	}
 	*outJSON = jsonToC(info)
 	return 0
