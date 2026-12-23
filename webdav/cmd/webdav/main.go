@@ -163,7 +163,7 @@ func webdav_stat(mountID C.int, path *C.char, outJSON **C.char) C.int {
 	defer release()
 	info, err := driver.Stat(context.Background(), stringFromC(path))
 	if err != nil {
-		setOutString(outJSON, C.GoString(errorToC(err)))
+		setOutString(outJSON, err.Error())
 		return 1
 	}
 	setOutJSON(outJSON, info)
@@ -182,7 +182,7 @@ func webdav_listdir(mountID C.int, path *C.char, outJSON **C.char) C.int {
 	defer release()
 	entries, err := driver.ListDir(context.Background(), stringFromC(path))
 	if err != nil {
-		setOutString(outJSON, C.GoString(errorToC(err)))
+		setOutString(outJSON, err.Error())
 		return 1
 	}
 	setOutJSON(outJSON, entries)

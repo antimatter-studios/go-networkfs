@@ -775,7 +775,8 @@ int  networkfs_symlink(int mount_id, const char* target, const char* link_path, 
 int  networkfs_statfs(int mount_id, const char* path, char** out_json);
 int  networkfs_rename_over(int mount_id, const char* old_path, const char* new_path,
                            char** out_err);
-int  networkfs_get_thumbnail(int mount_id, const char* path, int size_px, ByteSlice* out);
+int  networkfs_get_thumbnail(int mount_id, const char* path, int size_px, ByteSlice* out,
+                             char** out_err);
 int  networkfs_get_stats(int32_t mount_id, char** out_json);
 int  networkfs_drivers(char** out_json);
 char* networkfs_version(void);

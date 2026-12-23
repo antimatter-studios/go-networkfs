@@ -162,7 +162,7 @@ func gdrive_unmount(mountID C.int) C.int {
 func gdrive_stat(mountID C.int, path *C.char, outJSON **C.char) C.int {
 	info, err := driver.Stat(context.Background(), stringFromC(path))
 	if err != nil {
-		setOutString(outJSON, C.GoString(errorToC(err)))
+		setOutString(outJSON, err.Error())
 		return 1
 	}
 	setOutJSON(outJSON, info)
@@ -175,7 +175,7 @@ func gdrive_stat(mountID C.int, path *C.char, outJSON **C.char) C.int {
 func gdrive_listdir(mountID C.int, path *C.char, outJSON **C.char) C.int {
 	entries, err := driver.ListDir(context.Background(), stringFromC(path))
 	if err != nil {
-		setOutString(outJSON, C.GoString(errorToC(err)))
+		setOutString(outJSON, err.Error())
 		return 1
 	}
 	setOutJSON(outJSON, entries)
