@@ -24,7 +24,6 @@ typedef struct {
 import "C"
 
 import (
-	"context"
 	"encoding/json"
 	"errors"
 	"io"
@@ -114,7 +113,10 @@ func webdav_version() *C.char {
 
 // mountID: unique identifier for this mount instance
 // configJSON: {"url":"...","host":"...","port":"443","user":"...","pass":"...","path":"/prefix"}
-// Returns: 0 on success, 1 on mount failure, -1 on invalid JSON
+// deadline_ms in the config gives this mount and each call on it a deadline;
+// see webdav_set_deadline_ms.
+// Returns: 0 on success, 1 on mount failure, a passed deadline included, -1 on
+// invalid JSON
 //
 //export webdav_mount
 func webdav_mount(mountID C.int, configJSON *C.char) C.int {
@@ -122,7 +124,10 @@ func webdav_mount(mountID C.int, configJSON *C.char) C.int {
 	if err := jsonFromC(configJSON, &config); err != nil {
 		return -1 // Invalid JSON
 	}
-	if err := mounts.Mount(context.Background(), int(mountID), webdav.DriverTypeID, config); err != nil {
+	deadlines.Configure(int(mountID), config)
+	ctx, cancel := deadlines.Context(int(mountID))
+	defer cancel()
+	if err := mounts.Mount(ctx, int(mountID), webdav.DriverTypeID, config); err != nil {
 		return 1 // Mount failed
 	}
 	return 0
@@ -130,9 +135,12 @@ func webdav_mount(mountID C.int, configJSON *C.char) C.int {
 
 //export webdav_unmount
 func webdav_unmount(mountID C.int) C.int {
-	if err := mounts.Unmount(context.Background(), int(mountID)); err != nil {
-		return 1
+	ctx, cancel := deadlines.Context(int(mountID))
+	defer cancel()
+	if err := mounts.Unmount(ctx, int(mountID)); err != nil {
+		return contextStatus(err)
 	}
+	deadlines.Forget(int(mountID))
 	return 0
 }
 
@@ -148,10 +156,12 @@ func webdav_stat(mountID C.int, path *C.char, outJSON **C.char) C.int {
 		return 1
 	}
 	defer release()
-	info, err := driver.Stat(context.Background(), stringFromC(path))
+	ctx, cancel := deadlines.Context(int(mountID))
+	defer cancel()
+	info, err := driver.Stat(ctx, stringFromC(path))
 	if err != nil {
 		setOutString(outJSON, C.GoString(errorToC(err)))
-		return 1
+		return contextStatus(err)
 	}
 	*outJSON = jsonToC(info)
 	return 0
@@ -167,10 +177,12 @@ func webdav_listdir(mountID C.int, path *C.char, outJSON **C.char) C.int {
 		return 1
 	}
 	defer release()
-	entries, err := driver.ListDir(context.Background(), stringFromC(path))
+	ctx, cancel := deadlines.Context(int(mountID))
+	defer cancel()
+	entries, err := driver.ListDir(ctx, stringFromC(path))
 	if err != nil {
 		setOutString(outJSON, C.GoString(errorToC(err)))
-		return 1
+		return contextStatus(err)
 	}
 	*outJSON = jsonToC(entries)
 	return 0
@@ -193,9 +205,11 @@ func webdav_openfile(mountID C.int, path *C.char, out *C.ByteSlice) C.int {
 		return 1
 	}
 	defer release()
-	reader, err := driver.OpenFile(context.Background(), stringFromC(path))
+	ctx, cancel := deadlines.Context(int(mountID))
+	defer cancel()
+	reader, err := driver.OpenFile(ctx, stringFromC(path))
 	if err != nil {
-		return 1
+		return contextStatus(err)
 	}
 	// Only io.EOF ends a read cleanly; io.ReadAll does not report it. Any
 	// other error, io.ErrUnexpectedEOF from a body cut short of its
@@ -227,7 +241,9 @@ func webdav_writefile(mountID C.int, path *C.char, data C.ByteSlice) C.int {
 		return 1
 	}
 	defer release()
-	if err := api.WriteFile(driver, stringFromC(path), goData); err != nil {
+	ctx, cancel := deadlines.Context(int(mountID))
+	defer cancel()
+	if err := api.WriteFileContext(ctx, driver, stringFromC(path), goData); err != nil {
 		return 1
 	}
 	return 0
@@ -240,8 +256,10 @@ func webdav_mkdir(mountID C.int, path *C.char) C.int {
 		return 1
 	}
 	defer release()
-	if err := driver.Mkdir(context.Background(), stringFromC(path)); err != nil {
-		return 1
+	ctx, cancel := deadlines.Context(int(mountID))
+	defer cancel()
+	if err := driver.Mkdir(ctx, stringFromC(path)); err != nil {
+		return contextStatus(err)
 	}
 	return 0
 }
@@ -253,8 +271,10 @@ func webdav_remove(mountID C.int, path *C.char) C.int {
 		return 1
 	}
 	defer release()
-	if err := driver.Remove(context.Background(), stringFromC(path)); err != nil {
-		return 1
+	ctx, cancel := deadlines.Context(int(mountID))
+	defer cancel()
+	if err := driver.Remove(ctx, stringFromC(path)); err != nil {
+		return contextStatus(err)
 	}
 	return 0
 }
@@ -266,8 +286,10 @@ func webdav_rename(mountID C.int, oldPath *C.char, newPath *C.char) C.int {
 		return 1
 	}
 	defer release()
-	if err := driver.Rename(context.Background(), stringFromC(oldPath), stringFromC(newPath)); err != nil {
-		return 1
+	ctx, cancel := deadlines.Context(int(mountID))
+	defer cancel()
+	if err := driver.Rename(ctx, stringFromC(oldPath), stringFromC(newPath)); err != nil {
+		return contextStatus(err)
 	}
 	return 0
 }

@@ -182,10 +182,29 @@ Every `api.Driver` operation takes a `context.Context` first, and so does
 `api.MountManager`. Cancelling a context or letting its deadline pass makes a
 blocked `Stat`, `ListDir`, `OpenFile` or other driver call return an error
 wrapping `context.Canceled` or `context.DeadlineExceeded` promptly, while the
-mount stays usable for later calls. The C ABI creates a context per call: set
-`deadline_ms` in the mount config, call `networkfs_set_deadline_ms`, or set
-`NETWORKFS_CALL_TIMEOUT_MS` in the environment; an expired call returns code
-`4` with a `context deadline exceeded` message.
+mount stays usable for later calls.
+
+Both C libraries, `libnetworkfs.a` and the per-driver archives, create a
+context per call. Its deadline is the first of these that is set:
+
+1. `deadline_ms` in the mount config, for calls on that mount;
+2. `networkfs_set_deadline_ms`, or `<driver>_set_deadline_ms` in a per-driver
+   archive, for calls on every mount;
+3. `NETWORKFS_CALL_TIMEOUT_MS` in the environment.
+
+With none of them a call waits as long as the server does. A call whose
+deadline passes while it waits for the server returns `4`, and where it
+returns a message that says `context deadline exceeded`. Some calls differ:
+
+- A mount, `_writefile` and `networkfs_get_thumbnail` return their general
+  failure code instead.
+- `_openfile` and `_writefile` apply the deadline to opening the file, not to
+  the transfer that follows.
+- The `*_if` exports and the handle-based transfers and listings have no
+  deadline.
+
+A per-driver archive other than `libwebdav.a` holds one connection, and a
+mount or unmount that passes its deadline leaves it unmounted.
 
 ## What doesn't work
 
