@@ -57,3 +57,34 @@ func TestAMountPastItsDeadlineCannotReplaceALaterOne(t *testing.T) {
 		t.Error("the archive still uses the driver that a late mount can change")
 	}
 }
+
+// The deadline covers the contents of a file, not only opening it.
+func TestAFileWhoseServerStopsPartWayEndsAtItsDeadline(t *testing.T) {
+	config, path := stringToC(`{"deadline_ms":"100"}`), stringToC("/file")
+	defer s3_free(config)
+	defer s3_free(path)
+	streamtest.Contents(t, func(t *testing.T, stalled *streamtest.Stalled) {
+		real := driver
+		driver = stalled
+		t.Cleanup(func() { stalled.Stop(); mounts.DetachAll(); driver = real })
+		if got := s3_mount(1, config); got != 0 {
+			t.Fatalf("mount = %d, want 0", got)
+		}
+	}, path, s3_openfile, s3_writefile)
+}
+
+// The same, with the real driver and a server that stops answering.
+func TestAnObjectWhoseServerStopsPartWayEndsAtItsDeadline(t *testing.T) {
+	path := stringToC("/file")
+	defer s3_free(path)
+	streamtest.Transfers(t, func(t *testing.T) func() {
+		host, stop := streamtest.StallingHTTP(t)
+		config := stringToC(fmt.Sprintf(`{"endpoint":"%s","bucket":"bucket","access_key_id":"k","secret_access_key":"s","secure":"false","use_path_style":"true","deadline_ms":"1000"}`, host))
+		defer s3_free(config)
+		if got := s3_mount(1, config); got != 0 {
+			t.Fatalf("mount = %d, want 0", got)
+		}
+		t.Cleanup(func() { s3_unmount(1) })
+		return stop
+	}, path, s3_writefile, s3_openfile)
+}
