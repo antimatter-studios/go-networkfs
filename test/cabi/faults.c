@@ -7,7 +7,8 @@
 // what is tested is the export between the driver and the caller.
 //
 // A download is all of the file or a failure, never a successful prefix, and
-// an upload the driver did not accept is never a success.
+// an upload the driver did not accept is never a success. A failed stat or
+// listdir hands over its message and keeps no copy of it (#250).
 
 #include <stdint.h>
 #include <stdio.h>
@@ -15,6 +16,7 @@
 #include <string.h>
 
 #include DRIVER_HEADER
+#include "leak_check.h"
 
 #define JOIN_(a, b) a##b
 #define JOIN(a, b) JOIN_(a, b)
@@ -25,7 +27,7 @@
 static int failures = 0;
 static int checks = 0;
 
-#define EXPECTED_CHECKS 14
+#define EXPECTED_CHECKS 16
 
 static void check(int cond, const char *what) {
     checks++;
@@ -91,6 +93,10 @@ int main(void) {
     dangling.len = 7;
     upload_returns("/whole", dangling, 0, "a write with a length and no pointer fails");
     check((int)F(_fault_writes)() == sent, "a refused write sends nothing");
+
+    check(leak_free_of("stat", F(_stat), F(_free), 1, 1, "/missing"), "a failed stat keeps no copy of its message");
+    check(leak_free_of("listdir", F(_listdir), F(_free), 1, 1, "/missing"),
+          "a failed listdir keeps no copy of its message");
 
     if (checks != EXPECTED_CHECKS) {
         fprintf(stderr, "FAIL: %s: %d checks ran, %d expected\n", NAME(DRIVER), checks, EXPECTED_CHECKS);

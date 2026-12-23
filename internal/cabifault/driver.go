@@ -62,6 +62,16 @@ func (d *Driver) OpenFile(_ context.Context, path string) (io.ReadCloser, error)
 	return nil, api.ErrNotFound
 }
 
+// Stat fails for every path.
+func (d *Driver) Stat(context.Context, string) (api.FileInfo, error) {
+	return api.FileInfo{}, errLost
+}
+
+// ListDir fails for every path.
+func (d *Driver) ListDir(context.Context, string) ([]api.FileInfo, error) {
+	return nil, errLost
+}
+
 type writer struct {
 	driver             *Driver
 	writeErr, closeErr error

@@ -23,6 +23,7 @@
 
 #include "libnetworkfs.h"
 #include "http_fixture.h"
+#include "leak_check.h"
 #include "revision.h"
 #include "conditional_stream_check.h"
 
@@ -44,8 +45,8 @@ static int checks = 0;
 // EQUALITY, NOT "AT LEAST". A check added without moving the number is an
 // unreviewed change to what this file claims to prove, and it is exactly as
 // interesting as one removed. Raise it in the same commit that adds the check.
-#define EXPECTED_CHECKS_OFFLINE 85
-#define EXPECTED_CHECKS_MOUNTED 211
+#define EXPECTED_CHECKS_OFFLINE 91
+#define EXPECTED_CHECKS_MOUNTED 217
 
 static void check(int cond, const char *what) {
     checks++;
@@ -919,6 +920,77 @@ static void test_same_revision(void) {
     check(networkfs_same_revision(NULL, "\"7-a\"") == 0, "same_revision: NULL is not the same as a tag");
 }
 
+// A failed listdir hands over its message and keeps no copy; a failed stat
+// gives none (#250).
+// The fixture refuses PROPFIND, so every call on this mount fails.
+static void test_failed_calls_do_not_leak(void) {
+    static http_fixture fx;
+    if (fixture_start(&fx) != 0) {
+        check(0, "the HTTP fixture starts");
+        return;
+    }
+    const int id = 20;
+    char cfg[256];
+    fixture_config(&fx, cfg, sizeof cfg);
+    if (mount_fixture(id, cfg) != 0) {
+        check(0, "mount the HTTP fixture");
+        return;
+    }
+    check(leak_free_of("stat", networkfs_stat, networkfs_free, 0, id, "/missing"),
+          "a failed stat returns no message and keeps none");
+    check(leak_free_of("listdir", networkfs_listdir, networkfs_free, 1, id, "/missing"),
+          "a failed listdir keeps no copy of its message");
+    networkfs_unmount(id);
+}
+
+// The thumbnail is the result itself, so a NULL out is a failed call rather
+// than an unwanted string, and a failed call leaves nothing to free (#251).
+// Dropbox serves thumbnails; the fixture stands in for its API. The NULL call
+// is made once the same mount has served the thumbnail.
+static void test_thumbnail_out(void) {
+    static char sentinel;
+    static http_fixture fx;
+    if (fixture_start(&fx) != 0) {
+        check(0, "the HTTP fixture starts");
+        return;
+    }
+    const int id = 21;
+    char cfg[256];
+    snprintf(cfg, sizeof cfg, "{\"access_token\":\"t\",\"api_base_url\":\"http://127.0.0.1:%d\"}", fx.port);
+    char *err = NULL;
+    int rc = networkfs_mount(id, 4 /* Dropbox */, cfg, &err);
+    if (err) { networkfs_free(err); err = NULL; }
+    if (rc != 0) {
+        check(0, "mount Dropbox against the HTTP fixture");
+        return;
+    }
+
+    ByteSlice out;
+    out.data = &sentinel;
+    out.len = 99;
+    check(networkfs_get_thumbnail(4242, "/p.jpg", 64, &out, NULL) == 1 && out.data == NULL && out.len == 0,
+          "get_thumbnail on an unknown mount clears the caller's buffer and length");
+    out.data = &sentinel;
+    out.len = 99;
+    check(networkfs_get_thumbnail(id, "/p.jpg", 64, &out, &err) == 3 && out.data == NULL && out.len == 0,
+          "a refused get_thumbnail clears the caller's buffer and length");
+    if (err) { networkfs_free(err); err = NULL; }
+
+    fixture_put(&fx, "/content/2/files/get_thumbnail_v2", "jpeg", 4, 0, 0);
+    out.data = NULL;
+    out.len = 0;
+    check(networkfs_get_thumbnail(id, "/p.jpg", 64, &out, &err) == 0 && out.len == 4 && out.data != NULL &&
+              memcmp(out.data, "jpeg", 4) == 0,
+          "get_thumbnail returns the thumbnail");
+    if (err) { fprintf(stderr, "  get_thumbnail: %s\n", err); networkfs_free(err); err = NULL; }
+    if (out.data) networkfs_free(out.data);
+
+    check(networkfs_get_thumbnail(id, "/p.jpg", 64, NULL, &err) == 1 && err != NULL,
+          "get_thumbnail with a NULL out returns 1 and a message");
+    if (err) networkfs_free(err);
+    networkfs_unmount(id);
+}
+
 // Built with -cover, the archive exposes a flush hook. A c-archive has no Go
 // main, so the runtime never writes its counters on the way out and the
 // profile would otherwise be empty.
@@ -939,6 +1011,8 @@ int main(void) {
     test_free_contract_under_repetition();
     test_download_fidelity();
     test_write_length_bounds();
+    test_failed_calls_do_not_leak();
+    test_thumbnail_out();
     stream_check_unmounted(&streams_abi, check);
     conditional_check_unmounted(&conditional_streams_abi, check);
 
