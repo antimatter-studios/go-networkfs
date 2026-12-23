@@ -177,6 +177,10 @@ func (d *GDriveDriver) stat(path string) (api.FileInfo, error) {
 		return api.FileInfo{Name: "", Path: "/", IsDir: true}, nil
 	}
 
+	return withFreshIDs(m, func() (api.FileInfo, error) { return m.stat(p) }, p)
+}
+
+func (m *gdriveMount) stat(p string) (api.FileInfo, error) {
 	driveID, err := m.resolvePath(p)
 	if err != nil {
 		return api.FileInfo{}, err
@@ -225,27 +229,32 @@ func (d *GDriveDriver) ListDirFunc(ctx context.Context, path string, yield func(
 	defer release()
 
 	p := fsutil.NormPath(path)
-	parentID, err := m.resolvePath(p)
-	if err != nil {
-		return err
-	}
-
-	query := fmt.Sprintf("'%s' in parents and trashed = false", parentID)
 	fields := "nextPageToken,files(id,name,mimeType,size,modifiedTime)"
 	pageToken := ""
+	listURL := ""
 
 	for {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		urlStr := fmt.Sprintf(
-			m.driveBase+"/files?q=%s&fields=%s&pageSize=1000",
-			url.QueryEscape(query), url.QueryEscape(fields))
-		if pageToken != "" {
-			urlStr += "&pageToken=" + url.QueryEscape(pageToken)
+		var res map[string]interface{}
+		var err error
+		if pageToken == "" {
+			res, err = withFreshIDs(m, func() (map[string]interface{}, error) {
+				parentID, err := m.resolvePath(p)
+				if err != nil {
+					return nil, err
+				}
+				listURL = fmt.Sprintf(
+					m.driveBase+"/files?q=%s&fields=%s&pageSize=1000",
+					url.QueryEscape(fmt.Sprintf("'%s' in parents and trashed = false", parentID)),
+					url.QueryEscape(fields))
+				return m.apiGET(listURL)
+			}, p)
+		} else {
+			// Entries were yielded, so a later page is not started over.
+			res, err = m.apiGET(listURL + "&pageToken=" + url.QueryEscape(pageToken))
 		}
-
-		res, err := m.apiGET(urlStr)
 		if err != nil {
 			return err
 		}
@@ -308,6 +317,10 @@ func (d *GDriveDriver) openfile(path string) (io.ReadCloser, error) {
 	defer release()
 
 	p := fsutil.NormPath(path)
+	return withFreshIDs(m, func() (io.ReadCloser, error) { return m.openFile(p) }, p)
+}
+
+func (m *gdriveMount) openFile(p string) (io.ReadCloser, error) {
 	driveID, err := m.resolvePath(p)
 	if err != nil {
 		return nil, err
@@ -344,6 +357,10 @@ func (d *GDriveDriver) readAt(ctx context.Context, path string, offset, length i
 	}
 	defer release()
 	p := fsutil.NormPath(path)
+	return withFreshIDs(m, func() ([]byte, error) { return m.readAt(p, offset, length) }, p)
+}
+
+func (m *gdriveMount) readAt(p string, offset, length int64) ([]byte, error) {
 	driveID, err := m.resolvePath(p)
 	if err != nil {
 		return nil, err
@@ -431,7 +448,9 @@ func (w *gdriveWriter) Close() error {
 		return nil
 	}
 	w.closed = true
-	return w.buf.Finish(func(data *io.SectionReader) error { return w.mount.uploadFile(w.path, data) })
+	return w.buf.Finish(func(data *io.SectionReader) error {
+		return withFreshIDsErr(w.mount, func() error { return w.mount.uploadFile(w.path, data) }, w.path)
+	})
 }
 
 func (d *GDriveDriver) createfile(path string) (io.WriteCloser, error) {
@@ -452,6 +471,11 @@ func (d *GDriveDriver) mkdir(path string) error {
 	defer release()
 
 	p := fsutil.NormPath(path)
+	parent, _ := splitParent(p)
+	return withFreshIDsErr(m, func() error { return m.mkdir(p) }, parent)
+}
+
+func (m *gdriveMount) mkdir(p string) error {
 	parent, name := splitParent(p)
 	parentID, err := m.resolvePath(parent)
 	if err != nil {
@@ -486,6 +510,10 @@ func (d *GDriveDriver) remove(path string) error {
 	defer release()
 
 	p := fsutil.NormPath(path)
+	return withFreshIDsErr(m, func() error { return m.remove(p) }, p)
+}
+
+func (m *gdriveMount) remove(p string) error {
 	driveID, err := m.resolvePath(p)
 	if err != nil {
 		return err
@@ -511,6 +539,11 @@ func (d *GDriveDriver) rename(oldPath, newPath string) error {
 	op := fsutil.NormPath(oldPath)
 	np := fsutil.NormPath(newPath)
 
+	newParent, _ := splitParent(np)
+	return withFreshIDsErr(m, func() error { return m.rename(op, np) }, op, newParent)
+}
+
+func (m *gdriveMount) rename(op, np string) error {
 	driveID, err := m.resolvePath(op)
 	if err != nil {
 		return err
@@ -561,7 +594,12 @@ func (d *GDriveDriver) getthumbnail(path string, sizePx int) ([]byte, error) {
 	}
 	defer release()
 
-	driveID, err := m.resolvePath(fsutil.NormPath(path))
+	p := fsutil.NormPath(path)
+	return withFreshIDs(m, func() ([]byte, error) { return m.getThumbnail(p, sizePx) }, p)
+}
+
+func (m *gdriveMount) getThumbnail(p string, sizePx int) ([]byte, error) {
+	driveID, err := m.resolvePath(p)
 	if err != nil {
 		return nil, err
 	}
@@ -574,7 +612,7 @@ func (d *GDriveDriver) getthumbnail(path string, sizePx int) ([]byte, error) {
 	}
 	link, _ := meta["thumbnailLink"].(string)
 	if link == "" {
-		return nil, &api.DriverError{Code: 5, Message: "gdrive: no thumbnail available for " + path}
+		return nil, &api.DriverError{Code: 5, Message: "gdrive: no thumbnail available for " + p}
 	}
 
 	thumbURL := rewriteThumbnailSize(link, thumbnailBucket(sizePx))
