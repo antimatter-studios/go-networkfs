@@ -954,9 +954,12 @@ func (m *gdriveMount) apiDELETE(urlStr string) error {
 func (m *gdriveMount) uploadFile(path string, data *io.SectionReader) error {
 	p := fsutil.NormPath(path)
 
-	existingID := ""
-	if id, err := m.resolvePath(p); err == nil {
-		existingID = id
+	// Only a lookup that finds nothing means a new file. Drive allows several
+	// files of one name, so creating one after any other failure could leave a
+	// duplicate beside the file the caller meant to replace.
+	existingID, err := m.resolvePath(p)
+	if err != nil && !errors.Is(err, api.ErrNotFound) {
+		return err
 	}
 
 	parent, name := splitParent(p)
