@@ -338,6 +338,43 @@
         "reusable_workflow": "antimatter-studios/rust-fs-core/.github/workflows/branch-reap.yml@17e99aad9186bf14dbc78987ebc341a4810c19e0",
         "reusable_timeout_minutes": 5
       }
+    },
+    "release.yml": {
+      "build-linux-amd64": {
+        "samples": {},
+        "provisional": true
+      },
+      "build-linux-amd64-gate": {
+        "gate": true
+      },
+      "build-linux-arm64": {
+        "samples": {},
+        "provisional": true
+      },
+      "build-linux-arm64-gate": {
+        "gate": true
+      },
+      "build-macos": {
+        "samples": {},
+        "provisional": true
+      },
+      "build-macos-gate": {
+        "gate": true
+      },
+      "build-windows-amd64": {
+        "samples": {},
+        "provisional": true
+      },
+      "build-windows-amd64-gate": {
+        "gate": true
+      },
+      "publish": {
+        "samples": {},
+        "provisional": true
+      },
+      "publish-gate": {
+        "gate": true
+      }
     }
   }
 }

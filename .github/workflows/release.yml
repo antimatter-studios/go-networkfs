@@ -1,0 +1,202 @@
+name: Release
+
+# A TAG PUBLISHES EVERYTHING OR NOTHING. Each platform's nine archives and nine
+# headers are built by a job of their own; `publish` waits for all of them,
+# checks the whole set of 72 files, uploads it into a draft release and only
+# then makes that release public. Logic and file names: scripts/release-archives.sh.
+#
+# A run by hand builds and checks the set and publishes nothing: it is how the
+# builds are tried, and measured, without a tag.
+#
+# IT IS NOT A REQUIRED CHECK, and must never become one: it never reports on a
+# pull request, and a required check that never reports blocks every merge.
+#
+# Another kind of artefact is another build job in publish's `needs`, with its
+# names added to the script's set.
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+
+env:
+  CHORE_VERSION: "0.11.0"
+
+jobs:
+  build-macos-gate:
+    runs-on: antimatter-vps-gate
+    timeout-minutes: 1
+    outputs: { runner: "${{ steps.pick.outputs.runner }}" }
+    steps: [{ id: pick, run: runner-gate pick macos-arm64 }]
+
+  build-macos:
+    name: archives (darwin-universal)
+    needs: build-macos-gate
+    runs-on: ${{ needs.build-macos-gate.outputs.runner }}
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      # Never runs on a Mac; ci-go-toolcache.sh wants it before every setup-go.
+      - name: Go in the tool cache for the gated runner
+        if: runner.os == 'Linux'
+        run: scripts/ci-go-toolcache.sh
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+      - name: install chore
+        run: scripts/ci-install-chore.sh
+      - name: the toolchain that builds the release
+        run: go version && clang --version
+      - name: build
+        run: chore release:build -- darwin-universal
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-darwin-universal
+          path: build/release/
+          if-no-files-found: error
+
+  build-linux-amd64-gate:
+    runs-on: antimatter-vps-gate
+    timeout-minutes: 1
+    outputs: { runner: "${{ steps.pick.outputs.runner }}" }
+    steps: [{ id: pick, run: runner-gate pick linux-x64 }]
+
+  build-linux-amd64:
+    name: archives (linux-amd64)
+    needs: build-linux-amd64-gate
+    runs-on: ${{ needs.build-linux-amd64-gate.outputs.runner }}
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - name: C toolchain for linux-amd64
+        run: command -v x86_64-linux-gnu-gcc >/dev/null || { sudo apt-get update && sudo apt-get install -y build-essential; }
+      # The antimatter-vps image has no Go in its tool cache (issue #121).
+      - name: Go in the tool cache for the gated runner
+        if: runner.os == 'Linux'
+        run: scripts/ci-go-toolcache.sh
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+      - name: install chore
+        run: scripts/ci-install-chore.sh
+      - name: the toolchain that builds the release
+        run: go version && x86_64-linux-gnu-gcc --version
+      - name: build
+        run: chore release:build -- linux-amd64
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-linux-amd64
+          path: build/release/
+          if-no-files-found: error
+
+  build-linux-arm64-gate:
+    runs-on: antimatter-vps-gate
+    timeout-minutes: 1
+    outputs: { runner: "${{ steps.pick.outputs.runner }}" }
+    steps: [{ id: pick, run: runner-gate pick linux-x64 }]
+
+  build-linux-arm64:
+    name: archives (linux-arm64)
+    needs: build-linux-arm64-gate
+    runs-on: ${{ needs.build-linux-arm64-gate.outputs.runner }}
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - name: C toolchain for linux-arm64
+        run: command -v aarch64-linux-gnu-gcc >/dev/null || { sudo apt-get update && sudo apt-get install -y gcc-aarch64-linux-gnu libc6-dev-arm64-cross; }
+      # The antimatter-vps image has no Go in its tool cache (issue #121).
+      - name: Go in the tool cache for the gated runner
+        if: runner.os == 'Linux'
+        run: scripts/ci-go-toolcache.sh
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+      - name: install chore
+        run: scripts/ci-install-chore.sh
+      - name: the toolchain that builds the release
+        run: go version && aarch64-linux-gnu-gcc --version
+      - name: build
+        run: chore release:build -- linux-arm64
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-linux-arm64
+          path: build/release/
+          if-no-files-found: error
+
+  build-windows-amd64-gate:
+    runs-on: antimatter-vps-gate
+    timeout-minutes: 1
+    outputs: { runner: "${{ steps.pick.outputs.runner }}" }
+    steps: [{ id: pick, run: runner-gate pick linux-x64 }]
+
+  build-windows-amd64:
+    name: archives (windows-amd64)
+    needs: build-windows-amd64-gate
+    runs-on: ${{ needs.build-windows-amd64-gate.outputs.runner }}
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - name: C toolchain for windows-amd64
+        run: command -v x86_64-w64-mingw32-gcc >/dev/null || { sudo apt-get update && sudo apt-get install -y gcc-mingw-w64-x86-64; }
+      # The antimatter-vps image has no Go in its tool cache (issue #121).
+      - name: Go in the tool cache for the gated runner
+        if: runner.os == 'Linux'
+        run: scripts/ci-go-toolcache.sh
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+      - name: install chore
+        run: scripts/ci-install-chore.sh
+      - name: the toolchain that builds the release
+        run: go version && x86_64-w64-mingw32-gcc --version
+      - name: build
+        run: chore release:build -- windows-amd64
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-windows-amd64
+          path: build/release/
+          if-no-files-found: error
+
+  publish-gate:
+    needs: [build-macos, build-linux-amd64, build-linux-arm64, build-windows-amd64]
+    runs-on: antimatter-vps-gate
+    timeout-minutes: 1
+    outputs: { runner: "${{ steps.pick.outputs.runner }}" }
+    steps: [{ id: pick, run: runner-gate pick linux-x64 }]
+
+  publish:
+    needs: [build-macos, build-linux-amd64, build-linux-arm64, build-windows-amd64, publish-gate]
+    runs-on: ${{ needs.publish-gate.outputs.runner }}
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - name: install chore
+        run: scripts/ci-install-chore.sh
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: release-*
+          path: build/release
+          merge-multiple: true
+      - name: the set is whole
+        run: chore release:check
+      # GitHub's image has gh; the antimatter-vps image may not.
+      - name: gh for the gated runner
+        run: command -v gh >/dev/null || { sudo apt-get update && sudo apt-get install -y gh; }
+      - name: publish
+        if: github.event_name == 'push'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: chore release:publish -- "$TAG"
