@@ -133,7 +133,7 @@ chore_min_version: 0.6.0
 #                                                    once per cgo test binary,
 #                                                    and there are nine of
 #                                                    them. ubuntu: 25 / 2,190
-#     suite        51 /  60,881       55 /  65,000   ~7%. The BYTES are the
+#     suite        53 /  71,069       56 /  78,000   ~10%. The BYTES are the
 #                                                    number to look at: -coverpkg
 #                                                    names every package and
 #                                                    `go test` repeats the whole
@@ -144,10 +144,12 @@ chore_min_version: 0.6.0
 #                                                    That is most of this tier
 #                                                    and it is go test's doing,
 #                                                    not ours. Measured in CI
-#                                                    with scripts/ci-go-cache:
-#                                                    51 lines / 60,881 bytes
-#                                                    (run 51646585083,
-#                                                    homelab), up from 50 /
+#                                                    on main at 094b4fe (run
+#                                                    51987523698), every test
+#                                                    passing: 53 lines /
+#                                                    71,069 bytes (#285), up
+#                                                    from 51 / 60,881 (run
+#                                                    51646585083) and 50 /
 #                                                    57,027 before.
 #     scripts      31 /   1,071       40 /   1,600   ten guards and two verdicts.
 #                                                    A guard that passes prints
@@ -547,7 +549,7 @@ tasks:
     # image build. `test` is what CI runs and what a bug report should quote.
     cmds:
       - task: deps
-      - 'scripts/with-servers.sh all -- bash ../rust-fs-core/scripts/tier.sh test:integration suite 55 65000 -- scripts/suite.sh'
+      - 'scripts/with-servers.sh all -- bash ../rust-fs-core/scripts/tier.sh test:integration suite 56 78000 -- scripts/suite.sh'
 
   test:ci:
     desc: "The suite with the servers ALREADY up — what runs inside the runner container"
@@ -556,7 +558,7 @@ tasks:
     # and you get the same run without the image build.
     cmds:
       - task: deps
-      - 'bash ../rust-fs-core/scripts/tier.sh test:ci suite 55 65000 -- scripts/suite.sh'
+      - 'bash ../rust-fs-core/scripts/tier.sh test:ci suite 56 78000 -- scripts/suite.sh'
 
   test:
     desc: "Everything CI runs: every server, the whole tagged suite and the C ABI, inside a container"
