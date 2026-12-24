@@ -194,7 +194,7 @@ allocation.
 
 ## P3 — security and secrets
 
-### 16. Credential storage abstraction · M
+### 16. Credential storage abstraction · M — DONE
 Plaintext passwords in `map[string]string` is a bad default — they'll
 end up in crash dumps, process listings, and log lines. Define a
 `Secret` type:
@@ -206,6 +206,16 @@ type Secret interface { Reveal() string; Zero() }
 Drivers take `Secret` instead of plain strings; in-memory implementation
 wipes the bytes on `Zero`. For host apps, wire up Keychain
 (macOS) / Keystore (Android) / DPAPI (Windows) implementations.
+
+**Done:** `api.Secret` and `api.MemorySecret`; `api.MountWithSecrets` for
+every driver, beside the plain config map, which still works; and
+`_mount_secrets` in every archive, whose caller owns and wipes the buffers.
+A host's store plugs in through `api.SecretStore` and `api.LoadSecrets`,
+tested with an in-memory fake. Drivers still receive strings inside `Mount`,
+because the protocol libraries take strings: those copies cannot be wiped.
+
+**Not included:** Keychain, Keystore, DPAPI and Secret Service backends. Each
+needs its platform to be tested on.
 
 ### 17. SMB3 encryption / SSH strict host-key checking · S
 When SMB and SFTP land, force-on the safe defaults: SMB3 encryption
