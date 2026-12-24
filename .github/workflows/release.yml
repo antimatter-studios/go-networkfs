@@ -81,16 +81,33 @@ jobs:
       - name: Go in the tool cache for the gated runner
         if: runner.os == 'Linux'
         run: scripts/ci-go-toolcache.sh
+      # One cache per target: the Linux build jobs share the Linux x64
+      # setup-go key, and each compiles only its own target, so a shared key
+      # would hold one target's build for the others to restore (#241).
+      - uses: actions/cache/restore@v4
+        id: gocache
+        with:
+          path: |
+            ~/.cache/go-build
+            ~/go/pkg/mod
+          key: ${{ runner.os }}-${{ runner.arch }}-networkfs-release-linux-amd64-${{ hashFiles('go.mod', 'go.sum') }}
       - uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
-          cache: true
+          cache: false
       - name: install chore
         run: scripts/ci-install-chore.sh
       - name: the toolchain that builds the release
         run: go version && x86_64-linux-gnu-gcc --version
       - name: build
         run: chore release:build -- linux-amd64
+      - uses: actions/cache/save@v4
+        if: steps.gocache.outputs.cache-hit != 'true'
+        with:
+          path: |
+            ~/.cache/go-build
+            ~/go/pkg/mod
+          key: ${{ runner.os }}-${{ runner.arch }}-networkfs-release-linux-amd64-${{ hashFiles('go.mod', 'go.sum') }}
       - uses: actions/upload-artifact@v4
         with:
           name: release-linux-amd64
@@ -116,16 +133,33 @@ jobs:
       - name: Go in the tool cache for the gated runner
         if: runner.os == 'Linux'
         run: scripts/ci-go-toolcache.sh
+      # One cache per target: the Linux build jobs share the Linux x64
+      # setup-go key, and each compiles only its own target, so a shared key
+      # would hold one target's build for the others to restore (#241).
+      - uses: actions/cache/restore@v4
+        id: gocache
+        with:
+          path: |
+            ~/.cache/go-build
+            ~/go/pkg/mod
+          key: ${{ runner.os }}-${{ runner.arch }}-networkfs-release-linux-arm64-${{ hashFiles('go.mod', 'go.sum') }}
       - uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
-          cache: true
+          cache: false
       - name: install chore
         run: scripts/ci-install-chore.sh
       - name: the toolchain that builds the release
         run: go version && aarch64-linux-gnu-gcc --version
       - name: build
         run: chore release:build -- linux-arm64
+      - uses: actions/cache/save@v4
+        if: steps.gocache.outputs.cache-hit != 'true'
+        with:
+          path: |
+            ~/.cache/go-build
+            ~/go/pkg/mod
+          key: ${{ runner.os }}-${{ runner.arch }}-networkfs-release-linux-arm64-${{ hashFiles('go.mod', 'go.sum') }}
       - uses: actions/upload-artifact@v4
         with:
           name: release-linux-arm64
@@ -151,16 +185,33 @@ jobs:
       - name: Go in the tool cache for the gated runner
         if: runner.os == 'Linux'
         run: scripts/ci-go-toolcache.sh
+      # One cache per target: the Linux build jobs share the Linux x64
+      # setup-go key, and each compiles only its own target, so a shared key
+      # would hold one target's build for the others to restore (#241).
+      - uses: actions/cache/restore@v4
+        id: gocache
+        with:
+          path: |
+            ~/.cache/go-build
+            ~/go/pkg/mod
+          key: ${{ runner.os }}-${{ runner.arch }}-networkfs-release-windows-amd64-${{ hashFiles('go.mod', 'go.sum') }}
       - uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
-          cache: true
+          cache: false
       - name: install chore
         run: scripts/ci-install-chore.sh
       - name: the toolchain that builds the release
         run: go version && x86_64-w64-mingw32-gcc --version
       - name: build
         run: chore release:build -- windows-amd64
+      - uses: actions/cache/save@v4
+        if: steps.gocache.outputs.cache-hit != 'true'
+        with:
+          path: |
+            ~/.cache/go-build
+            ~/go/pkg/mod
+          key: ${{ runner.os }}-${{ runner.arch }}-networkfs-release-windows-amd64-${{ hashFiles('go.mod', 'go.sum') }}
       - uses: actions/upload-artifact@v4
         with:
           name: release-windows-amd64
