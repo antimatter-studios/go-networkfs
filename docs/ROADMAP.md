@@ -69,10 +69,10 @@ Every method on [pkg/api.Driver](../pkg/api/driver.go) takes a
 `context.Context` first, as does `api.MountManager`. Every driver passes it
 to its blocking client calls; cancelling or expiring the context returns an
 error wrapping `context.Canceled` or `context.DeadlineExceeded` promptly,
-and the mount remains usable. The unified C ABI creates a context per call,
+and the mount remains usable. Both C libraries create a context per call,
 with a deadline configured by `deadline_ms` in the mount config,
-`networkfs_set_deadline_ms`, or `NETWORKFS_CALL_TIMEOUT_MS`, and returns
-code `4` when it expires. Tests cancel blocked `Stat`, `ListDir` and
+`networkfs_set_deadline_ms` or `<driver>_set_deadline_ms`, or
+`NETWORKFS_CALL_TIMEOUT_MS`, and return code `4` when it expires. Tests cancel blocked `Stat`, `ListDir` and
 `OpenFile` calls against an httptest server.
 
 ### 5. Reconcile "one driver per mount" vs. the interface signature · S — DONE
