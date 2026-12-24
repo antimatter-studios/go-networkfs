@@ -261,7 +261,8 @@ func mount(tb testing.TB, ft *testFTP) *FTPDriver {
 	return mountWith(tb, ft, nil)
 }
 
-func mountWith(tb testing.TB, ft *testFTP, extra map[string]string) *FTPDriver {
+// mountConfig is the config that mounts ft's root.
+func mountConfig(tb testing.TB, ft *testFTP) map[string]string {
 	tb.Helper()
 	host, port, err := net.SplitHostPort(ft.addr)
 	if err != nil {
@@ -270,13 +271,18 @@ func mountWith(tb testing.TB, ft *testFTP, extra map[string]string) *FTPDriver {
 	if _, err := strconv.Atoi(port); err != nil {
 		tb.Fatalf("bad port %q", port)
 	}
-	config := map[string]string{
+	return map[string]string{
 		"host": host,
 		"port": port,
 		"user": "admin",
 		"pass": "admin",
 		"root": "/",
 	}
+}
+
+func mountWith(tb testing.TB, ft *testFTP, extra map[string]string) *FTPDriver {
+	tb.Helper()
+	config := mountConfig(tb, ft)
 	for key, value := range extra {
 		config[key] = value
 	}
