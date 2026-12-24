@@ -704,12 +704,19 @@ func networkfs_rename_over(mountID C.int, oldPath *C.char, newPath *C.char, outE
 }
 
 // Returns thumbnail bytes via out (caller must free out.data with
-// networkfs_free). On non-zero return, *outErr carries a
-// human-readable message (caller frees with networkfs_free).
+// networkfs_free). On non-zero return, out.data is NULL, out.len is 0 and
+// *outErr carries a human-readable message (caller frees with
+// networkfs_free). A NULL out returns 1 before any work is done.
 //
 //export networkfs_get_thumbnail
 func networkfs_get_thumbnail(mountID C.int, path *C.char, sizePx C.int,
 	out *C.ByteSlice, outErr **C.char) C.int {
+	if out == nil {
+		setOutString(outErr, "out is NULL")
+		return 1
+	}
+	out.data = nil
+	out.len = 0
 	driver, release, ok := manager.Acquire(int(mountID))
 	if !ok {
 		setOutString(outErr, "mount not found")
