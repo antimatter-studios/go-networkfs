@@ -509,7 +509,8 @@ func (d *S3Driver) mkdir(path string) error {
 // Remove deletes a file or an (empty) directory. Directories are
 // recognised via the `path/` placeholder. Non-empty directories return
 // an error — matching POSIX rmdir semantics; callers that want rm -r
-// should list and delete recursively.
+// should list and delete recursively. A path with neither a file nor a
+// directory returns api.ErrNotFound.
 func (d *S3Driver) remove(path string) error {
 	m, release := d.mounts.Acquire()
 	if m == nil {
@@ -558,7 +559,15 @@ func (d *S3Driver) remove(path string) error {
 		return mapError(headErr)
 	}
 
-	return mapError(m.client.RemoveObject(oplog.Background("remove"), m.bucket, dirPrefix, minio.RemoveObjectOptions{}))
+	if err := m.client.RemoveObject(oplog.Background("remove"), m.bucket, dirPrefix, minio.RemoveObjectOptions{}); err != nil {
+		return mapError(err)
+	}
+	// S3 answers the DELETE of a missing key with success, so only the listing
+	// tells that there was nothing to remove.
+	if !hasPlaceholder {
+		return api.ErrNotFound
+	}
+	return nil
 }
 
 // Rename moves/renames a file or directory. S3 has no native rename:
