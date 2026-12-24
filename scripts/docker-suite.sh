@@ -41,8 +41,12 @@ command -v docker >/dev/null 2>&1 \
 # 179 s after its suite had passed when its time limit cancelled it. What is
 # left running goes with the runner, as it did then.
 SERVERS_DOWN_SECONDS="${SERVERS_DOWN_SECONDS:-30}"
+# How long each step of the stop took, and which one the bound cut short: a file of
+# its own, which CI uploads with the other logs, so the budgeted output does not grow.
+export SERVERS_DOWN_LOG="$REPO/tmp/logs/servers-down.log"
 cleanup() {
-    local down waited=0
+    local down waited=0 step
+    { mkdir -p "${SERVERS_DOWN_LOG%/*}" && : > "$SERVERS_DOWN_LOG"; } 2>/dev/null || true
     if [ -z "${CI:-}" ]; then
         scripts/servers.sh down >/dev/null 2>&1 || true
         return 0
@@ -53,6 +57,9 @@ cleanup() {
         if [ "$waited" -ge "$((SERVERS_DOWN_SECONDS * 5))" ]; then
             echo "docker-suite.sh: the servers did not go away in ${SERVERS_DOWN_SECONDS}s; left running"
             kill "$down" 2>/dev/null || true
+            step="$(sed -n '$s/^[^ ]* \(.*\): start$/\1/p' "$SERVERS_DOWN_LOG" 2>/dev/null || true)"
+            { printf '%s cut short after %ss, still running: %s\n' "$(date -u +%H:%M:%SZ)" \
+                "$SERVERS_DOWN_SECONDS" "${step:-no step}" >> "$SERVERS_DOWN_LOG"; } 2>/dev/null || true
             return 0
         fi
         sleep 0.2
