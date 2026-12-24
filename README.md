@@ -187,6 +187,45 @@ mount stays usable for later calls. The C ABI creates a context per call: set
 `NETWORKFS_CALL_TIMEOUT_MS` in the environment; an expired call returns code
 `4` with a `context deadline exceeded` message.
 
+## Logging
+
+Drivers log nothing unless a Go caller attaches a `log/slog` logger to a mount,
+through the context it mounts with:
+
+```go
+ctx = api.WithLogger(ctx, slog.Default().With("account", "work"))
+ctx = api.WithSlowThreshold(ctx, 2*time.Second) // optional; the default is 5s
+err := driver.Mount(ctx, config)                // or MountManager.Mount
+```
+
+The mount keeps that logger until it ends. Contexts given to later calls do not
+change it.
+
+| Level | Message | Attributes besides `driver` and `op` | Logged by |
+|---|---|---|---|
+| Warn | `reconnecting` | `reason` | FTP, SFTP, SMB |
+| Info | `reconnected` | `duration` | FTP, SFTP, SMB |
+| Warn | `reconnect failed` | `reason`, `duration` | FTP, SFTP, SMB |
+| Warn | `retrying` | `attempt`, `status` or `reason`, `delay` when known | S3, OneDrive, Google Drive, WebDAV |
+| Info | `token refreshed` | | OneDrive, Google Drive, Dropbox |
+| Warn | `token refresh failed` | `status` or `reason` | OneDrive, Google Drive, Dropbox |
+| Warn | `slow operation` | `duration`, `threshold` | every driver |
+
+- `op` is the operation in snake case, such as `stat` or `list_dir`. Dropbox's
+  token refreshes have the `op` `token_refresh`, because its OAuth library does
+  not say which operation needed one.
+- `MountManager` adds the mount ID as `mount`. A caller that holds drivers
+  itself names the mount with `logger.With`.
+- An event never holds a credential, a path, file contents, a URL, or the text
+  of an error or of a server's answer. `reason` is one of a fixed set of words,
+  such as `connection closed` or `timed out`.
+- `slow operation` times the driver call. Reading or writing an open file, and
+  the upload that closing one may do, are not timed: they depend on its size.
+- The logger must be quick and safe for concurrent use, and must not use the
+  mount it is attached to.
+- **The C ABI has no logging.** The hook is for Go callers only: no export takes
+  a logger or a callback, and a mount made through a C archive logs nothing.
+
 ## What doesn't work
 
 - **Paged listings for FTP and SFTP** — their listing calls return a
@@ -282,6 +321,10 @@ when they should land, not by theme.
 - [ ] Tag-triggered release workflow producing `darwin-universal`,
       `linux-{amd64,arm64}`, `windows-amd64` archives + `.h` files
 - [ ] iOS `.xcframework` + Android `.aar` artefacts
+
+**P6 — observability**
+- [x] Structured logging through `api.WithLogger` (`log/slog`, Go callers)
+- [ ] Metrics / tracing hooks
 
 **P7 — capability breadth**
 - [x] `ReadAt(off, len)` for random access (every protocol supports it)

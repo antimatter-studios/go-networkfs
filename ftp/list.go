@@ -87,6 +87,8 @@ func openListing(client *goftp.Client, cmd string) (goftp.RawConn, net.Conn, err
 // lost later fails the listing, which cannot resume where it was. Stopping
 // early closes the listing's connections, which tells the server to stop.
 func (d *FTPDriver) ListDirFunc(ctx context.Context, path string, yield func(api.FileInfo) error) error {
+	done, yield := d.log.Load().TimeListing(yield)
+	defer done()
 	current, rootPath := d.current()
 	if current == nil {
 		return api.ErrNotConnected
@@ -99,7 +101,7 @@ func (d *FTPDriver) ListDirFunc(ctx context.Context, path string, yield func(api
 	var raw goftp.RawConn
 	var data net.Conn
 	var parse func(string) (*listing, error)
-	err := d.withReconnect(current, func(p *pool) error {
+	err := d.withReconnect("list_dir", current, func(p *pool) error {
 		// The pool's slot is held only to open the connection, which goftp
 		// does not count against it, so a nested listing never waits for
 		// the one around it.

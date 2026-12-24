@@ -21,10 +21,12 @@ import (
 	"net/url"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/antimatter-studios/go-networkfs/internal/bodylimit"
 	"github.com/antimatter-studios/go-networkfs/internal/mountslot"
+	"github.com/antimatter-studios/go-networkfs/internal/oplog"
 	"github.com/antimatter-studios/go-networkfs/internal/uploadbuffer"
 	"github.com/antimatter-studios/go-networkfs/pkg/api"
 	"github.com/antimatter-studios/go-networkfs/pkg/fsutil"
@@ -52,12 +54,15 @@ var (
 
 // GDriveDriver implements the Driver interface for Google Drive.
 type GDriveDriver struct {
+	// log is the current mount's (api.WithLogger).
+	log    atomic.Pointer[oplog.Log]
 	mounts mountslot.Slot[*gdriveMount]
 }
 
 // gdriveMount is one mount. A call reads the driver's current mount once and stays on
 // it, and an upload stays on it until it is closed.
 type gdriveMount struct {
+	log          *oplog.Log
 	clientID     string
 	clientSecret string
 	refreshToken string
@@ -106,7 +111,8 @@ func (d *GDriveDriver) CheckConfig(config map[string]string) error {
 //	client_secret  - OAuth2 client secret (required)
 //	refresh_token  - long-lived refresh token (required)
 //	access_token   - optional short-lived token; refreshed on first 401
-func (d *GDriveDriver) mount(config map[string]string) error {
+func (d *GDriveDriver) mount(config map[string]string, log *oplog.Log) error {
+	opCtx := oplog.Background("mount")
 	if err := d.CheckConfig(config); err != nil {
 		return err
 	}
@@ -115,7 +121,7 @@ func (d *GDriveDriver) mount(config map[string]string) error {
 	refreshToken := config["refresh_token"]
 
 	// The current mount stays as it is until this one has its token.
-	next := &gdriveMount{pool: mountslot.NewTransport()}
+	next := &gdriveMount{log: log, pool: mountslot.NewTransport()}
 	published := false
 	defer func() {
 		if !published {
@@ -144,17 +150,18 @@ func (d *GDriveDriver) mount(config map[string]string) error {
 	next.pathCache = map[string]string{"/": "root", "": "root"}
 
 	if next.accessToken == "" {
-		if err := next.doRefresh(); err != nil {
+		if err := next.doRefresh(opCtx); err != nil {
 			return &api.DriverError{Code: 12, Message: "gdrive: initial token refresh failed: " + err.Error()}
 		}
 	} else if err := next.validateToken(); err != nil {
-		if err := next.doRefresh(); err != nil {
+		if err := next.doRefresh(opCtx); err != nil {
 			return &api.DriverError{Code: 12, Message: "gdrive: token validation and refresh failed: " + err.Error()}
 		}
 	}
 
 	published = true
 	d.mounts.Replace(next, stats, nil, next.pool.Retire)
+	d.log.Store(log)
 	return nil
 }
 
@@ -166,6 +173,7 @@ func (d *GDriveDriver) unmount() error {
 
 // Stat retrieves file/directory metadata.
 func (d *GDriveDriver) stat(path string) (api.FileInfo, error) {
+	opCtx := oplog.Background("stat")
 	m, release := d.mounts.Acquire()
 	if m == nil {
 		return api.FileInfo{}, api.ErrNotConnected
@@ -177,12 +185,12 @@ func (d *GDriveDriver) stat(path string) (api.FileInfo, error) {
 		return api.FileInfo{Name: "", Path: "/", IsDir: true}, nil
 	}
 
-	driveID, err := m.resolvePath(p)
+	driveID, err := m.resolvePath(opCtx, p)
 	if err != nil {
 		return api.FileInfo{}, err
 	}
 
-	meta, err := m.apiGET(fmt.Sprintf(
+	meta, err := m.apiGET(opCtx, fmt.Sprintf(
 		m.driveBase+"/files/%s?fields=name,mimeType,size,modifiedTime",
 		driveID))
 	if err != nil {
@@ -218,6 +226,9 @@ func (d *GDriveDriver) listdir(path string) ([]api.FileInfo, error) {
 // ListDirFunc implements api.DirStreamer. Drive lets one folder hold several
 // files of one name, and each is yielded.
 func (d *GDriveDriver) ListDirFunc(ctx context.Context, path string, yield func(api.FileInfo) error) error {
+	opCtx := oplog.Background("list_dir")
+	done, yield := d.log.Load().TimeListing(yield)
+	defer done()
 	m, release := d.mounts.Acquire()
 	if m == nil {
 		return api.ErrNotConnected
@@ -225,7 +236,7 @@ func (d *GDriveDriver) ListDirFunc(ctx context.Context, path string, yield func(
 	defer release()
 
 	p := fsutil.NormPath(path)
-	parentID, err := m.resolvePath(p)
+	parentID, err := m.resolvePath(opCtx, p)
 	if err != nil {
 		return err
 	}
@@ -245,7 +256,7 @@ func (d *GDriveDriver) ListDirFunc(ctx context.Context, path string, yield func(
 			urlStr += "&pageToken=" + url.QueryEscape(pageToken)
 		}
 
-		res, err := m.apiGET(urlStr)
+		res, err := m.apiGET(opCtx, urlStr)
 		if err != nil {
 			return err
 		}
@@ -301,6 +312,7 @@ func (d *GDriveDriver) ListDirFunc(ctx context.Context, path string, yield func(
 // OpenFile returns a reader for file contents. Google Docs types are
 // exported (PDF/CSV/PNG) since they are not directly downloadable.
 func (d *GDriveDriver) openfile(path string) (io.ReadCloser, error) {
+	opCtx := oplog.Background("open_file")
 	m, release := d.mounts.Acquire()
 	if m == nil {
 		return nil, api.ErrNotConnected
@@ -308,12 +320,12 @@ func (d *GDriveDriver) openfile(path string) (io.ReadCloser, error) {
 	defer release()
 
 	p := fsutil.NormPath(path)
-	driveID, err := m.resolvePath(p)
+	driveID, err := m.resolvePath(opCtx, p)
 	if err != nil {
 		return nil, err
 	}
 
-	meta, err := m.apiGET(fmt.Sprintf(
+	meta, err := m.apiGET(opCtx, fmt.Sprintf(
 		m.driveBase+"/files/%s?fields=mimeType", driveID))
 	if err != nil {
 		return nil, err
@@ -329,7 +341,7 @@ func (d *GDriveDriver) openfile(path string) (io.ReadCloser, error) {
 		urlStr = fmt.Sprintf(m.driveBase+"/files/%s?alt=media", driveID)
 	}
 
-	resp, err := m.apiRawGET(urlStr)
+	resp, err := m.apiRawGET(opCtx, urlStr)
 	if err != nil {
 		return nil, err
 	}
@@ -338,17 +350,18 @@ func (d *GDriveDriver) openfile(path string) (io.ReadCloser, error) {
 
 // readAt implements api.RangeReader with a Drive Range request.
 func (d *GDriveDriver) readAt(ctx context.Context, path string, offset, length int64) ([]byte, error) {
+	opCtx := oplog.Background("read_at")
 	m, release := d.mounts.Acquire()
 	if m == nil {
 		return nil, api.ErrNotConnected
 	}
 	defer release()
 	p := fsutil.NormPath(path)
-	driveID, err := m.resolvePath(p)
+	driveID, err := m.resolvePath(opCtx, p)
 	if err != nil {
 		return nil, err
 	}
-	meta, err := m.apiGET(fmt.Sprintf(m.driveBase+"/files/%s?fields=mimeType,size", driveID))
+	meta, err := m.apiGET(opCtx, fmt.Sprintf(m.driveBase+"/files/%s?fields=mimeType,size", driveID))
 	if err != nil {
 		return nil, err
 	}
@@ -370,7 +383,7 @@ func (d *GDriveDriver) readAt(ctx context.Context, path string, offset, length i
 	} else {
 		urlStr = fmt.Sprintf(m.driveBase+"/files/%s?alt=media", driveID)
 	}
-	resp, err := m.apiRawGETRange(urlStr, offset, offset+length-1)
+	resp, err := m.apiRawGETRange(opCtx, urlStr, offset, offset+length-1)
 	if err != nil {
 		return nil, err
 	}
@@ -398,6 +411,7 @@ func (d *GDriveDriver) readAt(ctx context.Context, path string, offset, length i
 
 // ReadAt implements api.RangeReader with a Drive Range request.
 func (d *GDriveDriver) ReadAt(ctx context.Context, path string, offset, length int64) ([]byte, error) {
+	defer d.log.Load().Time("read_at")()
 	return api.Await(ctx, func() ([]byte, error) { return d.readAt(ctx, path, offset, length) })
 }
 
@@ -431,7 +445,9 @@ func (w *gdriveWriter) Close() error {
 		return nil
 	}
 	w.closed = true
-	return w.buf.Finish(func(data *io.SectionReader) error { return w.mount.uploadFile(w.path, data) })
+	return w.buf.Finish(func(data *io.SectionReader) error {
+		return w.mount.uploadFile(oplog.Background("create_file"), w.path, data)
+	})
 }
 
 func (d *GDriveDriver) createfile(path string) (io.WriteCloser, error) {
@@ -445,6 +461,7 @@ func (d *GDriveDriver) createfile(path string) (io.WriteCloser, error) {
 
 // Mkdir creates a directory.
 func (d *GDriveDriver) mkdir(path string) error {
+	opCtx := oplog.Background("mkdir")
 	m, release := d.mounts.Acquire()
 	if m == nil {
 		return api.ErrNotConnected
@@ -453,7 +470,7 @@ func (d *GDriveDriver) mkdir(path string) error {
 
 	p := fsutil.NormPath(path)
 	parent, name := splitParent(p)
-	parentID, err := m.resolvePath(parent)
+	parentID, err := m.resolvePath(opCtx, parent)
 	if err != nil {
 		return err
 	}
@@ -463,7 +480,7 @@ func (d *GDriveDriver) mkdir(path string) error {
 		"mimeType": folderMime,
 		"parents":  []string{parentID},
 	})
-	res, err := m.apiJSON("POST",
+	res, err := m.apiJSON(opCtx, "POST",
 		m.driveBase+"/files?fields=id",
 		body)
 	if err != nil {
@@ -479,6 +496,7 @@ func (d *GDriveDriver) mkdir(path string) error {
 // but Drive's DELETE permanently removes — we use DELETE for symmetry
 // with other drivers).
 func (d *GDriveDriver) remove(path string) error {
+	opCtx := oplog.Background("remove")
 	m, release := d.mounts.Acquire()
 	if m == nil {
 		return api.ErrNotConnected
@@ -486,12 +504,12 @@ func (d *GDriveDriver) remove(path string) error {
 	defer release()
 
 	p := fsutil.NormPath(path)
-	driveID, err := m.resolvePath(p)
+	driveID, err := m.resolvePath(opCtx, p)
 	if err != nil {
 		return err
 	}
 
-	if err := m.apiDELETE(fmt.Sprintf(
+	if err := m.apiDELETE(opCtx, fmt.Sprintf(
 		m.driveBase+"/files/%s", driveID)); err != nil {
 		return err
 	}
@@ -502,6 +520,7 @@ func (d *GDriveDriver) remove(path string) error {
 // Rename moves and/or renames a file or directory. Drive requires a
 // PATCH with addParents/removeParents when the parent changes.
 func (d *GDriveDriver) rename(oldPath, newPath string) error {
+	opCtx := oplog.Background("rename")
 	m, release := d.mounts.Acquire()
 	if m == nil {
 		return api.ErrNotConnected
@@ -511,7 +530,7 @@ func (d *GDriveDriver) rename(oldPath, newPath string) error {
 	op := fsutil.NormPath(oldPath)
 	np := fsutil.NormPath(newPath)
 
-	driveID, err := m.resolvePath(op)
+	driveID, err := m.resolvePath(opCtx, op)
 	if err != nil {
 		return err
 	}
@@ -522,11 +541,11 @@ func (d *GDriveDriver) rename(oldPath, newPath string) error {
 	urlStr := fmt.Sprintf(m.driveBase+"/files/%s?fields=id", driveID)
 
 	if oldParent != newParent {
-		oldParentID, err := m.resolvePath(oldParent)
+		oldParentID, err := m.resolvePath(opCtx, oldParent)
 		if err != nil {
 			return err
 		}
-		newParentID, err := m.resolvePath(newParent)
+		newParentID, err := m.resolvePath(opCtx, newParent)
 		if err != nil {
 			return err
 		}
@@ -535,7 +554,7 @@ func (d *GDriveDriver) rename(oldPath, newPath string) error {
 	}
 
 	body, _ := json.Marshal(map[string]interface{}{"name": newName})
-	if _, err := m.apiJSON("PATCH", urlStr, body); err != nil {
+	if _, err := m.apiJSON(opCtx, "PATCH", urlStr, body); err != nil {
 		return err
 	}
 
@@ -555,18 +574,19 @@ func (d *GDriveDriver) rename(oldPath, newPath string) error {
 // freshly uploaded files Drive hasn't generated a preview for yet,
 // non-previewable types like raw binaries).
 func (d *GDriveDriver) getthumbnail(path string, sizePx int) ([]byte, error) {
+	opCtx := oplog.Background("get_thumbnail")
 	m, release := d.mounts.Acquire()
 	if m == nil {
 		return nil, api.ErrNotConnected
 	}
 	defer release()
 
-	driveID, err := m.resolvePath(fsutil.NormPath(path))
+	driveID, err := m.resolvePath(opCtx, fsutil.NormPath(path))
 	if err != nil {
 		return nil, err
 	}
 
-	meta, err := m.apiGET(fmt.Sprintf(
+	meta, err := m.apiGET(opCtx, fmt.Sprintf(
 		m.driveBase+"/files/%s?fields=thumbnailLink,mimeType",
 		driveID))
 	if err != nil {
@@ -581,7 +601,7 @@ func (d *GDriveDriver) getthumbnail(path string, sizePx int) ([]byte, error) {
 
 	// CDN URL is pre-signed; no Authorization header. Use the wrapped
 	// httpClient so bytes count toward per-mount stats.
-	req, err := http.NewRequestWithContext(context.Background(), "GET", thumbURL, nil)
+	req, err := http.NewRequestWithContext(oplog.Background("get_thumbnail"), "GET", thumbURL, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -690,7 +710,7 @@ func (m *gdriveMount) validateToken() error {
 	tok := m.accessToken
 	m.tokenMu.Unlock()
 
-	req, _ := http.NewRequestWithContext(context.Background(), "GET",
+	req, _ := http.NewRequestWithContext(oplog.Background("mount"), "GET",
 		m.tokenInfoURL+"?access_token="+url.QueryEscape(tok), nil)
 	resp, err := m.httpClient.Do(req)
 	if err != nil {
@@ -703,7 +723,16 @@ func (m *gdriveMount) validateToken() error {
 	return nil
 }
 
-func (m *gdriveMount) doRefresh() error {
+// doRefresh gets a new access token, and logs how that ended.
+func (m *gdriveMount) doRefresh(ctx context.Context) error {
+	status, err := m.requestToken()
+	m.log.TokenRefresh(oplog.Op(ctx), status, err)
+	return err
+}
+
+// requestToken gets a new access token. status is that of an answer that
+// refused one.
+func (m *gdriveMount) requestToken() (status int, err error) {
 	data := url.Values{
 		"grant_type":    {"refresh_token"},
 		"refresh_token": {m.refreshToken},
@@ -712,24 +741,24 @@ func (m *gdriveMount) doRefresh() error {
 	}
 	resp, err := m.httpClient.PostForm(m.tokenURL, data)
 	if err != nil {
-		return err
+		return 0, err
 	}
 	defer resp.Body.Close()
 	body, err := bodylimit.Read(resp.Body, bodylimit.Diagnostic)
 	if err != nil {
-		return err
+		return 0, err
 	}
 	accessToken, err := parseTokenResponse(resp.StatusCode, body)
 	if err != nil {
-		return err
+		return resp.StatusCode, err
 	}
 	if accessToken == "" {
-		return errors.New("token refresh returned empty access_token")
+		return 0, errors.New("token refresh returned empty access_token")
 	}
 	m.tokenMu.Lock()
 	m.accessToken = accessToken
 	m.tokenMu.Unlock()
-	return nil
+	return 0, nil
 }
 
 // parseTokenResponse is the pure kernel of doRefresh: given the HTTP
@@ -748,7 +777,7 @@ func (m *gdriveMount) doRefresh() error {
 //	non-200 (other)                           → error "refresh HTTP <code>: <body>"
 //	200 + malformed JSON                      → JSON decode error
 //	200 + valid JSON but empty access_token   → returns "" and nil
-//	                                             (doRefresh refuses it)
+//	                                             (requestToken refuses it)
 //
 // The reauth detection inspects the structured `error` field only; a
 // substring match would false-positive when "invalid_grant" appears
@@ -799,8 +828,8 @@ func formatAPIError(status int, body []byte) error {
 
 // apiRawGET issues an authorized GET and returns the raw response. The
 // caller owns resp.Body. Retries once on 401 after refreshing the token.
-func (m *gdriveMount) apiRawGET(urlStr string) (*http.Response, error) {
-	req, err := http.NewRequestWithContext(context.Background(), "GET", urlStr, nil)
+func (m *gdriveMount) apiRawGET(ctx context.Context, urlStr string) (*http.Response, error) {
+	req, err := http.NewRequestWithContext(ctx, "GET", urlStr, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -812,10 +841,11 @@ func (m *gdriveMount) apiRawGET(urlStr string) (*http.Response, error) {
 	}
 	if shouldRefreshAndRetry(resp.StatusCode) {
 		resp.Body.Close()
-		if err := m.doRefresh(); err != nil {
+		if err := m.doRefresh(ctx); err != nil {
 			return nil, fmt.Errorf("401 and refresh failed: %w", err)
 		}
-		req2, _ := http.NewRequestWithContext(context.Background(), "GET", urlStr, nil)
+		m.log.Retry(oplog.Op(ctx), 1, http.StatusUnauthorized, nil, 0)
+		req2, _ := http.NewRequestWithContext(ctx, "GET", urlStr, nil)
 		req2.Header.Set("Authorization", m.authHeader())
 		resp, err = m.httpClient.Do(req2)
 		if err != nil {
@@ -831,9 +861,9 @@ func (m *gdriveMount) apiRawGET(urlStr string) (*http.Response, error) {
 }
 
 // apiRawGETRange issues an authorized GET with a Range header.
-func (m *gdriveMount) apiRawGETRange(urlStr string, start, end int64) (*http.Response, error) {
+func (m *gdriveMount) apiRawGETRange(ctx context.Context, urlStr string, start, end int64) (*http.Response, error) {
 	do := func() (*http.Response, error) {
-		req, err := http.NewRequestWithContext(context.Background(), "GET", urlStr, nil)
+		req, err := http.NewRequestWithContext(ctx, "GET", urlStr, nil)
 		if err != nil {
 			return nil, err
 		}
@@ -847,9 +877,10 @@ func (m *gdriveMount) apiRawGETRange(urlStr string, start, end int64) (*http.Res
 	}
 	if shouldRefreshAndRetry(resp.StatusCode) {
 		resp.Body.Close()
-		if err := m.doRefresh(); err != nil {
+		if err := m.doRefresh(ctx); err != nil {
 			return nil, fmt.Errorf("401 and refresh failed: %w", err)
 		}
+		m.log.Retry(oplog.Op(ctx), 1, http.StatusUnauthorized, nil, 0)
 		resp, err = do()
 		if err != nil {
 			return nil, err
@@ -867,8 +898,8 @@ func (m *gdriveMount) apiRawGETRange(urlStr string, start, end int64) (*http.Res
 }
 
 // apiGET issues an authorized GET and decodes a JSON object response.
-func (m *gdriveMount) apiGET(urlStr string) (map[string]interface{}, error) {
-	resp, err := m.apiRawGET(urlStr)
+func (m *gdriveMount) apiGET(ctx context.Context, urlStr string) (map[string]interface{}, error) {
+	resp, err := m.apiRawGET(ctx, urlStr)
 	if err != nil {
 		return nil, err
 	}
@@ -880,9 +911,9 @@ func (m *gdriveMount) apiGET(urlStr string) (map[string]interface{}, error) {
 
 // apiJSON issues an authorized JSON-body request (POST/PATCH) and decodes
 // the JSON response. Retries once on 401 after refreshing the token.
-func (m *gdriveMount) apiJSON(method, urlStr string, body []byte) (map[string]interface{}, error) {
+func (m *gdriveMount) apiJSON(ctx context.Context, method, urlStr string, body []byte) (map[string]interface{}, error) {
 	do := func() (*http.Response, error) {
-		req, err := http.NewRequestWithContext(context.Background(), method, urlStr, bytes.NewReader(body))
+		req, err := http.NewRequestWithContext(ctx, method, urlStr, bytes.NewReader(body))
 		if err != nil {
 			return nil, err
 		}
@@ -897,9 +928,10 @@ func (m *gdriveMount) apiJSON(method, urlStr string, body []byte) (map[string]in
 	}
 	if shouldRefreshAndRetry(resp.StatusCode) {
 		resp.Body.Close()
-		if err := m.doRefresh(); err != nil {
+		if err := m.doRefresh(ctx); err != nil {
 			return nil, fmt.Errorf("401 and refresh failed: %w", err)
 		}
+		m.log.Retry(oplog.Op(ctx), 1, http.StatusUnauthorized, nil, 0)
 		resp, err = do()
 		if err != nil {
 			return nil, err
@@ -920,9 +952,9 @@ func (m *gdriveMount) apiJSON(method, urlStr string, body []byte) (map[string]in
 }
 
 // apiDELETE issues an authorized DELETE. Retries once on 401.
-func (m *gdriveMount) apiDELETE(urlStr string) error {
+func (m *gdriveMount) apiDELETE(ctx context.Context, urlStr string) error {
 	do := func() (*http.Response, error) {
-		req, err := http.NewRequestWithContext(context.Background(), "DELETE", urlStr, nil)
+		req, err := http.NewRequestWithContext(ctx, "DELETE", urlStr, nil)
 		if err != nil {
 			return nil, err
 		}
@@ -936,9 +968,10 @@ func (m *gdriveMount) apiDELETE(urlStr string) error {
 	}
 	if shouldRefreshAndRetry(resp.StatusCode) {
 		resp.Body.Close()
-		if err := m.doRefresh(); err != nil {
+		if err := m.doRefresh(ctx); err != nil {
 			return fmt.Errorf("401 and refresh failed: %w", err)
 		}
+		m.log.Retry(oplog.Op(ctx), 1, http.StatusUnauthorized, nil, 0)
 		resp, err = do()
 		if err != nil {
 			return err
@@ -954,16 +987,16 @@ func (m *gdriveMount) apiDELETE(urlStr string) error {
 
 // uploadFile performs a multipart upload, replacing an existing file at
 // the same path if one exists, otherwise creating a new one.
-func (m *gdriveMount) uploadFile(path string, data *io.SectionReader) error {
+func (m *gdriveMount) uploadFile(ctx context.Context, path string, data *io.SectionReader) error {
 	p := fsutil.NormPath(path)
 
 	existingID := ""
-	if id, err := m.resolvePath(p); err == nil {
+	if id, err := m.resolvePath(ctx, p); err == nil {
 		existingID = id
 	}
 
 	parent, name := splitParent(p)
-	parentID, err := m.resolvePath(parent)
+	parentID, err := m.resolvePath(ctx, parent)
 	if err != nil {
 		return err
 	}
@@ -995,7 +1028,7 @@ func (m *gdriveMount) uploadFile(path string, data *io.SectionReader) error {
 
 	do := func() (*http.Response, error) {
 		body, _ := newBody()
-		req, err := http.NewRequestWithContext(context.Background(), method, urlStr, body)
+		req, err := http.NewRequestWithContext(ctx, method, urlStr, body)
 		if err != nil {
 			return nil, err
 		}
@@ -1012,9 +1045,10 @@ func (m *gdriveMount) uploadFile(path string, data *io.SectionReader) error {
 	}
 	if shouldRefreshAndRetry(resp.StatusCode) {
 		resp.Body.Close()
-		if err := m.doRefresh(); err != nil {
+		if err := m.doRefresh(ctx); err != nil {
 			return fmt.Errorf("401 and refresh failed: %w", err)
 		}
+		m.log.Retry(oplog.Op(ctx), 1, http.StatusUnauthorized, nil, 0)
 		resp, err = do()
 		if err != nil {
 			return err
@@ -1041,7 +1075,7 @@ func (m *gdriveMount) uploadFile(path string, data *io.SectionReader) error {
 
 // resolvePath walks the path segment-by-segment, consulting the cache
 // and falling back to Drive queries by (parent, name).
-func (m *gdriveMount) resolvePath(path string) (string, error) {
+func (m *gdriveMount) resolvePath(ctx context.Context, path string) (string, error) {
 	p := fsutil.NormPath(path)
 	if p == "/" || p == "" {
 		return "root", nil
@@ -1067,7 +1101,7 @@ func (m *gdriveMount) resolvePath(path string) (string, error) {
 			m.driveBase+"/files?q=%s&fields=files(id)&pageSize=1",
 			url.QueryEscape(query))
 
-		result, err := m.apiGET(urlStr)
+		result, err := m.apiGET(ctx, urlStr)
 		if err != nil {
 			return "", err
 		}
@@ -1111,14 +1145,18 @@ func strOrDefault(v interface{}, def string) string {
 // returns as soon as the context is cancelled.
 
 func (d *GDriveDriver) Mount(ctx context.Context, config map[string]string) error {
-	return api.AwaitErr(ctx, func() error { return d.mount(config) })
+	log := oplog.New(ctx, "gdrive")
+	defer log.Time("mount")()
+	return api.AwaitErr(ctx, func() error { return d.mount(config, log) })
 }
 
 func (d *GDriveDriver) Unmount(ctx context.Context) error {
+	defer d.log.Load().Time("unmount")()
 	return api.AwaitErr(ctx, func() error { return d.unmount() })
 }
 
 func (d *GDriveDriver) Stat(ctx context.Context, path string) (api.FileInfo, error) {
+	defer d.log.Load().Time("stat")()
 	return api.Await(ctx, func() (api.FileInfo, error) { return d.stat(path) })
 }
 
@@ -1127,25 +1165,31 @@ func (d *GDriveDriver) ListDir(ctx context.Context, path string) ([]api.FileInfo
 }
 
 func (d *GDriveDriver) OpenFile(ctx context.Context, path string) (io.ReadCloser, error) {
+	defer d.log.Load().Time("open_file")()
 	return api.Await(ctx, func() (io.ReadCloser, error) { return d.openfile(path) })
 }
 
 func (d *GDriveDriver) CreateFile(ctx context.Context, path string) (io.WriteCloser, error) {
+	defer d.log.Load().Time("create_file")()
 	return api.Await(ctx, func() (io.WriteCloser, error) { return d.createfile(path) })
 }
 
 func (d *GDriveDriver) Mkdir(ctx context.Context, path string) error {
+	defer d.log.Load().Time("mkdir")()
 	return api.AwaitErr(ctx, func() error { return d.mkdir(path) })
 }
 
 func (d *GDriveDriver) Remove(ctx context.Context, path string) error {
+	defer d.log.Load().Time("remove")()
 	return api.AwaitErr(ctx, func() error { return d.remove(path) })
 }
 
 func (d *GDriveDriver) Rename(ctx context.Context, oldPath, newPath string) error {
+	defer d.log.Load().Time("rename")()
 	return api.AwaitErr(ctx, func() error { return d.rename(oldPath, newPath) })
 }
 
 func (d *GDriveDriver) GetThumbnail(ctx context.Context, path string, sizePx int) ([]byte, error) {
+	defer d.log.Load().Time("get_thumbnail")()
 	return api.Await(ctx, func() ([]byte, error) { return d.getthumbnail(path, sizePx) })
 }

@@ -17,6 +17,7 @@ var _ api.RenameOverer = (*WebDAVDriver)(nil)
 // either the old target or the source's contents, never a missing target. A
 // failure leaves both paths as they were.
 func (d *WebDAVDriver) RenameOver(ctx context.Context, oldPath, newPath string) (err error) {
+	defer d.log.Load().Time("rename_over")()
 	defer d.enterContext(ctx)()
 	defer func() {
 		if r := recover(); r != nil {
@@ -24,5 +25,5 @@ func (d *WebDAVDriver) RenameOver(ctx context.Context, oldPath, newPath string) 
 			err = &api.DriverError{Code: 27, Message: fmt.Sprintf("panic in RenameOver: %v", r)}
 		}
 	}()
-	return api.AwaitErr(ctx, func() error { return d.rename(oldPath, newPath) })
+	return api.AwaitErr(ctx, func() error { return d.rename("rename_over", oldPath, newPath) })
 }

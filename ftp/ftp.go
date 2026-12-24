@@ -22,6 +22,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/antimatter-studios/go-networkfs/internal/oplog"
 	"github.com/antimatter-studios/go-networkfs/pkg/api"
 	"github.com/antimatter-studios/goftp"
 )
@@ -38,6 +39,8 @@ func init() {
 
 // FTPDriver implements the Driver interface for FTP connections
 type FTPDriver struct {
+	// log is the current mount's (api.WithLogger).
+	log      atomic.Pointer[oplog.Log]
 	mu       sync.Mutex
 	rootPath string
 	client   *pool
@@ -142,7 +145,7 @@ func (d *FTPDriver) CheckConfig(config map[string]string) error {
 // The mount-time rootPath check is load-bearing: without it, a bad
 // root would only surface on the first listDir() call, which the
 // FileProvider shell catches and turns back into a generic error.
-func (d *FTPDriver) mount(config map[string]string) error {
+func (d *FTPDriver) mount(config map[string]string, log *oplog.Log) error {
 	if err := d.CheckConfig(config); err != nil {
 		return err
 	}
@@ -192,6 +195,7 @@ func (d *FTPDriver) mount(config map[string]string) error {
 	d.client = client
 	d.rootPath = rootPath
 	d.stats = stats
+	d.log.Store(log)
 	return nil
 }
 
@@ -364,13 +368,13 @@ func (d *FTPDriver) isConnError(err error) bool {
 }
 
 // withReconnect executes an operation, reconnecting on connection errors
-func (d *FTPDriver) withReconnect(client *pool, op func(*pool) error) error {
+func (d *FTPDriver) withReconnect(name string, client *pool, op func(*pool) error) error {
 	err := op(client)
 	if !d.isConnError(err) {
 		return err
 	}
 
-	next, retryErr := d.reconnect(client)
+	next, retryErr := d.reconnect(name, client, err)
 	if retryErr != nil {
 		return retryErr
 	}
@@ -380,7 +384,7 @@ func (d *FTPDriver) withReconnect(client *pool, op func(*pool) error) error {
 	return op(next)
 }
 
-func (d *FTPDriver) reconnect(failed *pool) (*pool, error) {
+func (d *FTPDriver) reconnect(name string, failed *pool, cause error) (*pool, error) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	current := d.client
@@ -396,7 +400,11 @@ func (d *FTPDriver) reconnect(failed *pool) (*pool, error) {
 		return current, nil
 	}
 	_ = current.Close()
-	next, err := newPool(current.config, current.addr, current.waits, current.size, current.keepalive)
+	var next *pool
+	err := d.log.Load().Reconnect(name, cause, func() (err error) {
+		next, err = newPool(current.config, current.addr, current.waits, current.size, current.keepalive)
+		return err
+	})
 	d.client = next
 	return next, err
 }
@@ -424,7 +432,7 @@ func (d *FTPDriver) stat(path string) (api.FileInfo, error) {
 	var info api.FileInfo
 	absPath := rootPath + path
 
-	err := d.withReconnect(client, func(client *pool) error {
+	err := d.withReconnect("stat", client, func(client *pool) error {
 		fi, err := client.Stat(absPath)
 		if err != nil {
 			return err
@@ -492,7 +500,7 @@ func (d *FTPDriver) listdir(path string) ([]api.FileInfo, error) {
 	absPath := rootPath + path
 	var result []api.FileInfo
 
-	err := d.withReconnect(client, func(client *pool) error {
+	err := d.withReconnect("list_dir", client, func(client *pool) error {
 		entries, err := client.ReadDir(absPath)
 		if err != nil {
 			return err
@@ -665,7 +673,7 @@ func (d *FTPDriver) mkdir(path string) error {
 	}
 
 	absPath := rootPath + path
-	return d.withReconnect(client, func(client *pool) error {
+	return d.withReconnect("mkdir", client, func(client *pool) error {
 		return client.Mkdir(absPath)
 	})
 }
@@ -680,7 +688,7 @@ func (d *FTPDriver) remove(path string) error {
 	absPath := rootPath + path
 
 	// Try to delete as file first
-	err := d.withReconnect(client, func(client *pool) error {
+	err := d.withReconnect("remove", client, func(client *pool) error {
 		return client.Delete(absPath)
 	})
 	if err == nil {
@@ -688,7 +696,7 @@ func (d *FTPDriver) remove(path string) error {
 	}
 
 	// If that fails, try to remove as directory
-	return d.withReconnect(client, func(client *pool) error {
+	return d.withReconnect("remove", client, func(client *pool) error {
 		return client.Rmdir(absPath)
 	})
 }
@@ -703,7 +711,7 @@ func (d *FTPDriver) rename(oldPath, newPath string) error {
 	absOldPath := rootPath + oldPath
 	absNewPath := rootPath + newPath
 
-	return d.withReconnect(client, func(client *pool) error {
+	return d.withReconnect("rename", client, func(client *pool) error {
 		return client.Rename(absOldPath, absNewPath)
 	})
 }
@@ -717,7 +725,7 @@ func (d *FTPDriver) checksum(path, algorithm string) (string, error) {
 	}
 
 	var sum string
-	err := d.withReconnect(client, func(client *pool) error {
+	err := d.withReconnect("checksum", client, func(client *pool) error {
 		algos, err := client.ChecksumAlgorithms()
 		if err != nil {
 			return err
@@ -777,38 +785,48 @@ func canonicalAlgorithm(algo string) string {
 // returns as soon as the context is cancelled.
 
 func (d *FTPDriver) Mount(ctx context.Context, config map[string]string) error {
-	return api.AwaitErr(ctx, func() error { return d.mount(config) })
+	log := oplog.New(ctx, "ftp")
+	defer log.Time("mount")()
+	return api.AwaitErr(ctx, func() error { return d.mount(config, log) })
 }
 
 func (d *FTPDriver) Unmount(ctx context.Context) error {
+	defer d.log.Load().Time("unmount")()
 	return api.AwaitErr(ctx, func() error { return d.unmount() })
 }
 
 func (d *FTPDriver) Stat(ctx context.Context, path string) (api.FileInfo, error) {
+	defer d.log.Load().Time("stat")()
 	return api.Await(ctx, func() (api.FileInfo, error) { return d.stat(path) })
 }
 
 func (d *FTPDriver) ListDir(ctx context.Context, path string) ([]api.FileInfo, error) {
+	defer d.log.Load().Time("list_dir")()
 	return api.Await(ctx, func() ([]api.FileInfo, error) { return d.listdir(path) })
 }
 
 func (d *FTPDriver) OpenFile(ctx context.Context, path string) (io.ReadCloser, error) {
+	defer d.log.Load().Time("open_file")()
 	return api.Await(ctx, func() (io.ReadCloser, error) { return d.openfile(path) })
 }
 
 func (d *FTPDriver) CreateFile(ctx context.Context, path string) (io.WriteCloser, error) {
+	defer d.log.Load().Time("create_file")()
 	return api.Await(ctx, func() (io.WriteCloser, error) { return d.createfile(path) })
 }
 
 func (d *FTPDriver) Mkdir(ctx context.Context, path string) error {
+	defer d.log.Load().Time("mkdir")()
 	return api.AwaitErr(ctx, func() error { return d.mkdir(path) })
 }
 
 func (d *FTPDriver) Remove(ctx context.Context, path string) error {
+	defer d.log.Load().Time("remove")()
 	return api.AwaitErr(ctx, func() error { return d.remove(path) })
 }
 
 func (d *FTPDriver) Rename(ctx context.Context, oldPath, newPath string) error {
+	defer d.log.Load().Time("rename")()
 	return api.AwaitErr(ctx, func() error { return d.rename(oldPath, newPath) })
 }
 
@@ -840,11 +858,13 @@ func (d *FTPDriver) readAt(path string, offset, length int64) ([]byte, error) {
 
 // ReadAt implements api.RangeReader using the server's REST offset.
 func (d *FTPDriver) ReadAt(ctx context.Context, path string, offset, length int64) ([]byte, error) {
+	defer d.log.Load().Time("read_at")()
 	return api.Await(ctx, func() ([]byte, error) { return d.readAt(path, offset, length) })
 }
 
 // Checksum implements api.Checksumer through the server's HASH or legacy
 // XCRC/XSHA/XMD5 commands.
 func (d *FTPDriver) Checksum(ctx context.Context, path, algorithm string) (string, error) {
+	defer d.log.Load().Time("checksum")()
 	return api.Await(ctx, func() (string, error) { return d.checksum(path, algorithm) })
 }

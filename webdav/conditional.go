@@ -231,6 +231,7 @@ func (m *webdavMount) exists(full string) bool {
 // directory exactly as they were. A directory that does not exist is never
 // created: the save fails with ErrNotFound.
 func (d *WebDAVDriver) CreateFileIfMatch(path, revision string) (io.WriteCloser, error) {
+	defer d.log.Load().Time("create_file_if_match")()
 	m, release := d.mounts.Acquire()
 	if m == nil {
 		return nil, api.ErrNotConnected
@@ -348,6 +349,7 @@ func (m *webdavMount) head(full string, header http.Header) (int, error) {
 // deleted with its contents; its revision is whatever the server reports for
 // the collection, which need not change when something deep inside it does.
 func (d *WebDAVDriver) RemoveIfMatch(path, revision string) (err error) {
+	defer d.log.Load().Time("remove_if_match")()
 	defer func() {
 		if r := recover(); r != nil {
 			fmt.Fprintf(os.Stderr, "[WebDAV][PANIC][RemoveIfMatch] %v\n%s\n", r, debug.Stack())
@@ -373,6 +375,7 @@ func (d *WebDAVDriver) RemoveIfMatch(path, revision string) (err error) {
 // An empty newRevision requires newPath to be free; otherwise newPath must be
 // at newRevision and is replaced.
 func (d *WebDAVDriver) RenameIfMatch(oldPath, newPath, oldRevision, newRevision string) (err error) {
+	defer d.log.Load().Time("rename_if_match")()
 	defer func() {
 		if r := recover(); r != nil {
 			fmt.Fprintf(os.Stderr, "[WebDAV][PANIC][RenameIfMatch] %v\n%s\n", r, debug.Stack())
