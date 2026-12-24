@@ -53,6 +53,15 @@ on:
   # that triggers here.
   merge_group:
 
+# A pull request keeps one run, its newest: a push, or the label that follows
+# the opening, cancels the run before it, which held a Mac no longer needed.
+# While the title starts "red:" the run is the red evidence: it gets a group of
+# its own head and is never cancelled. Main and the merge queue get a group per
+# commit. scripts/tests/superseded-runs-cancelled.sh holds this.
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.event.pull_request.number || github.sha }}${{ startsWith(github.event.pull_request.title, 'red:') && format('-red-{0}', github.event.pull_request.head.sha) || '' }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' && !startsWith(github.event.pull_request.title, 'red:') }}
+
 permissions:
   contents: read
 
