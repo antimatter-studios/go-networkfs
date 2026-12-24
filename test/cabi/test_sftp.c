@@ -15,6 +15,7 @@
 #include <string.h>
 
 #include "libsftp.h"
+#include "capability_check.h"
 #include "stream_check.h"
 
 static int failures = 0;
@@ -35,8 +36,8 @@ static int checks = 0;
 // EQUALITY, NOT "AT LEAST". A check added without moving the number is an
 // unreviewed change to what this file claims to prove, and it is exactly as
 // interesting as one removed. Raise it in the same commit that adds the check.
-#define EXPECTED_CHECKS_OFFLINE 26
-#define EXPECTED_CHECKS_MOUNTED 73
+#define EXPECTED_CHECKS_OFFLINE 28
+#define EXPECTED_CHECKS_MOUNTED 83
 
 static void check(int cond, const char *what) {
     checks++;
@@ -100,6 +101,11 @@ static void test_writefile_unmounted(void) {
           "writefile with an empty slice fails cleanly rather than dereferencing it");
 }
 
+static const capability_abi capabilities_abi = {
+    .get_stats = sftp_get_stats,
+    .release = sftp_free,
+};
+
 static void test_operations_unmounted(void) {
     char *out = NULL;
 
@@ -123,6 +129,9 @@ static void test_operations_unmounted(void) {
 
     check(sftp_statfs(99, "/", &out) != 0, "statfs while unmounted fails");
     if (out) { sftp_free(out); out = NULL; }
+
+    capability_check_unmounted(&capabilities_abi, 99, check);
+    rename_over_check_unmounted(sftp_rename_over, sftp_free, 99, check);
 
     // Unmount is idempotent by design: tearing down what was never set up is
     // not an error.
@@ -219,6 +228,11 @@ static void test_mounted_round_trip(void) {
         check(used == total - free, "statfs used is total minus free");
         sftp_free(stats);
     }
+
+    capability_check_mounted(&capabilities_abi, id, (char *)path, check);
+    rename_over_check_mounted(sftp_rename_over, sftp_writefile, sftp_openfile, sftp_free, id,
+                              "/cabi-sftp-over-from.txt", "/cabi-sftp-over-to.txt", check);
+    check(sftp_remove(id, "/cabi-sftp-over-to.txt") == 0, "remove of the replaced target succeeds");
 
     check(sftp_remove(id, (char *)path) == 0, "remove succeeds");
     const char *streamed = "/cabi-sftp-streamed.bin";

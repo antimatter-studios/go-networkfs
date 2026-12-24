@@ -131,10 +131,10 @@ else fail "the plain driver harnesses share one mounted floor" "$mounted"; fi
 
 # The measured numbers, so a silent edit of either is a failure here and not
 # only in a job that needs six containers to run.
-if [ "$(printf '%s\n' $offline | sort -u)" = "22" ]; then ok
-else fail "the driver harnesses' offline floor is the measured 22" "$offline"; fi
-if [ "$(printf '%s\n' $mounted | sort -u)" = "60" ]; then ok
-else fail "the driver harnesses' mounted floor is the measured 60" "$mounted"; fi
+if [ "$(printf '%s\n' $offline | sort -u)" = "23" ]; then ok
+else fail "the driver harnesses' offline floor is the measured 23" "$offline"; fi
+if [ "$(printf '%s\n' $mounted | sort -u)" = "62" ]; then ok
+else fail "the driver harnesses' mounted floor is the measured 62" "$mounted"; fi
 
 # Each harness with tests of its own pins its own pair, measured the same way:
 # without and with its server. The unified harness links all eight drivers.
@@ -145,9 +145,9 @@ check_floors() { # HARNESS OFFLINE MOUNTED
     if [ "$(awk '/#define EXPECTED_CHECKS_MOUNTED/ {print $3}' "$h")" = "$3" ]; then ok
     else fail "$1's mounted floor is the measured $3" "$(grep EXPECTED_CHECKS_MOUNTED "$h")"; fi
 }
-check_floors test_webdav.c 65 143
-check_floors test_sftp.c 26 73
-check_floors test_s3.c 24 67
+check_floors test_webdav.c 67 153
+check_floors test_sftp.c 28 83
+check_floors test_s3.c 25 69
 check_floors test_networkfs.c 72 196
 
 # --- CI reaches the harnesses at all. --------------------------------------

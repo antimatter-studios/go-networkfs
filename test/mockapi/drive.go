@@ -144,9 +144,24 @@ func registerDrive(mux *http.ServeMux, s *store) {
 			w.Header().Set("Content-Type", "application/octet-stream")
 			writeContent(w, r, n.body)
 
+		case strings.Contains(r.URL.Query().Get("fields"), "thumbnailLink"):
+			writeJSON(w, http.StatusOK, fmt.Sprintf(
+				`{"mimeType":"text/plain","thumbnailLink":"http://%s/gdrive/thumbnail/%s=s220"}`, r.Host, n.id))
+
 		default:
 			writeJSON(w, http.StatusOK, driveMeta(n))
 		}
+	})
+
+	// The link ends in the size, which the driver rewrites to the one it wants.
+	mux.HandleFunc("/gdrive/thumbnail/", func(w http.ResponseWriter, r *http.Request) {
+		id, size, _ := strings.Cut(strings.TrimPrefix(r.URL.Path, "/gdrive/thumbnail/"), "=")
+		path, ok := pathForID(s, id)
+		if !ok {
+			http.NotFound(w, r)
+			return
+		}
+		writeThumbnail(w, size, path)
 	})
 
 	// Multipart upload, for both new files and updates.

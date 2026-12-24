@@ -240,6 +240,34 @@ func smb_rename(mountID C.int, oldPath *C.char, newPath *C.char) C.int {
 	return 0
 }
 
+// Returns a JSON object with this mount's transport counters (caller must free
+// with smb_free):
+//
+//	{
+//	  "bytes_read":    <uint64>,  // bytes received
+//	  "bytes_written": <uint64>,  // bytes sent
+//	  "ops_read":      <uint64>,  // completed responses, or socket reads
+//	  "ops_written":   <uint64>   // issued requests, or socket writes
+//	}
+//
+// Always returns 0. The counters of an ID that is not mounted are all zero,
+// so a poller sees no error while a mount is torn down.
+//
+//export smb_get_stats
+func smb_get_stats(mountID C.int, outJSON **C.char) C.int {
+	var bytesRead, bytesWritten, opsRead, opsWritten uint64
+	if stats := mounts.Stats(int(mountID)); stats != nil {
+		bytesRead, bytesWritten, opsRead, opsWritten = stats.Snapshot()
+	}
+	*outJSON = jsonToC(map[string]uint64{
+		"bytes_read":    bytesRead,
+		"bytes_written": bytesWritten,
+		"ops_read":      opsRead,
+		"ops_written":   opsWritten,
+	})
+	return 0
+}
+
 // Frees memory this archive returned: every string and buffer an export hands
 // to its caller. Safe to call with NULL.
 //

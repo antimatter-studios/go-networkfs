@@ -15,6 +15,7 @@
 #include <string.h>
 
 #include "libgdrive.h"
+#include "capability_check.h"
 #include "stream_check.h"
 
 static int failures = 0;
@@ -35,8 +36,8 @@ static int checks = 0;
 // EQUALITY, NOT "AT LEAST". A check added without moving the number is an
 // unreviewed change to what this file claims to prove, and it is exactly as
 // interesting as one removed. Raise it in the same commit that adds the check.
-#define EXPECTED_CHECKS_OFFLINE 22
-#define EXPECTED_CHECKS_MOUNTED 60
+#define EXPECTED_CHECKS_OFFLINE 23
+#define EXPECTED_CHECKS_MOUNTED 62
 
 static void check(int cond, const char *what) {
     checks++;
@@ -92,6 +93,13 @@ static void test_writefile_unmounted(void) {
           "writefile with an empty slice fails cleanly rather than dereferencing it");
 }
 
+static const capability_abi capabilities_abi = {
+    .get_stats = gdrive_get_stats,
+    .release = gdrive_free,
+    .get_thumbnail = gdrive_get_thumbnail,
+    .thumbnail = "thumbnail s64 /cabi-gdrive-roundtrip.txt",
+};
+
 static void test_operations_unmounted(void) {
     char *out = NULL;
 
@@ -104,6 +112,8 @@ static void test_operations_unmounted(void) {
     check(gdrive_mkdir(99, "/p") != 0, "mkdir while unmounted fails");
     check(gdrive_remove(99, "/p") != 0, "remove while unmounted fails");
     check(gdrive_rename(99, "/a", "/b") != 0, "rename while unmounted fails");
+
+    capability_check_unmounted(&capabilities_abi, 99, check);
 
     // Unmount is idempotent by design: tearing down what was never set up is
     // not an error.
@@ -174,6 +184,8 @@ static void test_mounted_round_trip(void) {
     char *listing = NULL;
     check(gdrive_listdir(id, "/", &listing) == 0, "listdir succeeds");
     if (listing) gdrive_free(listing);
+
+    capability_check_mounted(&capabilities_abi, id, (char *)path, check);
 
     check(gdrive_remove(id, (char *)path) == 0, "remove succeeds");
     const char *streamed = "/cabi-gdrive-streamed.bin";

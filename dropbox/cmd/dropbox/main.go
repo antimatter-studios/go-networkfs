@@ -273,6 +273,75 @@ func dropbox_checksum(mountID C.int, path *C.char, algorithm *C.char, outHash **
 	return 0
 }
 
+// Returns the provider's own thumbnail of path via out (caller must free
+// out.data with dropbox_free), its long edge about sizePx pixels. The file
+// itself is not downloaded. On non-zero return out.data is NULL, out.len is 0
+// and *outErr carries a message to free with dropbox_free:
+//
+//	0  success
+//	1  unmounted ID, or a NULL out
+//	2  the driver does not support thumbnails
+//	3  failure: no thumbnail for path, or a transport/server error
+//
+//export dropbox_get_thumbnail
+func dropbox_get_thumbnail(mountID C.int, path *C.char, sizePx C.int, out *C.ByteSlice, outErr **C.char) C.int {
+	if outErr != nil {
+		*outErr = nil
+	}
+	if out == nil {
+		setOutString(outErr, "out is NULL")
+		return 1
+	}
+	out.data = nil
+	out.len = 0
+	driver, release, ok := mounts.Acquire(int(mountID))
+	if !ok {
+		setOutString(outErr, "mount not found")
+		return 1
+	}
+	defer release()
+	t, ok := driver.(api.Thumbnailer)
+	if !ok {
+		setOutString(outErr, "driver does not support thumbnails")
+		return 2
+	}
+	data, err := t.GetThumbnail(context.Background(), stringFromC(path), int(sizePx))
+	if err != nil {
+		setOutString(outErr, err.Error())
+		return 3
+	}
+	setOutBytes(&out.data, &out.len, data)
+	return 0
+}
+
+// Returns a JSON object with this mount's transport counters (caller must free
+// with dropbox_free):
+//
+//	{
+//	  "bytes_read":    <uint64>,  // bytes received
+//	  "bytes_written": <uint64>,  // bytes sent
+//	  "ops_read":      <uint64>,  // completed responses, or socket reads
+//	  "ops_written":   <uint64>   // issued requests, or socket writes
+//	}
+//
+// Always returns 0. The counters of an ID that is not mounted are all zero,
+// so a poller sees no error while a mount is torn down.
+//
+//export dropbox_get_stats
+func dropbox_get_stats(mountID C.int, outJSON **C.char) C.int {
+	var bytesRead, bytesWritten, opsRead, opsWritten uint64
+	if stats := mounts.Stats(int(mountID)); stats != nil {
+		bytesRead, bytesWritten, opsRead, opsWritten = stats.Snapshot()
+	}
+	*outJSON = jsonToC(map[string]uint64{
+		"bytes_read":    bytesRead,
+		"bytes_written": bytesWritten,
+		"ops_read":      opsRead,
+		"ops_written":   opsWritten,
+	})
+	return 0
+}
+
 // Frees memory this archive returned: every string and buffer an export hands
 // to its caller. Safe to call with NULL.
 //

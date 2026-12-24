@@ -9,6 +9,7 @@ package main
 import (
 	"fmt"
 	"net/http"
+	"net/url"
 	"strings"
 )
 
@@ -48,6 +49,9 @@ func graphTarget(p string) (path, action string) {
 }
 
 func registerGraph(mux *http.ServeMux, s *store) {
+	mux.HandleFunc("/onedrive/thumbnail", func(w http.ResponseWriter, r *http.Request) {
+		writeThumbnail(w, r.URL.Query().Get("size"), r.URL.Query().Get("path"))
+	})
 	mux.HandleFunc("/onedrive/v1.0/me/drive/root", func(w http.ResponseWriter, r *http.Request) {
 		graphHandle(w, r, s)
 	})
@@ -110,6 +114,18 @@ func graphHandle(w http.ResponseWriter, r *http.Request, s *store) {
 			return
 		}
 		writeJSON(w, http.StatusCreated, graphMeta(n))
+
+	case action == "thumbnails" && r.Method == http.MethodGet:
+		if n, ok := s.get(path); !ok || n.dir {
+			writeJSON(w, http.StatusNotFound, `{"error":{"code":"itemNotFound"}}`)
+			return
+		}
+		link := func(size string) string {
+			return fmt.Sprintf(`%q:{"url":"http://%s/onedrive/thumbnail?size=%s&path=%s"}`,
+				size, r.Host, size, url.QueryEscape(path))
+		}
+		writeJSON(w, http.StatusOK, fmt.Sprintf(
+			`{"value":[{%s,%s,%s}]}`, link("small"), link("medium"), link("large")))
 
 	case action == "createUploadSession":
 		// The upload URL is served below; it carries the target path so the
