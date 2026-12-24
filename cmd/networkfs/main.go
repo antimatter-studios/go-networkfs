@@ -273,7 +273,7 @@ func networkfs_listdir(mountID C.int, path *C.char, outJSON **C.char) C.int {
 	defer cancel()
 	entries, err := driver.ListDir(ctx, stringFromC(path))
 	if err != nil {
-		setOutString(outJSON, C.GoString(errorToC(err)))
+		setOutString(outJSON, err.Error())
 		return contextStatus(err)
 	}
 	// Empty directories: drivers that return a nil slice (OneDrive,
