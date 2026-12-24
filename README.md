@@ -196,12 +196,13 @@ With none of them a call waits as long as the server does. A call whose
 deadline passes while it waits for the server returns `4`, and where it
 returns a message that says `context deadline exceeded`. Some calls differ:
 
-- A mount, `_writefile` and `networkfs_get_thumbnail` return their general
-  failure code instead.
-- `_openfile` and `_writefile` apply the deadline to opening the file, not to
-  the transfer that follows.
-- The `*_if` exports and the handle-based transfers and listings have no
-  deadline.
+- A mount returns its general failure code instead.
+- The handle-based transfers and listings have no deadline.
+
+The deadline of `_openfile` and `_writefile` covers the whole file, so it has
+to allow for the largest one. After a `4` from `_writefile`, a `*_if` export or
+any other call that changes something, the server may have applied the change,
+or may still: look before trying again.
 
 A per-driver archive other than `libwebdav.a` holds one connection, and a
 mount or unmount that passes its deadline leaves it unmounted.
@@ -665,7 +666,9 @@ Each returns `0` success; `1` failure (bad arguments, an unmounted ID, a
 transport or server error); `2` precondition conflict, where another
 client changed, replaced, created or removed the file and nothing at
 the named paths was changed; `3` the driver cannot have the condition
-enforced by its server, so nothing was sent. None of them falls back to
+enforced by its server, so nothing was sent; `4` the call's deadline
+passed, and the server may have applied the change or still may, so read
+the file again as after a conflict. None of them falls back to
 the unconditional operation.
 
 The server enforces the condition while it applies the change, so no

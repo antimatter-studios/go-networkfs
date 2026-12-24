@@ -19,6 +19,7 @@ import "errors"
 // networkfs_abort. Returns the conditional exports' statuses: 0 with *outHandle
 // set; 1 failure; 3 the mount's driver cannot enforce the condition, so nothing
 // was opened or sent. *outHandle is 0 on every non-zero return.
+// Like every handle-based export, neither this nor networkfs_commit_if has a deadline.
 //
 //export networkfs_open_write_if
 func networkfs_open_write_if(mountID C.int, path *C.char, revision *C.char, outHandle *C.int64_t, outErr **C.char) C.int {

@@ -26,7 +26,6 @@ import "C"
 import (
 	"encoding/json"
 	"errors"
-	"io"
 	"math"
 	"unsafe"
 
@@ -194,7 +193,8 @@ func sftp_listdir(mountID C.int, path *C.char, outJSON **C.char) C.int {
 // Returns file data in out buffer (caller must free out.data with sftp_free).
 // On failure, and for an empty file, out.data is NULL and out.len is 0: there
 // is nothing to free. The whole file is read before 0 is returned; a download
-// that ends early returns 1, never a successful prefix.
+// that ends early returns 1, never a successful prefix. 4 means that the
+// call's deadline passed before the whole file had arrived.
 //
 //export sftp_openfile
 func sftp_openfile(mountID C.int, path *C.char, out *C.ByteSlice) C.int {
@@ -206,17 +206,9 @@ func sftp_openfile(mountID C.int, path *C.char, out *C.ByteSlice) C.int {
 	driver := currentDriver()
 	ctx, cancel := deadlines.Context(int(mountID))
 	defer cancel()
-	reader, err := driver.OpenFile(ctx, stringFromC(path))
+	data, err := api.ReadFileContext(ctx, driver, stringFromC(path))
 	if err != nil {
 		return contextStatus(err)
-	}
-	// Only io.EOF ends a read cleanly; io.ReadAll does not report it. Any
-	// other error, io.ErrUnexpectedEOF from a body cut short of its
-	// Content-Length included, fails the call.
-	data, readErr := io.ReadAll(reader)
-	closeErr := reader.Close()
-	if readErr != nil || closeErr != nil {
-		return 1
 	}
 
 	setOutBytes(&out.data, &out.len, data)
@@ -227,7 +219,9 @@ func sftp_openfile(mountID C.int, path *C.char, out *C.ByteSlice) C.int {
 // data.len needs a non-NULL data.data; a buffer that breaks either rule is
 // refused before it is read, and nothing is sent. A zero data.len writes an
 // empty file whatever data.data holds.
-// Returns: 0 once the driver has accepted the whole file, closing it included.
+// Returns: 0 once the driver has accepted the whole file, closing it included,
+// 1 on failure, 4 when the call's deadline passed. After a 4 the server may
+// still replace the file, or may have already.
 //
 //export sftp_writefile
 func sftp_writefile(mountID C.int, path *C.char, data C.ByteSlice) C.int {
@@ -239,7 +233,7 @@ func sftp_writefile(mountID C.int, path *C.char, data C.ByteSlice) C.int {
 	ctx, cancel := deadlines.Context(int(mountID))
 	defer cancel()
 	if err := api.WriteFileContext(ctx, driver, stringFromC(path), goData); err != nil {
-		return 1
+		return contextStatus(err)
 	}
 	return 0
 }

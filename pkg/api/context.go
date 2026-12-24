@@ -19,6 +19,12 @@ func Await[T any](ctx context.Context, fn func() (T, error)) (T, error) {
 		var zero T
 		return zero, fmt.Errorf("%w", err)
 	}
+	return race(ctx, fn)
+}
+
+// race is Await for an fn that must run even if ctx has already ended,
+// because it releases something.
+func race[T any](ctx context.Context, fn func() (T, error)) (T, error) {
 	done := make(chan awaitResult[T], 1)
 	go func() {
 		v, err := fn()
