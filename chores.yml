@@ -352,8 +352,13 @@ tasks:
   # --------------------------------------------------------------------- gates
 
   vet:
-    desc: go vet
-    cmds: ['go vet ./...']
+    desc: "go vet, then again with the integration tags — a tagged test that does not compile fails here"
+    # The untagged run does not read a file behind a build tag, so the second
+    # one takes the tags from scripts/test-env.sh, the list the suite runs with.
+    # Type-checking needs no server.
+    cmds:
+      - 'go vet ./...'
+      - bash -c '. scripts/test-env.sh && go vet -tags="$INTEGRATION_TAGS" ./...'
 
   lint:
     desc: "gofmt -s and golangci-lint — both checks the `lint` job makes"
