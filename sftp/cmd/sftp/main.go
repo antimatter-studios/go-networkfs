@@ -70,8 +70,21 @@ func errorToC(err error) *C.char {
 	return C.CString(err.Error())
 }
 
+// setOutString hands s to the caller. A NULL out means the caller does not
+// want it: nothing is allocated, and the export's return code still stands.
 func setOutString(out **C.char, s string) {
+	if out == nil {
+		return
+	}
 	*out = C.CString(s)
+}
+
+// setOutJSON is setOutString for v as JSON.
+func setOutJSON(out **C.char, v interface{}) {
+	if out == nil {
+		return
+	}
+	*out = jsonToC(v)
 }
 
 func setOutBytes(outData **C.char, outLen *C.size_t, data []byte) {
@@ -150,10 +163,10 @@ func sftp_unmount(mountID C.int) C.int {
 func sftp_stat(mountID C.int, path *C.char, outJSON **C.char) C.int {
 	info, err := driver.Stat(context.Background(), stringFromC(path))
 	if err != nil {
-		setOutString(outJSON, C.GoString(errorToC(err)))
+		setOutString(outJSON, err.Error())
 		return 1
 	}
-	*outJSON = jsonToC(info)
+	setOutJSON(outJSON, info)
 	return 0
 }
 
@@ -163,10 +176,10 @@ func sftp_stat(mountID C.int, path *C.char, outJSON **C.char) C.int {
 func sftp_listdir(mountID C.int, path *C.char, outJSON **C.char) C.int {
 	entries, err := driver.ListDir(context.Background(), stringFromC(path))
 	if err != nil {
-		setOutString(outJSON, C.GoString(errorToC(err)))
+		setOutString(outJSON, err.Error())
 		return 1
 	}
-	*outJSON = jsonToC(entries)
+	setOutJSON(outJSON, entries)
 	return 0
 }
 
@@ -305,7 +318,7 @@ func sftp_statfs(mountID C.int, path *C.char, outJSON **C.char) C.int {
 		}
 		return 1
 	}
-	*outJSON = jsonToC(info)
+	setOutJSON(outJSON, info)
 	return 0
 }
 

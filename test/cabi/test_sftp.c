@@ -35,8 +35,8 @@ static int checks = 0;
 // EQUALITY, NOT "AT LEAST". A check added without moving the number is an
 // unreviewed change to what this file claims to prove, and it is exactly as
 // interesting as one removed. Raise it in the same commit that adds the check.
-#define EXPECTED_CHECKS_OFFLINE 26
-#define EXPECTED_CHECKS_MOUNTED 73
+#define EXPECTED_CHECKS_OFFLINE 32
+#define EXPECTED_CHECKS_MOUNTED 83
 
 static void check(int cond, const char *what) {
     checks++;
@@ -129,6 +129,19 @@ static void test_operations_unmounted(void) {
     check(sftp_unmount(99) == 0, "unmount of a never-mounted driver succeeds");
 }
 
+// NULL for a string out-pointer means the caller does not want the string. The
+// documented code still comes back, and the process survives (#248).
+static void test_null_out_pointers(void) {
+    check(sftp_stat(99, "/p", NULL) == 1, "a failed stat takes a NULL out-pointer");
+    check(sftp_listdir(99, "/p", NULL) == 1, "a failed listdir takes a NULL out-pointer");
+
+    char *target = NULL;
+    check(sftp_readlink(99, "/p", &target, NULL) == 1, "a failed readlink takes a NULL error pointer");
+    check(sftp_readlink(99, "/p", NULL, NULL) == 1, "a failed readlink takes two NULL pointers");
+    check(sftp_symlink(99, "target", "/p", NULL) == 1, "a failed symlink takes a NULL error pointer");
+    check(sftp_statfs(99, "/", NULL) == 1, "a failed statfs takes a NULL out-pointer");
+}
+
 static const stream_abi streams_abi = NETWORKFS_STREAM_ABI(sftp);
 
 // Mounted round trip.
@@ -204,6 +217,8 @@ static void test_mounted_round_trip(void) {
     check(link_target != NULL && strcmp(link_target, "cabi-sftp-roundtrip.txt") == 0,
           "readlink returns the target");
     if (link_target) sftp_free(link_target);
+    check(sftp_readlink(id, (char *)"/cabi-sftp-link", NULL, NULL) == 0,
+          "readlink succeeds with NULL out-pointers");
     check(sftp_remove(id, (char *)"/cabi-sftp-link") == 0, "remove of a symlink succeeds");
 
     char *stats = NULL;
@@ -219,6 +234,11 @@ static void test_mounted_round_trip(void) {
         check(used == total - free, "statfs used is total minus free");
         sftp_free(stats);
     }
+
+    // The same pointers on a call that succeeds (#248).
+    check(sftp_stat(id, (char *)path, NULL) == 0, "stat succeeds with a NULL out-pointer");
+    check(sftp_listdir(id, "/", NULL) == 0, "listdir succeeds with a NULL out-pointer");
+    check(sftp_statfs(id, "/", NULL) == 0, "statfs succeeds with a NULL out-pointer");
 
     check(sftp_remove(id, (char *)path) == 0, "remove succeeds");
     const char *streamed = "/cabi-sftp-streamed.bin";
@@ -253,6 +273,7 @@ int main(void) {
     test_openfile_unmounted();
     test_writefile_unmounted();
     test_operations_unmounted();
+    test_null_out_pointers();
     test_free_contract_under_repetition();
     stream_check_unmounted(&streams_abi, check);
     test_mounted_round_trip();

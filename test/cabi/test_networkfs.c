@@ -23,6 +23,7 @@
 
 #include "libnetworkfs.h"
 #include "http_fixture.h"
+#include "leak_check.h"
 #include "revision.h"
 #include "conditional_stream_check.h"
 
@@ -44,8 +45,8 @@ static int checks = 0;
 // EQUALITY, NOT "AT LEAST". A check added without moving the number is an
 // unreviewed change to what this file claims to prove, and it is exactly as
 // interesting as one removed. Raise it in the same commit that adds the check.
-#define EXPECTED_CHECKS_OFFLINE 72
-#define EXPECTED_CHECKS_MOUNTED 196
+#define EXPECTED_CHECKS_OFFLINE 91
+#define EXPECTED_CHECKS_MOUNTED 217
 
 static void check(int cond, const char *what) {
     checks++;
@@ -205,6 +206,31 @@ static void test_operations_on_unknown_mount(void) {
     if (rename_over_err) { networkfs_free(rename_over_err); rename_over_err = NULL; }
 
     check(networkfs_unmount(4242) != 0, "unmount of an unknown mount fails");
+}
+
+// NULL for a string out-pointer means the caller does not want the string. The
+// documented code still comes back, and the process survives (#248).
+static void test_null_out_pointers(void) {
+    check(networkfs_mount(4242, 3, "{not json", NULL) == -1, "mount of malformed JSON takes a NULL error pointer");
+    check(networkfs_mount(4242, 999, "{}", NULL) == 1, "mount of an unknown driver type takes a NULL error pointer");
+    check(networkfs_mount(4242, 3, "{\"host\":\"\"}", NULL) == 2, "mount of a refused config takes a NULL error pointer");
+    check(networkfs_stat(4242, "/p", NULL) == 1, "a failed stat takes a NULL out-pointer");
+    check(networkfs_listdir(4242, "/p", NULL) == 1, "a failed listdir takes a NULL out-pointer");
+
+    char *target = NULL;
+    check(networkfs_readlink(4242, "/p", &target, NULL) == 1, "a failed readlink takes a NULL error pointer");
+    check(networkfs_symlink(4242, "target", "/p", NULL) == 1, "a failed symlink takes a NULL error pointer");
+    check(networkfs_statfs(4242, "/", NULL) == 1, "a failed statfs takes a NULL out-pointer");
+
+    char *hash = NULL;
+    check(networkfs_checksum(4242, "/p", "MD5", &hash, NULL) == 1, "a failed checksum takes a NULL error pointer");
+    check(networkfs_rename_over(4242, "/a", "/b", NULL) == 1, "a failed rename_over takes a NULL error pointer");
+
+    ByteSlice thumbnail = {NULL, 0};
+    check(networkfs_get_thumbnail(4242, "/p", 64, &thumbnail, NULL) == 1, "a failed get_thumbnail takes a NULL error pointer");
+
+    check(networkfs_drivers(NULL) == 0, "drivers takes a NULL out-pointer");
+    check(networkfs_get_stats(4242, NULL) == 0, "get_stats takes a NULL out-pointer");
 }
 
 // Mounts the in-process HTTP fixture as a WebDAV mount (driver type 5).
@@ -408,6 +434,10 @@ static void test_write_then_read_back(void) {
         check(strstr(listing, "cabi-roundtrip.txt") != NULL, "the file appears in the listing");
         networkfs_free(listing);
     }
+
+    // The same pointers on a call that succeeds (#248).
+    check(networkfs_stat(id, (char *)path, NULL) == 0, "stat succeeds with a NULL out-pointer");
+    check(networkfs_listdir(id, "/", NULL) == 0, "listdir succeeds with a NULL out-pointer");
 
     check(networkfs_remove(id, (char *)path) == 0, "remove succeeds");
     check(networkfs_unmount(id) == 0, "unmount succeeds");
@@ -890,6 +920,77 @@ static void test_same_revision(void) {
     check(networkfs_same_revision(NULL, "\"7-a\"") == 0, "same_revision: NULL is not the same as a tag");
 }
 
+// A failed listdir hands over its message and keeps no copy; a failed stat
+// gives none (#250).
+// The fixture refuses PROPFIND, so every call on this mount fails.
+static void test_failed_calls_do_not_leak(void) {
+    static http_fixture fx;
+    if (fixture_start(&fx) != 0) {
+        check(0, "the HTTP fixture starts");
+        return;
+    }
+    const int id = 20;
+    char cfg[256];
+    fixture_config(&fx, cfg, sizeof cfg);
+    if (mount_fixture(id, cfg) != 0) {
+        check(0, "mount the HTTP fixture");
+        return;
+    }
+    check(leak_free_of("stat", networkfs_stat, networkfs_free, 0, id, "/missing"),
+          "a failed stat returns no message and keeps none");
+    check(leak_free_of("listdir", networkfs_listdir, networkfs_free, 1, id, "/missing"),
+          "a failed listdir keeps no copy of its message");
+    networkfs_unmount(id);
+}
+
+// The thumbnail is the result itself, so a NULL out is a failed call rather
+// than an unwanted string, and a failed call leaves nothing to free (#251).
+// Dropbox serves thumbnails; the fixture stands in for its API. The NULL call
+// is made once the same mount has served the thumbnail.
+static void test_thumbnail_out(void) {
+    static char sentinel;
+    static http_fixture fx;
+    if (fixture_start(&fx) != 0) {
+        check(0, "the HTTP fixture starts");
+        return;
+    }
+    const int id = 21;
+    char cfg[256];
+    snprintf(cfg, sizeof cfg, "{\"access_token\":\"t\",\"api_base_url\":\"http://127.0.0.1:%d\"}", fx.port);
+    char *err = NULL;
+    int rc = networkfs_mount(id, 4 /* Dropbox */, cfg, &err);
+    if (err) { networkfs_free(err); err = NULL; }
+    if (rc != 0) {
+        check(0, "mount Dropbox against the HTTP fixture");
+        return;
+    }
+
+    ByteSlice out;
+    out.data = &sentinel;
+    out.len = 99;
+    check(networkfs_get_thumbnail(4242, "/p.jpg", 64, &out, NULL) == 1 && out.data == NULL && out.len == 0,
+          "get_thumbnail on an unknown mount clears the caller's buffer and length");
+    out.data = &sentinel;
+    out.len = 99;
+    check(networkfs_get_thumbnail(id, "/p.jpg", 64, &out, &err) == 3 && out.data == NULL && out.len == 0,
+          "a refused get_thumbnail clears the caller's buffer and length");
+    if (err) { networkfs_free(err); err = NULL; }
+
+    fixture_put(&fx, "/content/2/files/get_thumbnail_v2", "jpeg", 4, 0, 0);
+    out.data = NULL;
+    out.len = 0;
+    check(networkfs_get_thumbnail(id, "/p.jpg", 64, &out, &err) == 0 && out.len == 4 && out.data != NULL &&
+              memcmp(out.data, "jpeg", 4) == 0,
+          "get_thumbnail returns the thumbnail");
+    if (err) { fprintf(stderr, "  get_thumbnail: %s\n", err); networkfs_free(err); err = NULL; }
+    if (out.data) networkfs_free(out.data);
+
+    check(networkfs_get_thumbnail(id, "/p.jpg", 64, NULL, &err) == 1 && err != NULL,
+          "get_thumbnail with a NULL out returns 1 and a message");
+    if (err) networkfs_free(err);
+    networkfs_unmount(id);
+}
+
 // Built with -cover, the archive exposes a flush hook. A c-archive has no Go
 // main, so the runtime never writes its counters on the way out and the
 // profile would otherwise be empty.
@@ -905,10 +1006,13 @@ int main(void) {
     test_openfile_on_unknown_mount();
     test_writefile_on_unknown_mount();
     test_operations_on_unknown_mount();
+    test_null_out_pointers();
     test_same_revision();
     test_free_contract_under_repetition();
     test_download_fidelity();
     test_write_length_bounds();
+    test_failed_calls_do_not_leak();
+    test_thumbnail_out();
     stream_check_unmounted(&streams_abi, check);
     conditional_check_unmounted(&conditional_streams_abi, check);
 
