@@ -45,17 +45,46 @@ add() {
     printf 'package %s\n' "$2" > "$1/$2/$2.go"
     printf '//go:build %s\n\npackage %s\n\nvar behindTag int = %s\n' "$3" "$2" "$4" > "$1/$2/$2_test.go"
 }
-vet() { (cd "$1" && GOFLAGS='' GOWORK=off chore vet 2>&1); }
+# vet_start <name> <dir>: run the real `chore vet` on one module in the
+# background, keeping its output and status for the checks below. The four
+# modules are independent, so they run together: they were most of this
+# guard's time on the five-minute macOS job.
+vet_start() {
+    ( cd "$2" && GOFLAGS='' GOWORK=off chore vet ) >"$work/$1.out" 2>&1
+    printf '%s\n' "$?" >"$work/$1.status"
+}
+vet_out() { cat "$work/$1.out"; }
+vet_ok() { [ "$(cat "$work/$1.status")" -eq 0 ]; }
 
 # A sound module passes, tagged files and all.
 module "$work/sound"
 for tag in $tags; do add "$work/sound" "$tag" "$tag" 1; done
-out="$(vet "$work/sound")" || fail "chore vet refuses a module with nothing wrong in it" "$out"
 
 # A compile error behind each tag of the list is reported.
 module "$work/tagged"
 for tag in $tags; do add "$work/tagged" "$tag" "$tag" '"broken"'; done
-out="$(vet "$work/tagged")" && fail "chore vet passes with a compile error in every integration-tagged file"
+
+# A tag added to the list is covered with no other change.
+module "$work/new"
+printf '\nINTEGRATION_TAGS="$INTEGRATION_TAGS,added_integration"\n' >> "$work/new/scripts/test-env.sh"
+add "$work/new" added added_integration '"broken"'
+
+# The tagged run is in addition: a file the tags leave out is still read.
+module "$work/untagged"
+first="${tags%% *}"
+add "$work/untagged" without "!$first" '"broken"'
+
+vet_start sound "$work/sound" & p_sound=$!
+vet_start tagged "$work/tagged" & p_tagged=$!
+vet_start new "$work/new" & p_new=$!
+vet_start untagged "$work/untagged" & p_untagged=$!
+wait "$p_sound" "$p_tagged" "$p_new" "$p_untagged"
+
+out="$(vet_out sound)"
+vet_ok sound || fail "chore vet refuses a module with nothing wrong in it" "$out"
+
+out="$(vet_out tagged)"
+vet_ok tagged && fail "chore vet passes with a compile error in every integration-tagged file"
 for tag in $tags; do
     case "$out" in
         *"${tag}_test.go:5:"*) ;;
@@ -63,21 +92,15 @@ for tag in $tags; do
     esac
 done
 
-# A tag added to the list is covered with no other change.
-module "$work/new"
-printf '\nINTEGRATION_TAGS="$INTEGRATION_TAGS,added_integration"\n' >> "$work/new/scripts/test-env.sh"
-add "$work/new" added added_integration '"broken"'
-out="$(vet "$work/new")" && fail "chore vet passes with a compile error behind a tag added to scripts/test-env.sh"
+out="$(vet_out new)"
+vet_ok new && fail "chore vet passes with a compile error behind a tag added to scripts/test-env.sh"
 case "$out" in
     *"added_test.go:5:"*) ;;
     *) fail "chore vet does not take its tags from scripts/test-env.sh" ;;
 esac
 
-# The tagged run is in addition: a file the tags leave out is still read.
-module "$work/untagged"
-first="${tags%% *}"
-add "$work/untagged" without "!$first" '"broken"'
-out="$(vet "$work/untagged")" && fail "chore vet passes with a compile error in a file built only without $first"
+out="$(vet_out untagged)"
+vet_ok untagged && fail "chore vet passes with a compile error in a file built only without $first"
 case "$out" in
     *"without_test.go:5:"*) ;;
     *) fail "chore vet does not report the compile error in a file built only without $first" "$out" ;;
