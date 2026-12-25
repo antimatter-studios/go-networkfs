@@ -353,8 +353,29 @@ tasks:
   # --------------------------------------------------------------------- gates
 
   vet:
-    desc: go vet
-    cmds: ['go vet ./...']
+    desc: "go vet, then again with the integration tags — a tagged test that does not compile fails here"
+    # The untagged run does not read a file behind a build tag, so the second
+    # one takes the tags from scripts/test-env.sh, the list the suite runs with.
+    # Type-checking needs no server.
+    #
+    # BOTH RUN TOGETHER: they are independent, and sequential they add about
+    # eight seconds to the macOS job, whose measured limit is five minutes.
+    # Each output is kept whole and printed in the same order as before, and a
+    # failure in either one fails the task.
+    cmds:
+      - |
+        set -uo pipefail
+        tmp="$(mktemp -d)" || exit 1
+        trap 'rm -rf "$tmp"' EXIT
+        go vet ./... >"$tmp/untagged" 2>&1 &
+        untagged=$!
+        bash -c '. scripts/test-env.sh && go vet -tags="$INTEGRATION_TAGS" ./...' >"$tmp/tagged" 2>&1 &
+        tagged=$!
+        status=0
+        wait "$untagged" || status=1
+        wait "$tagged" || status=1
+        cat "$tmp/untagged" "$tmp/tagged"
+        exit "$status"
 
   lint:
     desc: "gofmt -s and golangci-lint — both checks the `lint` job makes"
