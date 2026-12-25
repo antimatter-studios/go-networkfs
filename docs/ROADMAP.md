@@ -221,10 +221,16 @@ in a real GNOME Keyring. KWallet offers the same API and is not tested.
 **Not included:** macOS Keychain, Android Keystore and Windows DPAPI backends.
 Each needs its platform to be tested on.
 
-### 17. SMB3 encryption / SSH strict host-key checking · S
-When SMB and SFTP land, force-on the safe defaults: SMB3 encryption
-negotiated, `known_hosts` checked by default. Same pattern as §2 — opt
-out explicitly, not by default.
+### 17. SMB3 encryption / SSH strict host-key checking · DONE
+SFTP checks `known_hosts` by default, with `insecure_host_key=true` as the
+explicit opt-out.
+
+SMB3 encryption is opt-in rather than forced-on by default (owner ruling on
+#188: this is a client, not a server). `smb_encrypt=required` requires an
+encrypted session or share and fails closed when the server does not
+negotiate encryption; `smb_encrypt=off` is the default so existing SMB2 and
+plaintext mounts keep working. Servers that enable or require encryption are
+honoured automatically, and invalid `smb_encrypt` values are refused.
 
 ### 18. `govulncheck` in CI · S
 One-line workflow addition. Catches known CVEs in transitive deps (SSH,

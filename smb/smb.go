@@ -46,17 +46,18 @@ type SMBDriver struct {
 }
 
 type smbMount struct {
-	log      *oplog.Log
-	mu       sync.Mutex
-	host     string
-	port     int
-	user     string
-	pass     string
-	share    string
-	rootPath string
-	conn     net.Conn
-	session  *smb2.Session
-	shareFS  *smb2.Share
+	log        *oplog.Log
+	mu         sync.Mutex
+	host       string
+	port       int
+	user       string
+	pass       string
+	share      string
+	rootPath   string
+	encryption encryptionMode
+	conn       net.Conn
+	session    *smb2.Session
+	shareFS    *smb2.Share
 	// Per-mount transport counters fed by api.CountingConn. The
 	// host-side IOStatsCollector polls a Snapshot() each tick. The
 	// SMB protocol does its own framing on top of TCP — we count
@@ -95,7 +96,10 @@ func (d *SMBDriver) CheckConfig(config map[string]string) error {
 	if config["share"] == "" {
 		return &api.DriverError{Code: 10, Message: "config missing 'share'"}
 	}
-	_, err := portFrom(config)
+	if _, err := portFrom(config); err != nil {
+		return err
+	}
+	_, err := encryptionFrom(config)
 	return err
 }
 
@@ -121,16 +125,21 @@ func (d *SMBDriver) mount(config map[string]string, log *oplog.Log) error {
 	if err != nil {
 		return err
 	}
+	encryption, err := encryptionFrom(config)
+	if err != nil {
+		return err
+	}
 
 	m := &smbMount{
-		log:      log,
-		host:     host,
-		port:     port,
-		user:     user,
-		pass:     pass,
-		rootPath: rootPath,
-		stats:    &api.MountStats{},
-		share:    shareName,
+		log:        log,
+		host:       host,
+		port:       port,
+		user:       user,
+		pass:       pass,
+		rootPath:   rootPath,
+		encryption: encryption,
+		stats:      &api.MountStats{},
+		share:      shareName,
 	}
 	if err := m.connect(); err != nil {
 		return &api.DriverError{Code: 12, Message: "connection failed: " + err.Error()}
@@ -152,6 +161,12 @@ func (d *smbMount) connect() error {
 	// encryption later — we still count the encrypted bytes that
 	// actually go on the wire.
 	conn := api.WrapConn(rawConn, d.stats)
+	smbConn := conn
+	var wire *encryptionObserver
+	if d.encryption == encryptionRequired {
+		wire = &encryptionObserver{Conn: conn}
+		smbConn = wire
+	}
 
 	dialer := &smb2.Dialer{
 		Initiator: &smb2.NTLMInitiator{
@@ -164,7 +179,7 @@ func (d *smbMount) connect() error {
 	// becomes the host in the UNC paths this session builds, and some servers
 	// answer differently depending on the name they were addressed by. The
 	// port does not belong in one, so d.host goes in rather than addr.
-	session, err := dialer.DialConn(context.Background(), conn, d.host)
+	session, err := dialer.DialConn(context.Background(), smbConn, d.host)
 	if err != nil {
 		conn.Close()
 		return fmt.Errorf("SMB dial failed: %w", err)
@@ -176,6 +191,23 @@ func (d *smbMount) connect() error {
 		defer cancel()
 		session.WithContext(ctx).Logoff()
 		return fmt.Errorf("SMB mount failed: %w", err)
+	}
+
+	if wire != nil {
+		if !wire.encrypted() {
+			// Share-level encryption is only known client-side after tree
+			// connect, so one request on the share shows it on the wire.
+			_, _ = share.Stat(".")
+		}
+		if !wire.encrypted() {
+			ctx, cancel := context.WithTimeout(context.Background(), shutdownTimeout)
+			deadline, _ := ctx.Deadline()
+			_ = conn.SetDeadline(deadline)
+			_ = share.WithContext(ctx).Umount()
+			session.WithContext(ctx).Logoff()
+			cancel()
+			return fmt.Errorf("SMB encryption required but the server did not negotiate encryption")
+		}
 	}
 
 	d.conn = conn
