@@ -214,8 +214,12 @@ A host's store plugs in through `api.SecretStore` and `api.LoadSecrets`,
 tested with an in-memory fake. Drivers still receive strings inside `Mount`,
 because the protocol libraries take strings: those copies cannot be wiped.
 
-**Not included:** Keychain, Keystore, DPAPI and Secret Service backends. Each
-needs its platform to be tested on.
+**Supported platform:** Linux, through `pkg/secretservice`, which keeps secrets
+in the freedesktop.org Secret Service. CI stores, looks up and deletes secrets
+in a real GNOME Keyring. KWallet offers the same API and is not tested.
+
+**Not included:** macOS Keychain, Android Keystore and Windows DPAPI backends.
+Each needs its platform to be tested on.
 
 ### 17. SMB3 encryption / SSH strict host-key checking · S
 When SMB and SFTP land, force-on the safe defaults: SMB3 encryption

@@ -244,9 +244,9 @@ change it.
   `Symlinker` today; other drivers return `api.ErrNotSupported`.
 - **Free-space queries outside SFTP** — only SFTP implements `StatFSer`
   today; other drivers return `api.ErrNotSupported`.
-- **Platform credential stores** — a host supplies credentials from its own
-  store through `api.SecretStore`; no macOS Keychain, Windows DPAPI or Linux
-  Secret Service backend is included. ROADMAP §16.
+- **Credential stores outside Linux** — `pkg/secretservice` implements
+  `api.SecretStore` over the Linux Secret Service; on macOS, Windows and
+  Android a host supplies its own. ROADMAP §16.
 
 ## Test contract
 
@@ -316,7 +316,8 @@ when they should land, not by theme.
 **P3 — security**
 - [x] `Secret` type for credentials, with a host credential-store contract
       and `_mount_secrets` on the C ABI
-- [ ] macOS Keychain / Windows DPAPI / Linux Secret Service backends
+- [x] Linux Secret Service backend (`pkg/secretservice`)
+- [ ] macOS Keychain / Windows DPAPI / Android Keystore backends
 - [ ] SMB3 encryption forced-on by default
 
 **P5 — packaging**
@@ -434,6 +435,7 @@ chore --list
 | `chore test:ci` | The suite against servers that are ALREADY up; what runs inside the runner container. |
 | `chore test:smb` | The SMB driver against a throwaway Samba container. |
 | `chore test:s3` | The S3 driver against a throwaway [stupid-simple-s3][sss3] — the pinned binary, so **no Docker**. |
+| `chore test:secretservice` | The Secret Service credential store against a real GNOME Keyring on a private bus. Linux only; needs `gnome-keyring`, `dbus` and `libsecret-tools`, and fails without them. |
 | `chore test:cabi` | The C ABI harnesses (C programs linking the shipped archives) against real servers. |
 | `chore servers:up`, `servers:down`, `servers:status`, `servers:env` | The test servers by hand: `chore servers:up -- samba` for one, no arguments for all eleven, `-- s3-native` for the daemonless S3 server. |
 | `chore test:scripts` | The shell guards in `scripts/tests`: the contracts no Go test can reach. |
@@ -802,6 +804,23 @@ err = api.MountWithSecrets(ctx, driver, map[string]string{
 map still does. A key in both places, or an empty or wiped secret, is refused
 with `api.ErrInvalidSecret` before the driver is called.
 
+On Linux, `pkg/secretservice` is such a store. It keeps secrets in the
+desktop's Secret Service, and is tested against GNOME Keyring:
+
+```go
+store, err := secretservice.Open(ctx, "my-app")
+if err != nil {
+    return err
+}
+defer store.Close()
+err = store.StoreSecret(ctx, "work-ftp", password)   // once; DeleteSecret removes it
+```
+
+It needs a session bus and an unlocked default keyring. It never prompts: a
+locked keyring is `secretservice.ErrLocked`, and an unknown name is
+`secretservice.ErrNotFound`. `secret-tool lookup service my-app username
+work-ftp` finds the same secret.
+
 On the C ABI, `networkfs_mount_secrets` (and `ftp_mount_secrets` and so on)
 takes the credentials apart from the JSON:
 
@@ -1050,7 +1069,7 @@ the same evidence:
 
 | Job | Runs |
 |---|---|
-| `checks (lint, govulncheck, c-archive, test)` | `chore lint` (gofmt -s + the pinned golangci-lint + `check:generated`), `chore vulncheck`, `chore deps:verify`, `chore vet`, `chore test:scripts`, `chore test:native`, `chore archives:host`, `chore tui` |
+| `checks (lint, govulncheck, c-archive, test)` | `chore lint` (gofmt -s + the pinned golangci-lint + `check:generated`), `chore vulncheck`, `chore deps:verify`, `chore vet`, `chore test:scripts`, `chore test:native`, `chore test:secretservice`, `chore archives:host`, `chore tui` |
 | `test (macos-latest)` | `chore deps:verify`, `chore vet`, `chore test:scripts`, `chore test:native`, `chore archives:host`, `chore tui` |
 | `integration (containerised)` | `chore test` — eleven servers, every tagged integration test, the C ABI harnesses, and the coverage profile that includes them |
 

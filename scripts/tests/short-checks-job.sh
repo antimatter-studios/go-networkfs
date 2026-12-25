@@ -13,11 +13,11 @@ WF="$ROOT/.github/workflows/ci.yml"
 fails=0
 fail() { fails=$((fails + 1)); printf '  FAIL  %s\n' "$1"; [ $# -gt 1 ] && printf '        %s\n' "$2"; }
 
-CHECKS="lint vulncheck deps vet scripts native archives tui"
+CHECKS="lint vulncheck deps vet scripts native secretservice archives tui"
 job="$(awk '$0 == "  checks:" { on = 1; next } on && /^  [^ #]/ { exit } on' "$WF")"
 [ -n "$job" ] || fail "$WF has no checks job"
 
-for cmd in lint vulncheck deps:verify vet test:scripts test:native archives:host tui; do
+for cmd in lint vulncheck deps:verify vet test:scripts test:native test:secretservice archives:host tui; do
     n="$(printf '%s\n' "$job" | grep -c "^        run: chore $cmd\$")"
     [ "$n" = 1 ] || fail "checks runs 'chore $cmd' $n times, not once"
 done
@@ -61,7 +61,7 @@ done
 out="$(judge true lint=failure native=failure tui=failure)"
 printf '%s\n' "$out" | grep -q '^failed: lint native tui$' || fail "three failures are not all reported" "$out"
 # A change to documentation alone skips the checks of code, and only those.
-out="$(judge false deps=skipped vet=skipped scripts=skipped native=skipped archives=skipped tui=skipped)" ||
+out="$(judge false deps=skipped vet=skipped scripts=skipped native=skipped secretservice=skipped archives=skipped tui=skipped)" ||
     fail "a documentation change's skips are refused" "$out"
 judge false lint=skipped >/dev/null && fail "a skipped lint passes on a documentation change"
 
