@@ -3,6 +3,7 @@ package smb
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 
 	"github.com/antimatter-studios/go-networkfs/pkg/api"
@@ -117,5 +118,50 @@ func TestUnmountIsIdempotent(t *testing.T) {
 	}
 	if err := d.Unmount(context.Background()); err != nil {
 		t.Fatalf("second unmount: %v", err)
+	}
+}
+
+func TestEncryptConfigValidation(t *testing.T) {
+	d := &SMBDriver{}
+	base := map[string]string{"host": "example.invalid", "share": "s", "user": "u"}
+	for _, value := range []string{"", "off", "required"} {
+		cfg := map[string]string{}
+		for k, v := range base {
+			cfg[k] = v
+		}
+		if value != "" {
+			cfg["smb_encrypt"] = value
+		}
+		if err := d.CheckConfig(cfg); err != nil {
+			t.Errorf("CheckConfig with smb_encrypt=%q = %v, want nil", value, err)
+		}
+	}
+	for _, value := range []string{"bogus", "true", "yes", "preferred"} {
+		cfg := map[string]string{}
+		for k, v := range base {
+			cfg[k] = v
+		}
+		cfg["smb_encrypt"] = value
+		if err := d.CheckConfig(cfg); err == nil {
+			t.Errorf("CheckConfig accepted invalid smb_encrypt=%q", value)
+		}
+	}
+}
+
+func TestMountRejectsInvalidEncryptionConfig(t *testing.T) {
+	d := &SMBDriver{}
+	err := d.Mount(context.Background(), map[string]string{
+		"host":        "127.0.0.1",
+		"port":        "1",
+		"share":       "s",
+		"user":        "u",
+		"smb_encrypt": "bogus",
+	})
+	if err == nil {
+		_ = d.Unmount(context.Background())
+		t.Fatal("Mount accepted invalid smb_encrypt")
+	}
+	if !strings.Contains(err.Error(), "smb_encrypt") {
+		t.Fatalf("error %q does not name smb_encrypt", err)
 	}
 }
