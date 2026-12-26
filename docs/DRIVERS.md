@@ -192,6 +192,237 @@ It reads `DRIVERS` in [`chores.yml`](../chores.yml): add the new driver's name t
 the workflow, and add the same blank import to `cmd/networkfs/main.go` so the
 combined archive keeps covering everything.
 
+## Authenticating the cloud drivers
+
+The library never opens a browser or signs a user in. The host obtains the
+credentials below from the provider and passes them to `Mount` as config
+strings, or as JSON through the C ABI. A host with a credential store supplies
+them under the same keys as `api.Secret` values through `api.MountWithSecrets`,
+or through `networkfs_mount_secrets` on the C ABI; see
+[Supplying credentials](../README.md#supplying-credentials). All three drivers
+report a missing required key as an `api.DriverError` with code 10, before any
+request is sent, and a credential refused while mounting as one with code 12. A
+mount that fails leaves the driver's previous mount in place.
+
+For the two OAuth drivers, an error containing `oauth_reauth_required:` means
+the provider answered `invalid_grant`: the refresh token is expired or revoked,
+and only a new sign-in helps. Look for the text anywhere in the message, since
+other context can precede it. Any other refresh failure, such as a wrong
+`client_secret` or a network error, does not carry it.
+
+The examples read credentials from the environment into config strings. A host
+with a credential store supplies them as `api.Secret` values instead. Do not
+write them into source code or pass them on a command line.
+
+### Google Drive authentication
+
+| Key | Required | Meaning |
+|---|---|---|
+| `client_id` | yes | OAuth client ID |
+| `client_secret` | yes | OAuth client secret. Google issues one for desktop clients too |
+| `refresh_token` | yes | Refresh token issued to that client |
+| `access_token` | no | A current access token, which saves a refresh while mounting |
+| `api_base_url` | no | Replaces Google's hosts, for tests against a fake server |
+
+Service-account JSON keys are not supported: the driver only uses the
+refresh-token grant. To obtain a refresh token:
+
+1. Create a Google Cloud project, enable the Google Drive API and configure the
+   OAuth consent screen.
+2. Create an OAuth client of type **Desktop app**.
+3. Run Google's [authorization-code flow for installed apps][g-native], with
+   PKCE and a loopback redirect, and request one of these [scopes][g-scopes]:
+
+   | Scope | What the mount can do |
+   |---|---|
+   | `https://www.googleapis.com/auth/drive` | Read and write the whole drive |
+   | `https://www.googleapis.com/auth/drive.readonly` | Read the whole drive; writes are refused |
+   | `https://www.googleapis.com/auth/drive.file` | Read and write only files created by, or opened with, this OAuth client |
+
+4. Keep the `refresh_token` from the token response. Do not ask Google to bind
+   it with DPoP, because the driver sends no DPoP proof.
+
+```go
+driver, _ := api.GetDriver(gdrive.DriverTypeID)
+err := driver.Mount(ctx, map[string]string{
+	"client_id":     os.Getenv("GDRIVE_CLIENT_ID"),
+	"client_secret": os.Getenv("GDRIVE_CLIENT_SECRET"),
+	"refresh_token": os.Getenv("GDRIVE_REFRESH_TOKEN"),
+})
+```
+
+**When the access token expires**, Google answers 401. The driver refreshes the
+token and repeats the request once, so the caller sees nothing. It does not
+refresh ahead of expiry.
+
+**When the refresh token is invalid**, `Mount` fails with `gdrive: initial token
+refresh failed: oauth_reauth_required: ...`. On a live mount, the first call
+after the access token expires fails with `401 and refresh failed:
+oauth_reauth_required: ...`, and so does every later one until the host mounts
+again with a new token. If `access_token` is supplied and still valid, `Mount`
+does not try the refresh token, so a bad one only shows up later.
+
+Google [expires refresh tokens][g-expiry] that the user revokes or that go
+unused for six months. While the consent screen of an external app has the
+status **Testing**, they last seven days. The driver keeps using the refresh
+token it was given and does not read a replacement from Google's response.
+
+A missing scope is not an expired token: it is reported as `API HTTP 403: ...`
+(`upload HTTP 403: ...` for an upload) and is not retried.
+
+[g-native]: https://developers.google.com/identity/protocols/oauth2/native-app
+[g-scopes]: https://developers.google.com/workspace/drive/api/guides/api-specific-auth
+[g-expiry]: https://developers.google.com/identity/protocols/oauth2#expiration
+
+### S3 authentication
+
+| Key | Required | Meaning |
+|---|---|---|
+| `endpoint` | yes | `host` or `host:port`, without a scheme or path |
+| `bucket` | yes | Bucket name. The bucket must exist |
+| `access_key_id` | yes | Access key ID |
+| `secret_access_key` | yes | Secret access key |
+| `session_token` | no | Session token. Required with temporary (STS) credentials |
+| `region` | no | Region used to sign requests. Default `us-east-1` |
+| `secure` | no | `false` uses plain HTTP. Anything else, or nothing, uses HTTPS |
+| `use_path_style` | no | `true` puts the bucket in the path (`host/bucket/key`) for every request |
+| `prefix` | no | Key prefix to use as the root of the mount. Surrounding slashes are ignored |
+
+The credentials come only from these keys. The driver does not read `AWS_*`
+variables, `~/.aws` profiles or instance roles, and does not call STS. For AWS,
+create an [access key][s3-keys] for an IAM user, or obtain
+[temporary credentials][s3-temp] and pass all three parts. Other services issue
+key pairs in their own consoles.
+
+The identity needs these IAM actions:
+
+| Action | Resource | Used for |
+|---|---|---|
+| `s3:ListBucket` | the bucket | mounting, listing, `Stat` on a directory |
+| `s3:GetObject` | its objects | reading, `Stat`, and the source of a rename |
+| `s3:PutObject` | its objects | writing, `Mkdir`, and the target of a rename |
+| `s3:DeleteObject` | its objects | removing, and the source of a rename |
+| `s3:AbortMultipartUpload` | its objects | cleaning up a failed large upload |
+
+Mounting [checks the bucket][s3-head] without sending `prefix`. A policy that
+allows `s3:ListBucket` only under an `s3:prefix` condition therefore fails the
+mount, even when `prefix` matches it.
+
+**Endpoint and region.** For AWS use `s3.amazonaws.com` and set `region` to the
+bucket's region. The driver does not discover the region, so a wrong one fails
+the mount. For another service use its own host and the region it documents.
+
+**Addressing.** Without `use_path_style`, the bucket goes in the host name for
+Amazon, Google and Aliyun endpoints and in the path for any other host. A bucket
+name containing a dot also goes in the path under HTTPS.
+
+**Plain HTTP.** Set `secure` to `false` only for a server on a network you
+trust: file contents and any session token are sent unencrypted.
+
+```go
+driver, _ := api.GetDriver(s3.DriverTypeID)
+err := driver.Mount(ctx, map[string]string{
+	"endpoint":          "s3.amazonaws.com",
+	"region":            "eu-west-1",
+	"bucket":            "example-bucket",
+	"access_key_id":     os.Getenv("AWS_ACCESS_KEY_ID"),
+	"secret_access_key": os.Getenv("AWS_SECRET_ACCESS_KEY"),
+	"session_token":     os.Getenv("AWS_SESSION_TOKEN"), // empty for a long-lived key
+})
+```
+
+A self-hosted server typically needs `"endpoint": "s3.example.internal:9000"`
+and `"use_path_style": "true"`.
+
+**When a credential is rejected while mounting**, the check is a `HEAD` request,
+whose response has no body to give a reason. A 403 becomes `s3 bucket check:
+Access Denied.`, whether the key is wrong or lacks permission. An expired token
+can appear as `s3 bucket check: 400 Bad Request`. A missing bucket is reported
+as `s3: bucket not found: <name>`.
+
+**When a credential expires or is revoked on a live mount**, calls fail with the
+service's error, and the driver never renews credentials. `ListDir` and `Stat`
+carry the service's code, such as `ExpiredToken` or `InvalidAccessKeyId`, which
+`minio.ToErrorResponse(err).Code` returns. `OpenFile` also starts with a `HEAD`
+and reports only `Access Denied.` or `400 Bad Request`. The client retries
+`ExpiredToken` up to ten times, so that failure can take several seconds. To
+continue, mount again with new credentials, before the old ones expire if
+possible.
+
+[s3-keys]: https://docs.aws.amazon.com/IAM/latest/UserGuide/id_credentials_access-keys.html
+[s3-temp]: https://docs.aws.amazon.com/IAM/latest/UserGuide/id_credentials_temp_use-resources.html
+[s3-head]: https://docs.aws.amazon.com/AmazonS3/latest/API/API_HeadBucket.html
+
+### OneDrive authentication
+
+| Key | Required | Meaning |
+|---|---|---|
+| `client_id` | yes | Application (client) ID of the Microsoft Entra app registration |
+| `refresh_token` | yes | Refresh token issued to that app, with `offline_access` |
+| `client_secret` | no | Only for a confidential (web) app. Leave it out for a public client |
+| `api_base_url` | no | Replaces Microsoft's hosts, for tests against a fake server |
+
+The driver opens the signed-in user's own drive (`/me/drive`). It implements
+neither sign-in flow below, only the refresh that follows.
+
+1. Register an app in the Microsoft Entra admin center. The driver always
+   refreshes at the `/common` endpoint, which [refuses single-tenant
+   apps][ms-errors] (`AADSTS50194`), so choose a multitenant account type, and
+   one that includes personal Microsoft accounts if you need those.
+2. Request these delegated scopes: `offline_access`, without which no refresh
+   token is issued, and `Files.ReadWrite`. `Files.Read` is enough for a mount
+   that only reads.
+3. Sign the user in with one of these flows:
+   - **[Device code][ms-device]**, for hosts without a browser. Set **Allow
+     public client flows** to **Yes** in the registration. The host requests a
+     code from `/common/oauth2/v2.0/devicecode`, shows the user the code and the
+     address, and polls `/common/oauth2/v2.0/token` until they finish. This flow
+     has no redirect, and PKCE does not apply to it.
+   - **[Authorization code with PKCE][ms-code]**, for hosts that can open a
+     browser. Register an `http://localhost` redirect for a mobile and desktop
+     application. Do not use a single-page application redirect: its refresh
+     tokens last 24 hours and cannot be redeemed outside a browser.
+4. Keep the `refresh_token` from the token response.
+
+Both flows normally use a public client, which has no secret. Microsoft rejects
+a refresh that sends one for a public client (`AADSTS700025`). A web app
+registration does need its secret, and then `client_secret` is sent with every
+refresh.
+
+```go
+driver, _ := api.GetDriver(onedrive.DriverTypeID)
+err := driver.Mount(ctx, map[string]string{
+	"client_id":     os.Getenv("ONEDRIVE_CLIENT_ID"),
+	"refresh_token": os.Getenv("ONEDRIVE_REFRESH_TOKEN"),
+})
+```
+
+**When the access token expires**, the caller sees nothing. The driver refreshes
+it when less than 60 seconds remain, and once more if Microsoft Graph still
+answers 401.
+
+**When the refresh token is invalid**, `Mount` fails with `onedrive: initial
+token refresh failed: oauth_reauth_required: ...`. On a live mount, calls fail
+with `oauth_reauth_required: ...` from the next refresh on, until the host
+mounts again with a new token.
+
+**Rotation.** Microsoft returns a new refresh token with each refresh. The
+driver uses the newest one for the rest of the mount, but keeps it in memory
+only, and the host cannot read it back
+([#223](https://github.com/antimatter-studios/go-networkfs/issues/223)). The next
+mount starts from the token the host stored. That works because Microsoft [does
+not revoke a refresh token when it is used][ms-refresh], but the stored token
+still reaches the end of its own lifetime: 90 days for most accounts, and less
+for some. Plan for a new sign-in by then.
+
+A missing scope is not an expired token: Graph answers 403, which the driver
+returns as `api.ErrPermissionDenied`.
+
+[ms-errors]: https://learn.microsoft.com/en-us/entra/identity-platform/reference-error-codes
+[ms-device]: https://learn.microsoft.com/en-us/entra/identity-platform/v2-oauth2-device-code
+[ms-code]: https://learn.microsoft.com/en-us/entra/identity-platform/v2-oauth2-auth-code-flow
+[ms-refresh]: https://learn.microsoft.com/en-us/entra/identity-platform/refresh-tokens
+
 ## S3 test server
 
 The S3 driver is tested against a real S3 server rather than a fake:

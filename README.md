@@ -99,9 +99,9 @@ Passed to `Mount` as `map[string]string` (Go) or a JSON object (C ABI).
 | SMB | `host`, `share`, `user`, `pass`; optional `port`, `domain` |
 | WebDAV | `url` (or `host`+`port`+`path`), `user`, `pass`; optional `insecure` |
 | Dropbox | `app_key` + `refresh_token` (preferred) or `access_token`; optional `api_base_url`, `upload_threshold` (bytes, default 150 MiB), `upload_chunk_size` (bytes, default 8 MiB) |
-| GDrive | `client_id`, `client_secret`, `refresh_token` |
-| S3 | `endpoint`, `region`, `bucket`, `access_key_id`, `secret_access_key`; optional `secure`, `use_path_style`, `prefix` |
-| OneDrive | `client_id`, `refresh_token`; optional `client_secret` (empty for PKCE public client) |
+| GDrive | `client_id`, `client_secret`, `refresh_token`; optional `access_token` ([guide](docs/DRIVERS.md#google-drive-authentication)) |
+| S3 | `endpoint`, `bucket`, `access_key_id`, `secret_access_key`; optional `region` (default `us-east-1`), `session_token`, `secure`, `use_path_style`, `prefix` ([guide](docs/DRIVERS.md#s3-authentication)) |
+| OneDrive | `client_id`, `refresh_token`; optional `client_secret` (empty for PKCE public client) ([guide](docs/DRIVERS.md#onedrive-authentication)) |
 
 ## Features
 
@@ -306,7 +306,7 @@ when they should land, not by theme.
 **P1 — drivers**
 - [x] Dropbox chunked upload sessions for files > 150 MB
 - [ ] httptest fake for GDrive matching the Dropbox/OneDrive pattern
-- [ ] Auth-flow docs in `docs/DRIVERS.md` for GDrive / S3 / OneDrive
+- [x] Auth-flow docs in `docs/DRIVERS.md` for GDrive / S3 / OneDrive
 
 **P2 — performance**
 - [x] Per-mount connection pooling (configurable size + keepalive)
@@ -1086,5 +1086,6 @@ while `.git/hooks` is per clone and no commit can reach it.
 ## Docs
 
 - [docs/ROADMAP.md](docs/ROADMAP.md) — prioritised plan of what's next
-- [docs/DRIVERS.md](docs/DRIVERS.md) — how to write a new driver
+- [docs/DRIVERS.md](docs/DRIVERS.md) — how to write a new driver, and how to
+  authenticate Google Drive, S3 and OneDrive
 - [CHANGELOG.md](CHANGELOG.md) — notable changes
