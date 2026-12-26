@@ -240,6 +240,10 @@ jobs:
           go-version-file: go.mod
           cache: true
 
+      # Before the first go command, which would delete what is five days old.
+      - name: the restored Go cache is not trimmed
+        run: scripts/ci-keep-go-cache.sh
+
       - name: install chore
         run: scripts/ci-install-chore.sh
 
@@ -362,6 +366,10 @@ jobs:
         with:
           go-version-file: go.mod
           cache: false
+
+      # Before the first go command, which would delete what is five days old.
+      - name: the restored Go cache is not trimmed
+        run: scripts/ci-keep-go-cache.sh
 
       - name: install chore
         run: scripts/ci-install-chore.sh
@@ -551,6 +559,12 @@ jobs:
           go-version-file: go.mod
           cache: false
 
+      # Only a cache of this exact hash: an older one is saved again under the
+      # new hash, and untrimmed it would grow with every change of go.mod.
+      - name: the restored Go cache is not trimmed
+        if: contains(steps.gocache.outputs.cache-matched-key, hashFiles('go.mod', 'go.sum', '.github/docker/testrunner/Dockerfile'))
+        run: scripts/ci-keep-go-cache.sh "$GO_BUILD_CACHE"
+
       - name: C toolchain
         run: command -v gcc >/dev/null || { sudo apt-get update && sudo apt-get install -y build-essential; }
 
@@ -613,6 +627,11 @@ jobs:
         with:
           go-version-file: go.mod
           cache: true
+
+      # Before the first go command, which would delete what is five days old.
+      - name: the restored Go cache is not trimmed
+        run: scripts/ci-keep-go-cache.sh
+
       - name: install chore
         run: scripts/ci-install-chore.sh
       - name: the newest stable Android NDK
