@@ -522,7 +522,8 @@ func (d *SMBDriver) mkdir(path string) error {
 	})
 }
 
-// Remove deletes a file. If that fails (e.g. directory), tries RemoveAll.
+// Remove deletes a file, or a directory with its contents. A path that does
+// not exist returns api.ErrNotFound.
 func (d *SMBDriver) remove(path string) error {
 	m, release := d.mounts.Acquire()
 	if m == nil {
@@ -535,15 +536,34 @@ func (d *SMBDriver) remove(path string) error {
 		return &api.DriverError{Code: 13, Message: "cannot remove root directory"}
 	}
 
-	// Try as file first.
+	// lost is the failure of a connection that may have carried the delete
+	// out, and refused is set once the server has answered that it will not.
+	var lost error
+	refused := false
 	err := m.withReconnect("remove", func(client *smb2.Share) error {
-		return client.Remove(cp)
+		err := client.Remove(cp)
+		switch {
+		case err == nil:
+		case errors.Is(err, os.ErrNotExist):
+			if lost != nil {
+				// The path may have been there until the first try.
+				return fmt.Errorf("connection lost during remove, and the path is gone: %w", lost)
+			}
+			return api.ErrNotFound
+		case isConnError(err):
+			lost = err
+		default:
+			refused = true
+		}
+		return err
 	})
-	if err == nil {
-		return nil
+	if !refused {
+		return err
 	}
 
-	// Fall back to recursive directory removal.
+	// The path exists: a directory with contents is removed recursively, and
+	// anything else is refused again. RemoveAll reports a missing path as
+	// success, so it is never the first to look.
 	return m.withReconnect("remove", func(client *smb2.Share) error {
 		return client.RemoveAll(cp)
 	})
