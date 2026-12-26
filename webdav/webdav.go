@@ -28,6 +28,8 @@ import (
 	"sync/atomic"
 
 	"github.com/antimatter-studios/go-networkfs/internal/mountslot"
+	// Renamed because the integration tests have a helper called observe.
+	observer "github.com/antimatter-studios/go-networkfs/internal/observe"
 	"github.com/antimatter-studios/go-networkfs/internal/oplog"
 	"github.com/antimatter-studios/go-networkfs/internal/uploadbuffer"
 	"github.com/antimatter-studios/go-networkfs/pkg/api"
@@ -48,10 +50,12 @@ func init() {
 // WebDAVDriver implements the Driver interface for WebDAV connections
 type WebDAVDriver struct {
 	// log is the current mount's (api.WithLogger).
-	log    atomic.Pointer[oplog.Log]
-	mounts mountslot.Slot[*webdavMount]
-	ctxMu  sync.RWMutex
-	opCtx  context.Context
+	log atomic.Pointer[oplog.Log]
+	// observed is the current mount's observer (api.WithObserver).
+	observed observer.Slot
+	mounts   mountslot.Slot[*webdavMount]
+	ctxMu    sync.RWMutex
+	opCtx    context.Context
 }
 
 // enterContext binds the requests the blocking call makes to ctx and returns
@@ -344,7 +348,7 @@ func (d *WebDAVDriver) listdir(ctx context.Context, path string) (infos []api.Fi
 	}()
 
 	out, err := api.CollectDir(func(yield func(api.FileInfo) error) error {
-		return d.ListDirFunc(ctx, path, yield)
+		return d.listDirFunc(ctx, path, yield)
 	})
 	if err != nil {
 		return nil, err
@@ -400,7 +404,7 @@ func (d *WebDAVDriver) readAt(ctx context.Context, path string, offset, length i
 func (d *WebDAVDriver) ReadAt(ctx context.Context, path string, offset, length int64) ([]byte, error) {
 	defer d.log.Load().Time("read_at")()
 	defer d.enterContext(ctx)()
-	return api.Await(ctx, func() ([]byte, error) { return d.readAt(ctx, path, offset, length) })
+	return observer.Await(ctx, &d.observed, "read_at", path, func() ([]byte, error) { return d.readAt(ctx, path, offset, length) })
 }
 
 // webdavWriter stages data for a PUT followed by a committing MOVE.
@@ -584,52 +588,52 @@ func (d *WebDAVDriver) Mount(ctx context.Context, config map[string]string) erro
 	log := oplog.New(ctx, "webdav")
 	defer log.Time("mount")()
 	defer d.enterContext(ctx)()
-	return api.AwaitErr(ctx, func() error { return d.mount(config, log) })
+	return d.observed.Mount(ctx, func() error { return d.mount(config, log) })
 }
 
 func (d *WebDAVDriver) Unmount(ctx context.Context) error {
 	defer d.log.Load().Time("unmount")()
 	defer d.enterContext(ctx)()
-	return api.AwaitErr(ctx, func() error { return d.unmount() })
+	return d.observed.Unmount(ctx, func() error { return d.unmount() })
 }
 
 func (d *WebDAVDriver) Stat(ctx context.Context, path string) (api.FileInfo, error) {
 	defer d.log.Load().Time("stat")()
 	defer d.enterContext(ctx)()
-	return api.Await(ctx, func() (api.FileInfo, error) { return d.stat(ctx, path) })
+	return observer.Await(ctx, &d.observed, "stat", path, func() (api.FileInfo, error) { return d.stat(ctx, path) })
 }
 
 func (d *WebDAVDriver) ListDir(ctx context.Context, path string) ([]api.FileInfo, error) {
 	defer d.enterContext(ctx)()
-	return api.Await(ctx, func() ([]api.FileInfo, error) { return d.listdir(ctx, path) })
+	return observer.Await(ctx, &d.observed, "list_dir", path, func() ([]api.FileInfo, error) { return d.listdir(ctx, path) })
 }
 
 func (d *WebDAVDriver) OpenFile(ctx context.Context, path string) (io.ReadCloser, error) {
 	defer d.log.Load().Time("open_file")()
 	defer d.enterContext(ctx)()
-	return api.Await(ctx, func() (io.ReadCloser, error) { return d.openfile(ctx, path) })
+	return observer.Open(ctx, &d.observed, path, func() (io.ReadCloser, error) { return d.openfile(ctx, path) })
 }
 
 func (d *WebDAVDriver) CreateFile(ctx context.Context, path string) (io.WriteCloser, error) {
 	defer d.log.Load().Time("create_file")()
 	defer d.enterContext(ctx)()
-	return api.Await(ctx, func() (io.WriteCloser, error) { return d.createfile(path) })
+	return observer.Create(ctx, &d.observed, "create_file", path, func() (io.WriteCloser, error) { return d.createfile(path) })
 }
 
 func (d *WebDAVDriver) Mkdir(ctx context.Context, path string) error {
 	defer d.log.Load().Time("mkdir")()
 	defer d.enterContext(ctx)()
-	return api.AwaitErr(ctx, func() error { return d.mkdir(path) })
+	return observer.AwaitErr(ctx, &d.observed, "mkdir", path, func() error { return d.mkdir(path) })
 }
 
 func (d *WebDAVDriver) Remove(ctx context.Context, path string) error {
 	defer d.log.Load().Time("remove")()
 	defer d.enterContext(ctx)()
-	return api.AwaitErr(ctx, func() error { return d.remove(path) })
+	return observer.AwaitErr(ctx, &d.observed, "remove", path, func() error { return d.remove(path) })
 }
 
 func (d *WebDAVDriver) Rename(ctx context.Context, oldPath, newPath string) error {
 	defer d.log.Load().Time("rename")()
 	defer d.enterContext(ctx)()
-	return api.AwaitErr(ctx, func() error { return d.rename("rename", oldPath, newPath) })
+	return observer.AwaitErr(ctx, &d.observed, "rename", oldPath, func() error { return d.rename("rename", oldPath, newPath) })
 }

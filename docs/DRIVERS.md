@@ -109,6 +109,22 @@ These take an operation's name, a status or an error, and log an error only as
 one of a fixed set of reasons. Do not add one that logs free text: errors and
 servers' answers can repeat credentials and paths.
 
+## Observing operations
+
+A driver reports its operations to the mount's `api.Observer` through
+`internal/observe`. It holds an `observe.Slot`, and every exported method that
+takes a path goes through it:
+
+- `Slot.Mount` and `Slot.Unmount` for those two;
+- `observe.Await` or `AwaitErr` in place of `api.Await` or `api.AwaitErr`;
+- `observe.Open` and `observe.Create` for open files, whose reads and writes
+  are then observed too;
+- `observe.List` for `ListDirFunc`, and `observe.Do` and `observe.DoCreate`
+  for a method without a context.
+
+Exported methods do not call one another, or one call would be observed twice.
+`streamtest.Observer` fails for an exported method it does not check.
+
 ## Security defaults
 
 Drivers that transport user data are all covered by the same rule:

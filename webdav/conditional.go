@@ -41,6 +41,7 @@ import (
 	"runtime/debug"
 	"strings"
 
+	observer "github.com/antimatter-studios/go-networkfs/internal/observe"
 	"github.com/antimatter-studios/go-networkfs/pkg/api"
 	"github.com/studio-b12/gowebdav"
 )
@@ -232,6 +233,11 @@ func (m *webdavMount) exists(full string) bool {
 // created: the save fails with ErrNotFound.
 func (d *WebDAVDriver) CreateFileIfMatch(path, revision string) (io.WriteCloser, error) {
 	defer d.log.Load().Time("create_file_if_match")()
+	return observer.DoCreate(&d.observed, "create_file_if_match", path,
+		func() (io.WriteCloser, error) { return d.createFileIfMatch(path, revision) })
+}
+
+func (d *WebDAVDriver) createFileIfMatch(path, revision string) (io.WriteCloser, error) {
 	m, release := d.mounts.Acquire()
 	if m == nil {
 		return nil, api.ErrNotConnected
@@ -348,8 +354,12 @@ func (m *webdavMount) head(full string, header http.Header) (int, error) {
 // RemoveIfMatch deletes path only while it is at revision. A directory is
 // deleted with its contents; its revision is whatever the server reports for
 // the collection, which need not change when something deep inside it does.
-func (d *WebDAVDriver) RemoveIfMatch(path, revision string) (err error) {
+func (d *WebDAVDriver) RemoveIfMatch(path, revision string) error {
 	defer d.log.Load().Time("remove_if_match")()
+	return observer.Do(&d.observed, "remove_if_match", path, func() error { return d.removeIfMatch(path, revision) })
+}
+
+func (d *WebDAVDriver) removeIfMatch(path, revision string) (err error) {
 	defer func() {
 		if r := recover(); r != nil {
 			fmt.Fprintf(os.Stderr, "[WebDAV][PANIC][RemoveIfMatch] %v\n%s\n", r, debug.Stack())
@@ -374,8 +384,14 @@ func (d *WebDAVDriver) RemoveIfMatch(path, revision string) (err error) {
 // RenameIfMatch moves oldPath to newPath only while oldPath is at oldRevision.
 // An empty newRevision requires newPath to be free; otherwise newPath must be
 // at newRevision and is replaced.
-func (d *WebDAVDriver) RenameIfMatch(oldPath, newPath, oldRevision, newRevision string) (err error) {
+func (d *WebDAVDriver) RenameIfMatch(oldPath, newPath, oldRevision, newRevision string) error {
 	defer d.log.Load().Time("rename_if_match")()
+	return observer.Do(&d.observed, "rename_if_match", oldPath, func() error {
+		return d.renameIfMatch(oldPath, newPath, oldRevision, newRevision)
+	})
+}
+
+func (d *WebDAVDriver) renameIfMatch(oldPath, newPath, oldRevision, newRevision string) (err error) {
 	defer func() {
 		if r := recover(); r != nil {
 			fmt.Fprintf(os.Stderr, "[WebDAV][PANIC][RenameIfMatch] %v\n%s\n", r, debug.Stack())

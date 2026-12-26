@@ -26,6 +26,7 @@ import (
 
 	"github.com/antimatter-studios/go-networkfs/internal/bodylimit"
 	"github.com/antimatter-studios/go-networkfs/internal/mountslot"
+	"github.com/antimatter-studios/go-networkfs/internal/observe"
 	"github.com/antimatter-studios/go-networkfs/internal/oplog"
 	"github.com/antimatter-studios/go-networkfs/internal/uploadbuffer"
 	"github.com/antimatter-studios/go-networkfs/pkg/api"
@@ -55,8 +56,10 @@ var (
 // GDriveDriver implements the Driver interface for Google Drive.
 type GDriveDriver struct {
 	// log is the current mount's (api.WithLogger).
-	log    atomic.Pointer[oplog.Log]
-	mounts mountslot.Slot[*gdriveMount]
+	log atomic.Pointer[oplog.Log]
+	// observed is the current mount's observer (api.WithObserver).
+	observed observe.Slot
+	mounts   mountslot.Slot[*gdriveMount]
 }
 
 // gdriveMount is one mount. A call reads the driver's current mount once and stays on
@@ -219,13 +222,19 @@ func (d *GDriveDriver) stat(path string) (api.FileInfo, error) {
 // ListDir returns entries in a directory.
 func (d *GDriveDriver) listdir(path string) ([]api.FileInfo, error) {
 	return api.CollectDir(func(yield func(api.FileInfo) error) error {
-		return d.ListDirFunc(context.Background(), path, yield)
+		return d.listDirFunc(context.Background(), path, yield)
 	})
 }
 
 // ListDirFunc implements api.DirStreamer. Drive lets one folder hold several
 // files of one name, and each is yielded.
 func (d *GDriveDriver) ListDirFunc(ctx context.Context, path string, yield func(api.FileInfo) error) error {
+	return observe.List(&d.observed, path, yield, func(yield func(api.FileInfo) error) error {
+		return d.listDirFunc(ctx, path, yield)
+	})
+}
+
+func (d *GDriveDriver) listDirFunc(ctx context.Context, path string, yield func(api.FileInfo) error) error {
 	opCtx := oplog.Background("list_dir")
 	done, yield := d.log.Load().TimeListing(yield)
 	defer done()
@@ -412,7 +421,7 @@ func (d *GDriveDriver) readAt(ctx context.Context, path string, offset, length i
 // ReadAt implements api.RangeReader with a Drive Range request.
 func (d *GDriveDriver) ReadAt(ctx context.Context, path string, offset, length int64) ([]byte, error) {
 	defer d.log.Load().Time("read_at")()
-	return api.Await(ctx, func() ([]byte, error) { return d.readAt(ctx, path, offset, length) })
+	return observe.Await(ctx, &d.observed, "read_at", path, func() ([]byte, error) { return d.readAt(ctx, path, offset, length) })
 }
 
 // gdriveWriter stages the media before sending Drive's multipart request.
@@ -1147,49 +1156,49 @@ func strOrDefault(v interface{}, def string) string {
 func (d *GDriveDriver) Mount(ctx context.Context, config map[string]string) error {
 	log := oplog.New(ctx, "gdrive")
 	defer log.Time("mount")()
-	return api.AwaitErr(ctx, func() error { return d.mount(config, log) })
+	return d.observed.Mount(ctx, func() error { return d.mount(config, log) })
 }
 
 func (d *GDriveDriver) Unmount(ctx context.Context) error {
 	defer d.log.Load().Time("unmount")()
-	return api.AwaitErr(ctx, func() error { return d.unmount() })
+	return d.observed.Unmount(ctx, func() error { return d.unmount() })
 }
 
 func (d *GDriveDriver) Stat(ctx context.Context, path string) (api.FileInfo, error) {
 	defer d.log.Load().Time("stat")()
-	return api.Await(ctx, func() (api.FileInfo, error) { return d.stat(path) })
+	return observe.Await(ctx, &d.observed, "stat", path, func() (api.FileInfo, error) { return d.stat(path) })
 }
 
 func (d *GDriveDriver) ListDir(ctx context.Context, path string) ([]api.FileInfo, error) {
-	return api.Await(ctx, func() ([]api.FileInfo, error) { return d.listdir(path) })
+	return observe.Await(ctx, &d.observed, "list_dir", path, func() ([]api.FileInfo, error) { return d.listdir(path) })
 }
 
 func (d *GDriveDriver) OpenFile(ctx context.Context, path string) (io.ReadCloser, error) {
 	defer d.log.Load().Time("open_file")()
-	return api.Await(ctx, func() (io.ReadCloser, error) { return d.openfile(path) })
+	return observe.Open(ctx, &d.observed, path, func() (io.ReadCloser, error) { return d.openfile(path) })
 }
 
 func (d *GDriveDriver) CreateFile(ctx context.Context, path string) (io.WriteCloser, error) {
 	defer d.log.Load().Time("create_file")()
-	return api.Await(ctx, func() (io.WriteCloser, error) { return d.createfile(path) })
+	return observe.Create(ctx, &d.observed, "create_file", path, func() (io.WriteCloser, error) { return d.createfile(path) })
 }
 
 func (d *GDriveDriver) Mkdir(ctx context.Context, path string) error {
 	defer d.log.Load().Time("mkdir")()
-	return api.AwaitErr(ctx, func() error { return d.mkdir(path) })
+	return observe.AwaitErr(ctx, &d.observed, "mkdir", path, func() error { return d.mkdir(path) })
 }
 
 func (d *GDriveDriver) Remove(ctx context.Context, path string) error {
 	defer d.log.Load().Time("remove")()
-	return api.AwaitErr(ctx, func() error { return d.remove(path) })
+	return observe.AwaitErr(ctx, &d.observed, "remove", path, func() error { return d.remove(path) })
 }
 
 func (d *GDriveDriver) Rename(ctx context.Context, oldPath, newPath string) error {
 	defer d.log.Load().Time("rename")()
-	return api.AwaitErr(ctx, func() error { return d.rename(oldPath, newPath) })
+	return observe.AwaitErr(ctx, &d.observed, "rename", oldPath, func() error { return d.rename(oldPath, newPath) })
 }
 
 func (d *GDriveDriver) GetThumbnail(ctx context.Context, path string, sizePx int) ([]byte, error) {
 	defer d.log.Load().Time("get_thumbnail")()
-	return api.Await(ctx, func() ([]byte, error) { return d.getthumbnail(path, sizePx) })
+	return observe.Await(ctx, &d.observed, "get_thumbnail", path, func() ([]byte, error) { return d.getthumbnail(path, sizePx) })
 }

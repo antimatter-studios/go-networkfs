@@ -22,6 +22,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/antimatter-studios/go-networkfs/internal/observe"
 	"github.com/antimatter-studios/go-networkfs/internal/oplog"
 	"github.com/antimatter-studios/go-networkfs/pkg/api"
 	"github.com/antimatter-studios/goftp"
@@ -40,7 +41,9 @@ func init() {
 // FTPDriver implements the Driver interface for FTP connections
 type FTPDriver struct {
 	// log is the current mount's (api.WithLogger).
-	log      atomic.Pointer[oplog.Log]
+	log atomic.Pointer[oplog.Log]
+	// observed is the current mount's observer (api.WithObserver).
+	observed observe.Slot
 	mu       sync.Mutex
 	rootPath string
 	client   *pool
@@ -790,47 +793,47 @@ func canonicalAlgorithm(algo string) string {
 func (d *FTPDriver) Mount(ctx context.Context, config map[string]string) error {
 	log := oplog.New(ctx, "ftp")
 	defer log.Time("mount")()
-	return api.AwaitErr(ctx, func() error { return d.mount(config, log) })
+	return d.observed.Mount(ctx, func() error { return d.mount(config, log) })
 }
 
 func (d *FTPDriver) Unmount(ctx context.Context) error {
 	defer d.log.Load().Time("unmount")()
-	return api.AwaitErr(ctx, func() error { return d.unmount() })
+	return d.observed.Unmount(ctx, func() error { return d.unmount() })
 }
 
 func (d *FTPDriver) Stat(ctx context.Context, path string) (api.FileInfo, error) {
 	defer d.log.Load().Time("stat")()
-	return api.Await(ctx, func() (api.FileInfo, error) { return d.stat(path) })
+	return observe.Await(ctx, &d.observed, "stat", path, func() (api.FileInfo, error) { return d.stat(path) })
 }
 
 func (d *FTPDriver) ListDir(ctx context.Context, path string) ([]api.FileInfo, error) {
 	defer d.log.Load().Time("list_dir")()
-	return api.Await(ctx, func() ([]api.FileInfo, error) { return d.listdir(path) })
+	return observe.Await(ctx, &d.observed, "list_dir", path, func() ([]api.FileInfo, error) { return d.listdir(path) })
 }
 
 func (d *FTPDriver) OpenFile(ctx context.Context, path string) (io.ReadCloser, error) {
 	defer d.log.Load().Time("open_file")()
-	return api.Await(ctx, func() (io.ReadCloser, error) { return d.openfile(path) })
+	return observe.Open(ctx, &d.observed, path, func() (io.ReadCloser, error) { return d.openfile(path) })
 }
 
 func (d *FTPDriver) CreateFile(ctx context.Context, path string) (io.WriteCloser, error) {
 	defer d.log.Load().Time("create_file")()
-	return api.Await(ctx, func() (io.WriteCloser, error) { return d.createfile(path) })
+	return observe.Create(ctx, &d.observed, "create_file", path, func() (io.WriteCloser, error) { return d.createfile(path) })
 }
 
 func (d *FTPDriver) Mkdir(ctx context.Context, path string) error {
 	defer d.log.Load().Time("mkdir")()
-	return api.AwaitErr(ctx, func() error { return d.mkdir(path) })
+	return observe.AwaitErr(ctx, &d.observed, "mkdir", path, func() error { return d.mkdir(path) })
 }
 
 func (d *FTPDriver) Remove(ctx context.Context, path string) error {
 	defer d.log.Load().Time("remove")()
-	return api.AwaitErr(ctx, func() error { return d.remove(path) })
+	return observe.AwaitErr(ctx, &d.observed, "remove", path, func() error { return d.remove(path) })
 }
 
 func (d *FTPDriver) Rename(ctx context.Context, oldPath, newPath string) error {
 	defer d.log.Load().Time("rename")()
-	return api.AwaitErr(ctx, func() error { return d.rename(oldPath, newPath) })
+	return observe.AwaitErr(ctx, &d.observed, "rename", oldPath, func() error { return d.rename(oldPath, newPath) })
 }
 
 // readAt implements api.RangeReader with FTP REST through RetrieveFrom.
@@ -862,12 +865,12 @@ func (d *FTPDriver) readAt(path string, offset, length int64) ([]byte, error) {
 // ReadAt implements api.RangeReader using the server's REST offset.
 func (d *FTPDriver) ReadAt(ctx context.Context, path string, offset, length int64) ([]byte, error) {
 	defer d.log.Load().Time("read_at")()
-	return api.Await(ctx, func() ([]byte, error) { return d.readAt(path, offset, length) })
+	return observe.Await(ctx, &d.observed, "read_at", path, func() ([]byte, error) { return d.readAt(path, offset, length) })
 }
 
 // Checksum implements api.Checksumer through the server's HASH or legacy
 // XCRC/XSHA/XMD5 commands.
 func (d *FTPDriver) Checksum(ctx context.Context, path, algorithm string) (string, error) {
 	defer d.log.Load().Time("checksum")()
-	return api.Await(ctx, func() (string, error) { return d.checksum(path, algorithm) })
+	return observe.Await(ctx, &d.observed, "checksum", path, func() (string, error) { return d.checksum(path, algorithm) })
 }

@@ -22,6 +22,7 @@ import (
 	"time"
 
 	"github.com/antimatter-studios/go-networkfs/internal/mountslot"
+	"github.com/antimatter-studios/go-networkfs/internal/observe"
 	"github.com/antimatter-studios/go-networkfs/internal/oplog"
 	"github.com/antimatter-studios/go-networkfs/pkg/api"
 	"github.com/pkg/sftp"
@@ -44,8 +45,10 @@ func init() {
 // SFTPDriver implements the Driver interface for SFTP connections
 type SFTPDriver struct {
 	// log is the current mount's (api.WithLogger).
-	log    atomic.Pointer[oplog.Log]
-	mounts mountslot.Slot[*sftpMount]
+	log atomic.Pointer[oplog.Log]
+	// observed is the current mount's observer (api.WithObserver).
+	observed observe.Slot
+	mounts   mountslot.Slot[*sftpMount]
 }
 
 type sftpMount struct {
@@ -547,7 +550,7 @@ func (d *SFTPDriver) renameOver(oldPath, newPath string) error {
 // RenameOver implements api.RenameOverer through posix-rename@openssh.com.
 func (d *SFTPDriver) RenameOver(ctx context.Context, oldPath, newPath string) error {
 	defer d.log.Load().Time("rename_over")()
-	return api.AwaitErr(ctx, func() error { return d.renameOver(oldPath, newPath) })
+	return observe.AwaitErr(ctx, &d.observed, "rename_over", oldPath, func() error { return d.renameOver(oldPath, newPath) })
 }
 
 // leasedFile retains the mount until the remote handle is closed.
@@ -568,59 +571,59 @@ func (f *leasedFile) Close() error {
 func (d *SFTPDriver) Mount(ctx context.Context, config map[string]string) error {
 	log := oplog.New(ctx, "sftp")
 	defer log.Time("mount")()
-	return api.AwaitErr(ctx, func() error { return d.mount(config, log) })
+	return d.observed.Mount(ctx, func() error { return d.mount(config, log) })
 }
 
 func (d *SFTPDriver) Unmount(ctx context.Context) error {
 	defer d.log.Load().Time("unmount")()
-	return api.AwaitErr(ctx, func() error { return d.unmount() })
+	return d.observed.Unmount(ctx, func() error { return d.unmount() })
 }
 
 func (d *SFTPDriver) Stat(ctx context.Context, path string) (api.FileInfo, error) {
 	defer d.log.Load().Time("stat")()
-	return api.Await(ctx, func() (api.FileInfo, error) { return d.stat(path) })
+	return observe.Await(ctx, &d.observed, "stat", path, func() (api.FileInfo, error) { return d.stat(path) })
 }
 
 func (d *SFTPDriver) ListDir(ctx context.Context, path string) ([]api.FileInfo, error) {
 	defer d.log.Load().Time("list_dir")()
-	return api.Await(ctx, func() ([]api.FileInfo, error) { return d.listdir(path) })
+	return observe.Await(ctx, &d.observed, "list_dir", path, func() ([]api.FileInfo, error) { return d.listdir(path) })
 }
 
 func (d *SFTPDriver) OpenFile(ctx context.Context, path string) (io.ReadCloser, error) {
 	defer d.log.Load().Time("open_file")()
-	return api.Await(ctx, func() (io.ReadCloser, error) { return d.openfile(path) })
+	return observe.Open(ctx, &d.observed, path, func() (io.ReadCloser, error) { return d.openfile(path) })
 }
 
 func (d *SFTPDriver) CreateFile(ctx context.Context, path string) (io.WriteCloser, error) {
 	defer d.log.Load().Time("create_file")()
-	return api.Await(ctx, func() (io.WriteCloser, error) { return d.createfile(path) })
+	return observe.Create(ctx, &d.observed, "create_file", path, func() (io.WriteCloser, error) { return d.createfile(path) })
 }
 
 func (d *SFTPDriver) Mkdir(ctx context.Context, path string) error {
 	defer d.log.Load().Time("mkdir")()
-	return api.AwaitErr(ctx, func() error { return d.mkdir(path) })
+	return observe.AwaitErr(ctx, &d.observed, "mkdir", path, func() error { return d.mkdir(path) })
 }
 
 func (d *SFTPDriver) Remove(ctx context.Context, path string) error {
 	defer d.log.Load().Time("remove")()
-	return api.AwaitErr(ctx, func() error { return d.remove(path) })
+	return observe.AwaitErr(ctx, &d.observed, "remove", path, func() error { return d.remove(path) })
 }
 
 func (d *SFTPDriver) Rename(ctx context.Context, oldPath, newPath string) error {
 	defer d.log.Load().Time("rename")()
-	return api.AwaitErr(ctx, func() error { return d.rename(oldPath, newPath) })
+	return observe.AwaitErr(ctx, &d.observed, "rename", oldPath, func() error { return d.rename(oldPath, newPath) })
 }
 
 // Readlink implements api.Readlinker.
 func (d *SFTPDriver) Readlink(ctx context.Context, path string) (string, error) {
 	defer d.log.Load().Time("readlink")()
-	return api.Await(ctx, func() (string, error) { return d.readlink(path) })
+	return observe.Await(ctx, &d.observed, "readlink", path, func() (string, error) { return d.readlink(path) })
 }
 
 // Symlink implements api.Symlinker.
 func (d *SFTPDriver) Symlink(ctx context.Context, target, linkPath string) error {
 	defer d.log.Load().Time("symlink")()
-	return api.AwaitErr(ctx, func() error { return d.symlink(target, linkPath) })
+	return observe.AwaitErr(ctx, &d.observed, "symlink", linkPath, func() error { return d.symlink(target, linkPath) })
 }
 
 // readAt implements api.RangeReader using SFTP's native offset reads.
@@ -640,11 +643,11 @@ func (d *SFTPDriver) readAt(path string, offset, length int64) ([]byte, error) {
 // ReadAt implements api.RangeReader using SFTP's native offset reads.
 func (d *SFTPDriver) ReadAt(ctx context.Context, path string, offset, length int64) ([]byte, error) {
 	defer d.log.Load().Time("read_at")()
-	return api.Await(ctx, func() ([]byte, error) { return d.readAt(path, offset, length) })
+	return observe.Await(ctx, &d.observed, "read_at", path, func() ([]byte, error) { return d.readAt(path, offset, length) })
 }
 
 // StatFS implements api.StatFSer.
 func (d *SFTPDriver) StatFS(ctx context.Context, path string) (api.FSInfo, error) {
 	defer d.log.Load().Time("statfs")()
-	return api.Await(ctx, func() (api.FSInfo, error) { return d.statfs(path) })
+	return observe.Await(ctx, &d.observed, "statfs", path, func() (api.FSInfo, error) { return d.statfs(path) })
 }

@@ -347,10 +347,18 @@ section lists. The default discards.
 **Not included:** the C ABI. Logging is scoped to Go callers; a C host gets no
 callback.
 
-### 28. Metrics / tracing hooks · M
+### 28. Metrics / tracing hooks · M — DONE
 A tiny `Observer` interface with `OpStart(op, path)` /
 `OpEnd(op, path, err, dur)`. Host apps wire it to OpenTelemetry or
 Prometheus if they care; default is a no-op. Same pattern as §27.
+
+**Done:** `api.WithObserver` attaches an `api.Observer` to one mount through the
+context given to `Mount`, so `api.Driver` did not change. Every driver reports
+each public operation, and each read, write, close and abort of an open file.
+Nothing is reported once the mount has ended.
+
+**Not included:** the C ABI. The hook is scoped to Go callers; a C host has the
+counters of `networkfs_get_stats`.
 
 ---
 
