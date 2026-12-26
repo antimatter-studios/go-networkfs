@@ -6,11 +6,13 @@
 #   release-archives.sh names                      every file of a release
 #   release-archives.sh build <platform> <dir>     one platform's files into dir
 #   release-archives.sh check <dir>                dir holds the whole set, and only it
-#   release-archives.sh publish <tag> <dir>        check, then attach and publish
+#   release-archives.sh publish <tag> <dir> [<mobile dir>]
+#                                                  check, then attach and publish
 #
 # NEVER A PARTIAL SET. `publish` checks the directory before it calls GitHub,
 # uploads into a draft nobody can see, asks GitHub which files arrived, and
-# only then makes the release public. Whatever stops it leaves a draft.
+# only then makes the release public. Whatever stops it leaves a draft. The
+# mobile files (scripts/release-mobile.sh) join the same set, under its rules.
 #
 # To add artefacts of another kind, add their names to `names`, so the check
 # demands them too, and a rule for their content to `problem`.
@@ -118,10 +120,14 @@ check() {   # $1 = directory
     echo "release-archives: all $count files are in $dir"
 }
 
-publish() {   # $1 = tag, $2 = directory
-    local tag="$1" dir="$2" draft notes files=() name present
+publish() {   # $1 = tag, $2 = directory, $3 = the mobile files' directory, when they go too
+    local tag="$1" dir="$2" mobile="${3:-}" draft notes files=() path name present
     check "$dir"
     for name in $(names); do files+=("$dir/$name"); done
+    if [ -n "$mobile" ]; then
+        scripts/release-mobile.sh check "$mobile"
+        for name in $(scripts/release-mobile.sh names); do files+=("$mobile/$name"); done
+    fi
 
     if draft="$(gh release view "$tag" --json isDraft --jq .isDraft 2>&1)"; then
         # Already public, by hand or by an earlier run: hidden while it changes.
@@ -139,7 +145,8 @@ publish() {   # $1 = tag, $2 = directory
     gh release upload "$tag" "${files[@]}" --clobber
 
     present="$(gh release view "$tag" --json assets --jq '.assets[] | select(.state == "uploaded") | .name')"
-    for name in $(names); do
+    for path in "${files[@]}"; do
+        name="${path##*/}"
         grep -xF "$name" <<<"$present" >/dev/null || die "$name did not reach release $tag, which stays a draft"
     done
     gh release edit "$tag" --draft=false
@@ -150,6 +157,6 @@ case "${1:-} $#" in
     "names 1") names ;;
     "build 3") build "$2" "$3" ;;
     "check 2") check "$2" ;;
-    "publish 3") publish "$2" "$3" ;;
-    *) die "usage: names | build <platform> <dir> | check <dir> | publish <tag> <dir>" ;;
+    "publish 3" | "publish 4") publish "$2" "$3" "${4:-}" ;;
+    *) die "usage: names | build <platform> <dir> | check <dir> | publish <tag> <dir> [<mobile dir>]" ;;
 esac

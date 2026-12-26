@@ -2,8 +2,9 @@ name: Release
 
 # A TAG PUBLISHES EVERYTHING OR NOTHING. Each platform's nine archives and nine
 # headers are built by a job of their own; `publish` waits for all of them,
-# checks the whole set of 72 files, uploads it into a draft release and only
-# then makes that release public. Logic and file names: scripts/release-archives.sh.
+# checks the whole set of 72 files and the two mobile files, uploads them into a
+# draft release and only then makes that release public. Logic and file names:
+# scripts/release-archives.sh and scripts/release-mobile.sh.
 #
 # A run by hand builds and checks the set and publishes nothing: it is how the
 # builds are tried, and measured, without a tag.
@@ -218,15 +219,115 @@ jobs:
           path: build/release/
           if-no-files-found: error
 
+  mobile-macos-gate:
+    runs-on: antimatter-vps-gate
+    timeout-minutes: 1
+    outputs: { runner: "${{ steps.pick.outputs.runner }}" }
+    steps: [{ id: pick, run: runner-gate pick macos-arm64 }]
+
+  mobile-macos:
+    name: mobile (ios)
+    needs: mobile-macos-gate
+    runs-on: ${{ needs.mobile-macos-gate.outputs.runner }}
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      # One cache per target, saved after the build runs (#241).
+      - uses: actions/cache/restore@v4
+        id: gocache
+        with:
+          path: |
+            ~/.cache/go-build
+            ~/go/pkg/mod
+          key: ${{ runner.os }}-${{ runner.arch }}-networkfs-release-mobile-ios-${{ hashFiles('go.mod', 'go.sum') }}
+      # Never runs on a Mac; ci-go-toolcache.sh wants it before every setup-go.
+      - name: Go in the tool cache for the gated runner
+        if: runner.os == 'Linux'
+        run: scripts/ci-go-toolcache.sh
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: install chore
+        run: scripts/ci-install-chore.sh
+      - name: build
+        run: chore release:mobile -- ios
+      - name: a consumer links
+        run: chore test:mobile -- ios
+      - uses: actions/cache/save@v4
+        if: steps.gocache.outputs.cache-hit != 'true'
+        with:
+          path: |
+            ~/.cache/go-build
+            ~/go/pkg/mod
+          key: ${{ runner.os }}-${{ runner.arch }}-networkfs-release-mobile-ios-${{ hashFiles('go.mod', 'go.sum') }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mobile-ios
+          path: build/mobile/
+          if-no-files-found: error
+
+  mobile-android-gate:
+    runs-on: antimatter-vps-gate
+    timeout-minutes: 1
+    outputs: { runner: "${{ steps.pick.outputs.runner }}" }
+    steps: [{ id: pick, run: runner-gate pick linux-x64 }]
+
+  mobile-android:
+    name: mobile (android)
+    needs: mobile-android-gate
+    runs-on: ${{ needs.mobile-android-gate.outputs.runner }}
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - name: unzip for the gated runner
+        run: command -v unzip >/dev/null || { sudo apt-get update && sudo apt-get install -y unzip; }
+      # One cache per target, restored before the tool-cache step (#241).
+      - uses: actions/cache/restore@v4
+        id: gocache
+        with:
+          path: |
+            ~/.cache/go-build
+            ~/go/pkg/mod
+          key: ${{ runner.os }}-${{ runner.arch }}-networkfs-release-mobile-android-${{ hashFiles('go.mod', 'go.sum') }}
+      # The antimatter-vps image has no Go in its tool cache (issue #121).
+      - name: Go in the tool cache for the gated runner
+        if: runner.os == 'Linux'
+        run: scripts/ci-go-toolcache.sh
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: install chore
+        run: scripts/ci-install-chore.sh
+      - name: the newest stable Android NDK
+        run: scripts/ci-android-ndk.sh "$RUNNER_TEMP/ndk"
+      - name: build
+        run: chore release:mobile -- android
+      - name: a consumer links
+        run: chore test:mobile -- android
+      - uses: actions/cache/save@v4
+        if: steps.gocache.outputs.cache-hit != 'true'
+        with:
+          path: |
+            ~/.cache/go-build
+            ~/go/pkg/mod
+          key: ${{ runner.os }}-${{ runner.arch }}-networkfs-release-mobile-android-${{ hashFiles('go.mod', 'go.sum') }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mobile-android
+          path: build/mobile/
+          if-no-files-found: error
+
   publish-gate:
-    needs: [build-macos, build-linux-amd64, build-linux-arm64, build-windows-amd64]
+    needs: [build-macos, build-linux-amd64, build-linux-arm64, build-windows-amd64, mobile-macos, mobile-android]
     runs-on: antimatter-vps-gate
     timeout-minutes: 1
     outputs: { runner: "${{ steps.pick.outputs.runner }}" }
     steps: [{ id: pick, run: runner-gate pick linux-x64 }]
 
   publish:
-    needs: [build-macos, build-linux-amd64, build-linux-arm64, build-windows-amd64, publish-gate]
+    needs: [build-macos, build-linux-amd64, build-linux-arm64, build-windows-amd64, mobile-macos, mobile-android, publish-gate]
     runs-on: ${{ needs.publish-gate.outputs.runner }}
     timeout-minutes: 5
     permissions:
@@ -239,6 +340,11 @@ jobs:
         with:
           pattern: release-*
           path: build/release
+          merge-multiple: true
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: mobile-*
+          path: build/mobile
           merge-multiple: true
       - name: the set is whole
         run: chore release:check

@@ -236,6 +236,13 @@
       },
       "run-pipeline-gate": {
         "gate": true
+      },
+      "mobile-android": {
+        "samples": {},
+        "provisional": true
+      },
+      "mobile-android-gate": {
+        "gate": true
       }
     },
     "fuzz.yml": {
@@ -373,6 +380,20 @@
         "provisional": true
       },
       "publish-gate": {
+        "gate": true
+      },
+      "mobile-macos": {
+        "samples": {},
+        "provisional": true
+      },
+      "mobile-macos-gate": {
+        "gate": true
+      },
+      "mobile-android": {
+        "samples": {},
+        "provisional": true
+      },
+      "mobile-android-gate": {
         "gate": true
       }
     }
