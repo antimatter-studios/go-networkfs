@@ -44,6 +44,12 @@ func open(data string, end, closeErr error) (io.ReadCloser, error) {
 	return &reader{data: bytes.NewReader([]byte(data)), end: end, closeErr: closeErr}, nil
 }
 
+// Stat waits for its context to end, as on a server that never answers.
+func (d *Driver) Stat(ctx context.Context, _ string) (api.FileInfo, error) {
+	<-ctx.Done()
+	return api.FileInfo{}, ctx.Err()
+}
+
 // OpenFile serves /whole and /empty; /cut-short and /broken fail after three
 // bytes, /bad-close fails when closed, and anything else cannot be opened.
 func (d *Driver) OpenFile(_ context.Context, path string) (io.ReadCloser, error) {

@@ -33,18 +33,14 @@ typedef struct {
 import "C"
 
 import (
-	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"math"
-	"os"
-	"strconv"
-	"sync"
-	"time"
 	"unsafe"
 
+	"github.com/antimatter-studios/go-networkfs/internal/calldeadline"
 	"github.com/antimatter-studios/go-networkfs/pkg/api"
 
 	// Blank imports: each driver's init() registers itself with api.registry.
@@ -60,37 +56,11 @@ import (
 
 var manager = api.NewMountManager()
 
-var (
-	deadlineMu        sync.RWMutex
-	mountDeadlines    = map[int]int{}
-	defaultDeadlineMs int64
-)
-
-func callContext(mountID int) (context.Context, context.CancelFunc) {
-	deadlineMu.RLock()
-	ms := mountDeadlines[mountID]
-	if ms == 0 {
-		ms = int(defaultDeadlineMs)
-	}
-	deadlineMu.RUnlock()
-	if ms == 0 {
-		if v := os.Getenv("NETWORKFS_CALL_TIMEOUT_MS"); v != "" {
-			if n, err := strconv.Atoi(v); err == nil && n > 0 {
-				ms = n
-			}
-		}
-	}
-	if ms > 0 {
-		return context.WithTimeout(context.Background(), time.Duration(ms)*time.Millisecond)
-	}
-	return context.Background(), func() {}
-}
+var deadlines calldeadline.Deadlines
 
 //export networkfs_set_deadline_ms
 func networkfs_set_deadline_ms(ms C.int) {
-	deadlineMu.Lock()
-	defaultDeadlineMs = int64(ms)
-	deadlineMu.Unlock()
+	deadlines.SetDefault(int(ms))
 }
 
 func contextStatus(err error) C.int {
@@ -193,14 +163,8 @@ func networkfs_mount(mountID C.int, driverType C.int, configJSON *C.char, outErr
 
 // mountConfig is a mount once its arguments are read. outErr may be nil.
 func mountConfig(mountID, driverType C.int, config map[string]string, secrets api.Secrets, outErr **C.char) C.int {
-	if v := config["deadline_ms"]; v != "" {
-		if ms, err := strconv.Atoi(v); err == nil && ms >= 0 {
-			deadlineMu.Lock()
-			mountDeadlines[int(mountID)] = ms
-			deadlineMu.Unlock()
-		}
-	}
-	ctx, cancel := callContext(int(mountID))
+	deadlines.Configure(int(mountID), config)
+	ctx, cancel := deadlines.Context(int(mountID))
 	defer cancel()
 	err := manager.MountWithSecrets(ctx, int(mountID), int(driverType), config, secrets)
 	if errors.Is(err, api.ErrUnknownDriverType) {
@@ -211,14 +175,12 @@ func mountConfig(mountID, driverType C.int, config map[string]string, secrets ap
 
 //export networkfs_unmount
 func networkfs_unmount(mountID C.int) C.int {
-	ctx, cancel := callContext(int(mountID))
+	ctx, cancel := deadlines.Context(int(mountID))
 	defer cancel()
 	if err := manager.Unmount(ctx, int(mountID)); err != nil {
 		return contextStatus(err)
 	}
-	deadlineMu.Lock()
-	delete(mountDeadlines, int(mountID))
-	deadlineMu.Unlock()
+	deadlines.Forget(int(mountID))
 	return 0
 }
 
@@ -238,7 +200,7 @@ func networkfs_stat(mountID C.int, path *C.char, outJSON **C.char) C.int {
 		return 1
 	}
 	defer release()
-	ctx, cancel := callContext(int(mountID))
+	ctx, cancel := deadlines.Context(int(mountID))
 	defer cancel()
 	info, err := driver.Stat(ctx, stringFromC(path))
 	if err != nil {
@@ -258,7 +220,7 @@ func networkfs_listdir(mountID C.int, path *C.char, outJSON **C.char) C.int {
 		return 1
 	}
 	defer release()
-	ctx, cancel := callContext(int(mountID))
+	ctx, cancel := deadlines.Context(int(mountID))
 	defer cancel()
 	entries, err := driver.ListDir(ctx, stringFromC(path))
 	if err != nil {
@@ -294,7 +256,7 @@ func networkfs_openfile(mountID C.int, path *C.char, out *C.ByteSlice) C.int {
 		return 1
 	}
 	defer release()
-	ctx, cancel := callContext(int(mountID))
+	ctx, cancel := deadlines.Context(int(mountID))
 	defer cancel()
 	reader, err := driver.OpenFile(ctx, stringFromC(path))
 	if err != nil {
@@ -331,7 +293,7 @@ func networkfs_writefile(mountID C.int, path *C.char, data C.ByteSlice) C.int {
 		return 1
 	}
 	defer release()
-	ctx, cancel := callContext(int(mountID))
+	ctx, cancel := deadlines.Context(int(mountID))
 	defer cancel()
 	if err := api.WriteFileContext(ctx, driver, stringFromC(path), goData); err != nil {
 		return 1
@@ -346,7 +308,7 @@ func networkfs_mkdir(mountID C.int, path *C.char) C.int {
 		return 1
 	}
 	defer release()
-	ctx, cancel := callContext(int(mountID))
+	ctx, cancel := deadlines.Context(int(mountID))
 	defer cancel()
 	if err := driver.Mkdir(ctx, stringFromC(path)); err != nil {
 		return contextStatus(err)
@@ -361,7 +323,7 @@ func networkfs_remove(mountID C.int, path *C.char) C.int {
 		return 1
 	}
 	defer release()
-	ctx, cancel := callContext(int(mountID))
+	ctx, cancel := deadlines.Context(int(mountID))
 	defer cancel()
 	if err := driver.Remove(ctx, stringFromC(path)); err != nil {
 		return contextStatus(err)
@@ -376,7 +338,7 @@ func networkfs_rename(mountID C.int, oldPath *C.char, newPath *C.char) C.int {
 		return 1
 	}
 	defer release()
-	ctx, cancel := callContext(int(mountID))
+	ctx, cancel := deadlines.Context(int(mountID))
 	defer cancel()
 	if err := driver.Rename(ctx, stringFromC(oldPath), stringFromC(newPath)); err != nil {
 		return contextStatus(err)
@@ -541,7 +503,7 @@ func networkfs_readlink(mountID C.int, path *C.char, outTarget **C.char, outErr 
 		return 1
 	}
 	defer release()
-	ctx, cancel := callContext(int(mountID))
+	ctx, cancel := deadlines.Context(int(mountID))
 	defer cancel()
 	target, err := api.Readlink(ctx, driver, stringFromC(path))
 	if err != nil {
@@ -571,7 +533,7 @@ func networkfs_symlink(mountID C.int, target *C.char, linkPath *C.char, outErr *
 		return 1
 	}
 	defer release()
-	ctx, cancel := callContext(int(mountID))
+	ctx, cancel := deadlines.Context(int(mountID))
 	defer cancel()
 	if err := api.Symlink(ctx, driver, stringFromC(target), stringFromC(linkPath)); err != nil {
 		setOutString(outErr, err.Error())
@@ -603,7 +565,7 @@ func networkfs_statfs(mountID C.int, path *C.char, outJSON **C.char) C.int {
 		return 1
 	}
 	defer release()
-	ctx, cancel := callContext(int(mountID))
+	ctx, cancel := deadlines.Context(int(mountID))
 	defer cancel()
 	info, err := api.StatFS(ctx, driver, stringFromC(path))
 	if err != nil {
@@ -642,7 +604,7 @@ func networkfs_checksum(mountID C.int, path *C.char, algorithm *C.char, outHash 
 		return 1
 	}
 	defer release()
-	ctx, cancel := callContext(int(mountID))
+	ctx, cancel := deadlines.Context(int(mountID))
 	defer cancel()
 	sum, err := api.Checksum(ctx, driver, stringFromC(path), stringFromC(algorithm))
 	if err != nil {
@@ -680,7 +642,7 @@ func networkfs_rename_over(mountID C.int, oldPath *C.char, newPath *C.char, outE
 		return 1
 	}
 	defer release()
-	ctx, cancel := callContext(int(mountID))
+	ctx, cancel := deadlines.Context(int(mountID))
 	defer cancel()
 	if err := api.RenameOver(ctx, driver, stringFromC(oldPath), stringFromC(newPath)); err != nil {
 		setOutString(outErr, err.Error())
@@ -705,7 +667,7 @@ func networkfs_get_thumbnail(mountID C.int, path *C.char, sizePx C.int,
 		return 1
 	}
 	defer release()
-	ctx, cancel := callContext(int(mountID))
+	ctx, cancel := deadlines.Context(int(mountID))
 	defer cancel()
 	t, ok := driver.(api.Thumbnailer)
 	if !ok {
