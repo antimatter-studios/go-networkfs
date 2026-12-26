@@ -1077,12 +1077,26 @@ Vendor as a git submodule (or vendor directly — both work):
 git submodule add https://github.com/antimatter-studios/go-networkfs.git vendor/go-networkfs
 ```
 
-The included `scripts/build-gonetworkfs.sh` produces all per-driver
-libs and the combined `libnetworkfs.a` into a configurable output
-directory. Drivers are controlled via the `DRIVERS` env var (default:
-`ftp sftp smb dropbox webdav gdrive s3`). Set `BUILD_COMBINED=0` to
-skip the combined archive. Set `GO_NETWORKFS_DEBUG=1` to preserve
-symbols and DWARF info for debugging from the host side.
+Then build the archives there and copy what the build leaves behind:
+
+```bash
+cd vendor/go-networkfs
+chore archives
+cp "$(chore artifact)"/* /path/to/your/app/lib/
+```
+
+`chore archives` cross-builds for macOS (`GOOS=darwin`) with cgo, so it
+needs a C toolchain that targets macOS. It writes one archive and header per
+driver (`ftp sftp smb dropbox webdav gdrive s3 onedrive`) and the
+combined `libnetworkfs.a` into `dist/`. The output directory is fixed;
+`chore artifact` prints its absolute path. Two flags change the build:
+
+- `--no-combined` skips the combined archive.
+- `--debug` keeps symbols and DWARF info for debugging from the host
+  side.
+
+Run `chore clean` before building with different flags: archives left in
+`dist/` by an earlier build can otherwise be taken as up to date.
 
 ## CI
 
