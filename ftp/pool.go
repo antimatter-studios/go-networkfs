@@ -384,6 +384,17 @@ func (p *pool) Store(path string, src io.Reader, cancelled <-chan struct{}) erro
 	return p.doUnless(cancelled, func(client *goftp.Client) error { return client.Store(path, src) })
 }
 
+// isClosed reports whether the pool has been closed, by a reconnect or by the
+// mount's end.
+func (p *pool) isClosed() bool {
+	select {
+	case <-p.closed:
+		return true
+	default:
+		return false
+	}
+}
+
 // Close closes idle clients now and lets each borrower close its own client.
 func (p *pool) Close() error {
 	p.mu.Lock()

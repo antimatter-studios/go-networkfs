@@ -227,23 +227,25 @@ func isConnError(err error) bool {
 // withReconnect retries an operation on this mount, even if a remount has
 // already published another one. Only the goroutine that sees the failed
 // connection still installed needs to reconnect.
+//
+// A nil shareFS is a connection lost to a reconnect that failed, so the
+// operation begins by connecting. It never means unmounted: an ended mount is
+// out of the slot, and the operations still holding it close it when they end.
 func (d *smbMount) withReconnect(name string, op func(*smb2.Share) error) error {
 	d.mu.Lock()
 	current := d.shareFS
 	d.mu.Unlock()
-	if current == nil {
-		return api.ErrNotConnected
-	}
-
-	err := op(current)
-	if !isConnError(err) {
-		return err
+	cause := net.ErrClosed // lost before this operation began
+	if current != nil {
+		if cause = op(current); !isConnError(cause) {
+			return cause
+		}
 	}
 
 	d.mu.Lock()
 	if d.shareFS == current || d.shareFS == nil {
 		_ = d.close()
-		if retryErr := d.log.Reconnect(name, err, d.connect); retryErr != nil {
+		if retryErr := d.log.Reconnect(name, cause, d.connect); retryErr != nil {
 			d.mu.Unlock()
 			return retryErr
 		}
