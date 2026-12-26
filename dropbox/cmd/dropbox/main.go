@@ -397,7 +397,7 @@ func dropbox_get_stats(mountID C.int, outJSON **C.char) C.int {
 	if stats := mounts.Stats(int(mountID)); stats != nil {
 		bytesRead, bytesWritten, opsRead, opsWritten = stats.Snapshot()
 	}
-	*outJSON = jsonToC(map[string]uint64{
+	setOutJSON(outJSON, map[string]uint64{
 		"bytes_read":    bytesRead,
 		"bytes_written": bytesWritten,
 		"ops_read":      opsRead,
