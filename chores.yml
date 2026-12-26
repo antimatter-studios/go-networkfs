@@ -355,10 +355,10 @@ tasks:
   # --------------------------------------------------------------------- gates
 
   vet:
-    desc: "go vet, then again with the integration tags — a tagged test that does not compile fails here"
+    desc: "go vet, then again with the build tags — a tagged file that does not compile fails here"
     # The untagged run does not read a file behind a build tag, so the second
-    # one takes the tags from scripts/test-env.sh, the list the suite runs with.
-    # Type-checking needs no server.
+    # one takes the tags from scripts/test-env.sh: the list the suite runs with,
+    # and the ones it does not. Type-checking needs no server and no token.
     #
     # BOTH RUN TOGETHER: they are independent, and sequential they add about
     # eight seconds to the macOS job, whose measured limit is five minutes.
@@ -371,7 +371,7 @@ tasks:
         trap 'rm -rf "$tmp"' EXIT
         go vet ./... >"$tmp/untagged" 2>&1 &
         untagged=$!
-        bash -c '. scripts/test-env.sh && go vet -tags="$INTEGRATION_TAGS" ./...' >"$tmp/tagged" 2>&1 &
+        bash -c '. scripts/test-env.sh && go vet -tags="$INTEGRATION_TAGS,$VET_ONLY_TAGS" ./...' >"$tmp/tagged" 2>&1 &
         tagged=$!
         status=0
         wait "$untagged" || status=1
