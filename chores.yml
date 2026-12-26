@@ -17,7 +17,7 @@ chore_min_version: 0.6.0
 # contract is antimatter-studios/fs-linux-test-harness, "Consumer test
 # contract":
 #
-#   chore tools        install and verify what the HOST needs, pinned
+#   chore tools        install and verify what the HOST needs
 #   chore test:unit    no servers, no containers, nothing to install
 #   chore test         everything CI runs
 #
@@ -328,7 +328,7 @@ tasks:
         fi
 
   tools:
-    desc: "Install and verify what the HOST needs, pinned: golangci-lint and govulncheck, into tmp/bin"
+    desc: "Install and verify what the HOST needs, into tmp/bin: the newest golangci-lint, and govulncheck"
     # Into tmp/bin, not $GOPATH/bin: a checkout should not change what the rest
     # of the machine sees. `--check` is what the gates call first, so a missing
     # tool fails once naming this task instead of a gate quietly passing having
@@ -382,10 +382,8 @@ tasks:
   lint:
     desc: "gofmt -s and golangci-lint — both checks the `lint` job makes"
     # One script for both, so `chore lint` and the CI job cannot disagree. The
-    # linter is the PINNED binary from `chore tools`, which is what the
-    # golangci-lint action used to provide; the version now lives in
-    # scripts/tools.sh where a bump is a reviewed commit rather than a
-    # workflow's `@latest` changing under a pull request that touched nothing.
+    # linter is the binary from `chore tools`: the newest release, checked
+    # against its published checksums (scripts/tools.sh).
     cmds:
       - 'scripts/lint.sh'
       - task: check:generated
@@ -784,11 +782,11 @@ tasks:
       - 'go build -o "{{.OUT}}/networkfs" ./cmd/tui'
 
   clean:
-    desc: Remove the build output, the coverage profile, the logs and the pinned tools
+    desc: Remove the build output, the coverage profile, the logs and the installed tools
     # THREE DIRECTORIES, because they are three different things: dist/ is what
     # `archives` ships, build/ is where `tui`, `archives:host` and the C ABI
     # harness put working files, and tmp/ holds the logs and the tools
-    # `chore tools` pinned. Naming dist and tmp literally rather than through
+    # `chore tools` installed. Naming dist and tmp literally rather than through
     # `out` means `chore clean somewhere-else` still clears them.
     args: [out]
     vars:

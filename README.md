@@ -445,7 +445,7 @@ chore --list
 | `chore test:scripts` | The shell guards in `scripts/tests`: the contracts no Go test can reach. |
 | `chore lint`, `chore vet`, `chore vulncheck` | The gates, exactly as CI runs them. |
 | `chore siblings` | Clone or update the pinned `rust-fs-core` checkout whose scripts the tiers and checks run in place. |
-| `chore tools` | Install the pinned golangci-lint and govulncheck into `tmp/bin`. |
+| `chore tools` | Install the newest golangci-lint release, verified against its published checksums, and the pinned govulncheck into `tmp/bin`. |
 | `chore tidy`, `chore deps`, `chore deps:verify` | Module housekeeping. |
 | `chore archives` | The nine c-archives (darwin, for the macOS consumer) into `dist/`; `chore artifact` prints that directory. |
 | `chore archives:host` | The same nine built for THIS host — what the `c-archive builds` job checks. |
@@ -1109,7 +1109,7 @@ the same evidence:
 
 | Job | Runs |
 |---|---|
-| `checks (lint, govulncheck, c-archive, test)` | `chore lint` (gofmt -s + the pinned golangci-lint + `check:generated`), `chore vulncheck`, `chore deps:verify`, `chore vet`, `chore test:scripts`, `chore test:native`, `chore test:secretservice`, `chore archives:host`, `chore tui` |
+| `checks (lint, govulncheck, c-archive, test)` | `chore lint` (gofmt -s + the newest golangci-lint + `check:generated`), `chore vulncheck`, `chore deps:verify`, `chore vet`, `chore test:scripts`, `chore test:native`, `chore test:secretservice`, `chore archives:host`, `chore tui` |
 | `test (macos-latest)` | `chore deps:verify`, `chore vet`, `chore test:scripts`, `chore test:native`, `chore archives:host`, `chore tui` |
 | `integration (containerised)` | `chore test` — eleven servers, every tagged integration test, the C ABI harnesses, and the coverage profile that includes them |
 
