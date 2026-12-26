@@ -13,7 +13,7 @@ licensed — see [LICENSE](LICENSE).
 |---|---|---|---|---|
 | FTP | 1 | working | `github.com/jlaffaye/ftp` | active/passive, FTPS with system-root verification (`ftps_insecure` / `ftps_ca_file` opt-ins) |
 | SFTP | 2 | working | `pkg/sftp` + `x/crypto/ssh` | password + key auth, `known_hosts`, optional SSH agent |
-| SMB | 3 | working | `hirochachacha/go-smb2` | SMB2/3, NTLMv2, optional `domain` field |
+| SMB | 3 | working | `hirochachacha/go-smb2` | SMB2/3, NTLMv2, optional `domain` field, opt-in SMB3 encryption (`smb_encrypt=required`) |
 | Dropbox | 4 | working | `dropbox-sdk-go-unofficial/v6` | OAuth2 (`app_key` + `refresh_token`, or legacy `access_token`); upload sessions above 150 MiB in 8 MiB chunks; thumbnails via `Thumbnailer` |
 | WebDAV | 5 | working | `studio-b12/gowebdav` | streaming uploads; `insecure` opt-in for self-signed |
 | Google Drive | 6 | working | stdlib (Drive v3 REST + OAuth2) | proactive + reactive (HTTP 401) token refresh |
@@ -96,7 +96,7 @@ Passed to `Mount` as `map[string]string` (Go) or a JSON object (C ABI).
 |---|---|
 | FTP | `host`, `port`, `user`, `pass`; optional `ftps`, `ftps_insecure`, `ftps_ca_file`, `pool_size` (connections, default 5), `keepalive_interval` (duration, default 30s) |
 | SFTP | `host`, `port`, `user`, `pass` or `private_key`; optional `use_ssh_agent`, `insecure_host_key`, `known_hosts` |
-| SMB | `host`, `share`, `user`, `pass`; optional `port`, `domain` |
+| SMB | `host`, `share`, `user`, `pass`; optional `port`, `domain`, `smb_encrypt` (`off` default, or `required`) |
 | WebDAV | `url` (or `host`+`port`+`path`), `user`, `pass`; optional `insecure` |
 | Dropbox | `app_key` + `refresh_token` (preferred) or `access_token`; optional `api_base_url`, `upload_threshold` (bytes, default 150 MiB), `upload_chunk_size` (bytes, default 8 MiB) |
 | GDrive | `client_id`, `client_secret`, `refresh_token`; optional `access_token` ([guide](docs/DRIVERS.md#google-drive-authentication)) |
@@ -140,6 +140,10 @@ Passed to `Mount` as `map[string]string` (Go) or a JSON object (C ABI).
   `InsecureSkipVerify`); `MinVersion` pinned to TLS 1.2.
 - SFTP enforces `known_hosts` strict checking unless
   `insecure_host_key=true` is explicit.
+- SMB3 encryption is opt-in with `smb_encrypt=required`; the default is
+  `off` so SMB2 and plaintext servers keep working. Servers that enable or
+  require encryption are honoured automatically, and a required mount fails
+  closed when the server does not negotiate it.
 
 **Helpers (`pkg/fsutil`):**
 - `Walk` — recursive traversal on top of any `api.Driver`. Honours a
@@ -318,7 +322,7 @@ when they should land, not by theme.
       and `_mount_secrets` on the C ABI
 - [x] Linux Secret Service backend (`pkg/secretservice`)
 - [ ] macOS Keychain / Windows DPAPI / Android Keystore backends
-- [ ] SMB3 encryption forced-on by default
+- [x] SMB3 encryption opt-in (`smb_encrypt=required`), not required by default
 
 **P5 — packaging**
 - [x] Tag-triggered release workflow producing `darwin-universal`,

@@ -120,6 +120,13 @@ never accept an unknown trust relationship silently.
 - **SSH host keys**: require a `known_hosts` file or an explicit
   `insecure_host_key=true` — never default-accept any key. See
   [sftp/sftp.go's `buildHostKeyCallback`](../sftp/sftp.go).
+- **SMB encryption**: opt-in with `smb_encrypt=required`; values are `off`
+  (the default) and `required`, and any other value is refused. The default
+  is not required because existing SMB2 and plaintext servers must keep
+  working and the server decides whether the session or share encrypts.
+  go-smb2 advertises SMB3 encryption and encrypts when a server enables or
+  requires it. With `smb_encrypt=required`, `Mount` fails closed unless
+  encrypted traffic is seen on the wire in both directions.
 - **Credentials**: read them from the config map given to `Mount`. A host
   that uses `api.Secret` calls `api.MountWithSecrets`, which adds the secrets
   to a copy of the map and clears it when `Mount` returns, so a driver needs

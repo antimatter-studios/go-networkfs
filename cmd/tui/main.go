@@ -100,6 +100,7 @@ var driverSchemas = map[int][]configField{
 		{key: "user", label: "user"},
 		{key: "pass", label: "pass", secret: true},
 		{key: "domain", label: "domain"},
+		{key: "smb_encrypt", label: "smb_encrypt (off/required)"},
 	},
 	4: { // Dropbox
 		{key: "token", label: "access token", secret: true},
