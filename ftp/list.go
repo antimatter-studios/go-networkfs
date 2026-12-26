@@ -135,6 +135,7 @@ func (d *FTPDriver) ListDirFunc(ctx context.Context, path string, yield func(api
 	if !strings.HasSuffix(prefix, "/") {
 		prefix += "/"
 	}
+	empty := true
 	lines := bufio.NewScanner(data)
 	for lines.Scan() {
 		entry, err := parse(lines.Text())
@@ -144,6 +145,7 @@ func (d *FTPDriver) ListDirFunc(ctx context.Context, path string, yield func(api
 		if entry == nil || entry.name == "." || entry.name == ".." {
 			continue
 		}
+		empty = false
 		if err := ctx.Err(); err != nil {
 			return err
 		}
@@ -170,6 +172,9 @@ func (d *FTPDriver) ListDirFunc(ctx context.Context, path string, yield func(api
 	}
 	if code/100 != 2 {
 		return &replyError{command: "listing", code: code, msg: msg}
+	}
+	if empty && dirMissing(raw, absPath) {
+		return errMissingDir(path)
 	}
 	return nil
 }

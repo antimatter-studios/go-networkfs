@@ -24,12 +24,16 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"errors"
 	"io"
 	"net"
 	"os"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/antimatter-studios/go-networkfs/pkg/api"
+	"github.com/antimatter-studios/goftp"
 )
 
 func requireEnv(t *testing.T) map[string]string {
@@ -165,4 +169,105 @@ func TestIntegrationServerOutlivesAbruptClients(t *testing.T) {
 		}
 	}
 	session(t, cfg, rounds+1)
+}
+
+// TestIntegrationListingAMissingDirectoryIsNotFound: vsftpd answers a LIST of
+// a directory that does not exist as it answers one of an empty directory,
+// with success and no entries (issue #271).
+func TestIntegrationListingAMissingDirectoryIsNotFound(t *testing.T) {
+	cfg := requireEnv(t)
+	ctx := context.Background()
+	d := &FTPDriver{}
+	if err := d.Mount(ctx, cfg); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = d.Unmount(ctx) })
+
+	base := "/gonfs-listing-" + time.Now().Format("150405.000000")
+	for _, dir := range []string{base, base + "/empty", base + "/.empty", base + "/empty dir"} {
+		if err := d.Mkdir(ctx, dir); err != nil {
+			t.Fatalf("Mkdir %s: %v", dir, err)
+		}
+		t.Cleanup(func() {
+			if err := d.Remove(ctx, dir); err != nil {
+				t.Errorf("Remove %s: %v", dir, err)
+			}
+		})
+	}
+
+	for name, list := range map[string]func(string) ([]api.FileInfo, error){
+		"ListDir": func(dir string) ([]api.FileInfo, error) { return d.ListDir(ctx, dir) },
+		"ListDirFunc": func(dir string) (entries []api.FileInfo, err error) {
+			err = d.ListDirFunc(ctx, dir, func(entry api.FileInfo) error {
+				entries = append(entries, entry)
+				return nil
+			})
+			return entries, err
+		},
+	} {
+		for _, dir := range []string{"/nope", "/no/such", "/.nope", "/empty/nope", "/empty/.nope", "/no such dir"} {
+			t.Run(name+" missing "+dir, func(t *testing.T) {
+				entries, err := list(base + dir)
+				if !errors.Is(err, api.ErrNotFound) || len(entries) != 0 {
+					t.Errorf("got %d entries, error %v; want none and api.ErrNotFound", len(entries), err)
+				}
+			})
+		}
+		for _, dir := range []string{"/empty", "/empty/", "/.empty", "/empty dir"} {
+			t.Run(name+" empty "+dir, func(t *testing.T) {
+				entries, err := list(base + dir)
+				if err != nil || len(entries) != 0 {
+					t.Errorf("got %d entries, error %v; want none and no error", len(entries), err)
+				}
+			})
+		}
+	}
+}
+
+// vsftpd lists a directory it may not read as empty too, and refuses to enter
+// it as it refuses a missing one. It exists, so it must not be called missing.
+func TestIntegrationListingAnUnreadableDirectoryIsNotNotFound(t *testing.T) {
+	cfg := requireEnv(t)
+	ctx := context.Background()
+	d := &FTPDriver{}
+	if err := d.Mount(ctx, cfg); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = d.Unmount(ctx) })
+
+	base := "/gonfs-unreadable-" + time.Now().Format("150405.000000")
+	for _, dir := range []string{base, base + "/locked", base + "/.locked"} {
+		if err := d.Mkdir(ctx, dir); err != nil {
+			t.Fatalf("Mkdir %s: %v", dir, err)
+		}
+		t.Cleanup(func() {
+			if err := d.Remove(ctx, dir); err != nil {
+				t.Errorf("Remove %s: %v", dir, err)
+			}
+		})
+	}
+	for _, dir := range []string{base + "/locked", base + "/.locked"} {
+		err := d.client.do(func(client *goftp.Client) error {
+			raw, err := client.OpenRawConn()
+			if err != nil {
+				return err
+			}
+			defer func() { _ = raw.Close() }()
+			code, msg, err := raw.SendCommand("SITE CHMOD 000 %s", dir)
+			if err == nil && code/100 != 2 {
+				t.Fatalf("SITE CHMOD %s: %d %s", dir, code, msg)
+			}
+			return err
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := d.ListDir(ctx, dir); errors.Is(err, api.ErrNotFound) {
+			t.Errorf("ListDir %s: %v, but it exists", dir, err)
+		}
+		err = d.ListDirFunc(ctx, dir, func(api.FileInfo) error { return nil })
+		if errors.Is(err, api.ErrNotFound) {
+			t.Errorf("ListDirFunc %s: %v, but it exists", dir, err)
+		}
+	}
 }
