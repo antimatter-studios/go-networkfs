@@ -31,7 +31,7 @@ coverage.html
 /build/cabi-cover/
 
 # Scratch: tmp/logs/<tier>.log (what a quiet test task writes and names) and
-# tmp/bin (the pinned golangci-lint and govulncheck `chore tools` installs).
+# tmp/bin (the golangci-lint and govulncheck `chore tools` installs).
 # Derived, per-machine, and `chore clean` removes it.
 /tmp/
 
