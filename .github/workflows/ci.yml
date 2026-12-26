@@ -386,19 +386,12 @@ jobs:
         id: golangci
         with:
           path: tmp/golangci-lint
-          key: ${{ runner.os }}-${{ runner.arch }}-golangci-lint-
+          key: ${{ runner.os }}-${{ runner.arch }}-golangci-lint-${{ hashFiles('tmp/golangci-lint/*') }}
           restore-keys: ${{ runner.os }}-${{ runner.arch }}-golangci-lint-
 
       # The newest golangci-lint; its version is in this step's output.
       - name: chore tools
         run: chore tools
-
-      # Saved once per release. A queue run never saves: no other run can read it.
-      - uses: actions/cache/save@v4
-        if: github.event_name != 'merge_group' && !endsWith(steps.golangci.outputs.cache-matched-key, hashFiles('tmp/golangci-lint/*'))
-        with:
-          path: tmp/golangci-lint
-          key: ${{ runner.os }}-${{ runner.arch }}-golangci-lint-${{ hashFiles('tmp/golangci-lint/*') }}
 
       # The pinned rust-fs-core beside this checkout.
       - name: chore siblings
@@ -507,6 +500,15 @@ jobs:
             ~/.cache/go-build
             ~/go/pkg/mod
           key: ${{ runner.os }}-${{ runner.arch }}-networkfs-checks-full-${{ hashFiles('go.mod', 'go.sum') }}
+
+      # Saved once per release, by a run of code (never a documentation-only
+      # one), after the checks it would hold. A queue run never saves: no other
+      # run can read it.
+      - uses: actions/cache/save@v4
+        if: github.event_name != 'merge_group' && needs.changes.outputs.code == 'true' && !endsWith(steps.golangci.outputs.cache-matched-key, hashFiles('tmp/golangci-lint/*'))
+        with:
+          path: tmp/golangci-lint
+          key: ${{ runner.os }}-${{ runner.arch }}-golangci-lint-${{ hashFiles('tmp/golangci-lint/*') }}
 
   integration-gate:
     needs: [run-pipeline, changes]
