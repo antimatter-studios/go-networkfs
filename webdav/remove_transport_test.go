@@ -3,6 +3,7 @@ package webdav
 import (
 	"context"
 	"errors"
+	"io"
 	"net/http/httptest"
 	"strings"
 	"syscall"
@@ -30,8 +31,12 @@ func TestRemoveCarriesTheConnectionFailure(t *testing.T) {
 			if err == nil {
 				t.Fatal("error = nil, want the connection failure")
 			}
-			if !errors.Is(err, syscall.ECONNREFUSED) {
-				t.Errorf("error %v (%T) does not carry the connection failure %v", err, err, syscall.ECONNREFUSED)
+			// Closing the test server may close a kept-alive connection under
+			// the client, which surfaces as EOF, or leave the listener gone,
+			// which surfaces as ECONNREFUSED. Either is the connection's own
+			// failure, and both must survive errors.Is.
+			if !errors.Is(err, syscall.ECONNREFUSED) && !errors.Is(err, io.EOF) {
+				t.Errorf("error %v (%T) does not carry the connection failure %v or %v", err, err, syscall.ECONNREFUSED, io.EOF)
 			}
 			if strings.Contains(err.Error(), "400") {
 				t.Errorf("error %v carries status 400, which no server sent", err)
