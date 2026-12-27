@@ -179,9 +179,16 @@ func (d *FTPDriver) mount(config map[string]string, log *oplog.Log) error {
 	if err != nil {
 		return classifyFTPConnectError(err, host, port, user)
 	}
-	if _, err := client.ReadDir(rootPath); err != nil {
+	entries, err := client.ReadDir(rootPath)
+	if err != nil {
 		_ = client.Close()
 		return classifyFTPPathError(err, rootPath)
+	}
+	// Some servers, vsftpd among them, list a root that does not exist as an
+	// empty one. After an empty listing, ask whether it is really there.
+	if len(entries) == 0 && client.missing(rootPath) {
+		_ = client.Close()
+		return fmt.Errorf("remote path %q does not exist: %w", rootPath, api.ErrNotFound)
 	}
 
 	d.mu.Lock()
