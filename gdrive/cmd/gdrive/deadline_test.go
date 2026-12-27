@@ -32,6 +32,7 @@ func TestCallsOnASilentServerReturn4AtTheirDeadline(t *testing.T) {
 	defer gdrive_free(path)
 	streamtest.Deadlines(t, h, path, gdrive_stat, gdrive_listdir, gdrive_openfile, gdrive_writefile,
 		gdrive_mkdir, gdrive_remove, gdrive_rename, gdrive_free)
+	streamtest.ThumbnailDeadline(t, h, path, gdrive_get_thumbnail, gdrive_free)
 	streamtest.Within(t, "unmount", 4, h.Stop, func() int { return int(gdrive_unmount(1)) })
 }
 

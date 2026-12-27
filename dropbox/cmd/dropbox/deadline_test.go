@@ -49,6 +49,7 @@ func TestCallsOnASilentServerReturn4AtTheirDeadline(t *testing.T) {
 	streamtest.Within(t, "checksum", 4, h.Stop, func() int { return int(dropbox_checksum(1, path, path, &out, &message)) })
 	dropbox_free(out)
 	dropbox_free(message)
+	streamtest.ThumbnailDeadline(t, h, path, dropbox_get_thumbnail, dropbox_free)
 	streamtest.Within(t, "unmount", 4, h.Stop, func() int { return int(dropbox_unmount(1)) })
 }
 

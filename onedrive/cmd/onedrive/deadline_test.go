@@ -32,6 +32,7 @@ func TestCallsOnASilentServerReturn4AtTheirDeadline(t *testing.T) {
 	defer onedrive_free(path)
 	streamtest.Deadlines(t, h, path, onedrive_stat, onedrive_listdir, onedrive_openfile, onedrive_writefile,
 		onedrive_mkdir, onedrive_remove, onedrive_rename, onedrive_free)
+	streamtest.ThumbnailDeadline(t, h, path, onedrive_get_thumbnail, onedrive_free)
 	streamtest.Within(t, "unmount", 4, h.Stop, func() int { return int(onedrive_unmount(1)) })
 }
 

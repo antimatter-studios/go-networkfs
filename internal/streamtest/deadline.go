@@ -200,3 +200,49 @@ func (d *LateMount) Mount(ctx context.Context, _ map[string]string) error {
 }
 
 func (d *LateMount) Unmount(context.Context) error { return nil }
+
+// SilentMount is a driver whose Mount waits until its context ends or Stop,
+// for a server that accepts the connection and never answers.
+type SilentMount struct {
+	api.Driver
+	stop chan struct{}
+	once sync.Once
+}
+
+// NewSilentMount returns a SilentMount stopped with the test.
+func NewSilentMount(t *testing.T) *SilentMount {
+	d := &SilentMount{stop: make(chan struct{})}
+	t.Cleanup(d.Stop)
+	return d
+}
+
+// Stop ends a Mount that has no deadline of its own.
+func (d *SilentMount) Stop() { d.once.Do(func() { close(d.stop) }) }
+
+func (d *SilentMount) Mount(ctx context.Context, _ map[string]string) error {
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-d.stop:
+		return io.ErrUnexpectedEOF
+	}
+}
+
+func (d *SilentMount) Unmount(context.Context) error { return nil }
+
+// ThumbnailDeadline checks a get_thumbnail export ends at the call's deadline.
+func ThumbnailDeadline[I ~int32, E, B any, R ~int32](
+	t *testing.T, h *Hung, path *E,
+	thumbnail func(I, *E, I, *B, **E) R, free func(*E),
+) {
+	t.Helper()
+	Within(t, "get_thumbnail", timedOut, h.Stop, func() int {
+		var out B
+		var message *E
+		rc := int(thumbnail(1, path, 64, &out, &message))
+		if message != nil {
+			free(message)
+		}
+		return rc
+	})
+}
