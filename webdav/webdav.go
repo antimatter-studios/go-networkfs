@@ -560,7 +560,11 @@ func (d *WebDAVDriver) remove(path string) (err error) {
 	client.SetInterceptor(func(_ string, request *http.Request) {
 		*request = *request.WithContext(ctx)
 	})
-	err = client.Remove(m.fullPath(path))
+	full := m.fullPath(path)
+	err = client.Remove(full)
+	if failure := recorder.failure(full); failure != nil {
+		return failure
+	}
 	if recorder.status == http.StatusNotFound {
 		return api.ErrNotFound
 	}
