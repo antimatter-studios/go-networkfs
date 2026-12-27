@@ -421,13 +421,13 @@ with `oauth_reauth_required: ...` from the next refresh on, until the host
 mounts again with a new token.
 
 **Rotation.** Microsoft returns a new refresh token with each refresh. The
-driver uses the newest one for the rest of the mount, but keeps it in memory
-only, and the host cannot read it back
-([#223](https://github.com/antimatter-studios/go-networkfs/issues/223)). The next
-mount starts from the token the host stored. That works because Microsoft [does
-not revoke a refresh token when it is used][ms-refresh], but the stored token
-still reaches the end of its own lifetime: 90 days for most accounts, and less
-for some. Plan for a new sign-in by then.
+driver uses the newest one for the rest of the mount and exposes it through
+`api.RefreshTokenProvider.RefreshToken` in Go, and through
+`networkfs_get_refresh_token` / `onedrive_get_refresh_token` on the C ABI while
+the mount is live. Store the returned token and mount again with it. That works
+because Microsoft [does not revoke a refresh token when it is used][ms-refresh],
+but the stored token still reaches the end of its own lifetime: 90 days for most
+accounts, and less for some. Plan for a new sign-in by then.
 
 A missing scope is not an expired token: Graph answers 403, which the driver
 returns as `api.ErrPermissionDenied`.
