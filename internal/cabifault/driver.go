@@ -44,10 +44,14 @@ func open(data string, end, closeErr error) (io.ReadCloser, error) {
 	return &reader{data: bytes.NewReader([]byte(data)), end: end, closeErr: closeErr}, nil
 }
 
-// Stat waits for its context to end, as on a server that never answers.
-func (d *Driver) Stat(ctx context.Context, _ string) (api.FileInfo, error) {
-	<-ctx.Done()
-	return api.FileInfo{}, ctx.Err()
+// Stat waits for its context to end on /hung, as on a server that never
+// answers, and fails at once for every other path.
+func (d *Driver) Stat(ctx context.Context, path string) (api.FileInfo, error) {
+	if path == "/hung" {
+		<-ctx.Done()
+		return api.FileInfo{}, ctx.Err()
+	}
+	return api.FileInfo{}, errLost
 }
 
 // OpenFile serves /whole and /empty; /cut-short and /broken fail after three
@@ -66,6 +70,11 @@ func (d *Driver) OpenFile(_ context.Context, path string) (io.ReadCloser, error)
 		return open(Contents, io.EOF, errLost)
 	}
 	return nil, api.ErrNotFound
+}
+
+// ListDir fails for every path.
+func (d *Driver) ListDir(context.Context, string) ([]api.FileInfo, error) {
+	return nil, errLost
 }
 
 type writer struct {

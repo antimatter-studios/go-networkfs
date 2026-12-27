@@ -103,8 +103,21 @@ func errorToC(err error) *C.char {
 	return C.CString(err.Error())
 }
 
+// setOutString hands s to the caller. A NULL out means the caller does not
+// want it: nothing is allocated, and the export's return code still stands.
 func setOutString(out **C.char, s string) {
+	if out == nil {
+		return
+	}
 	*out = C.CString(s)
+}
+
+// setOutJSON is setOutString for v as JSON.
+func setOutJSON(out **C.char, v interface{}) {
+	if out == nil {
+		return
+	}
+	*out = jsonToC(v)
 }
 
 func setOutBytes(outData **C.char, outLen *C.size_t, data []byte) {
@@ -206,7 +219,7 @@ func networkfs_stat(mountID C.int, path *C.char, outJSON **C.char) C.int {
 	if err != nil {
 		return contextStatus(err)
 	}
-	*outJSON = jsonToC(info)
+	setOutJSON(outJSON, info)
 	return 0
 }
 
@@ -224,7 +237,7 @@ func networkfs_listdir(mountID C.int, path *C.char, outJSON **C.char) C.int {
 	defer cancel()
 	entries, err := driver.ListDir(ctx, stringFromC(path))
 	if err != nil {
-		setOutString(outJSON, C.GoString(errorToC(err)))
+		setOutString(outJSON, err.Error())
 		return contextStatus(err)
 	}
 	// Empty directories: drivers that return a nil slice (OneDrive,
@@ -235,7 +248,7 @@ func networkfs_listdir(mountID C.int, path *C.char, outJSON **C.char) C.int {
 	if entries == nil {
 		entries = []api.FileInfo{}
 	}
-	*outJSON = jsonToC(entries)
+	setOutJSON(outJSON, entries)
 	return 0
 }
 
@@ -575,7 +588,7 @@ func networkfs_statfs(mountID C.int, path *C.char, outJSON **C.char) C.int {
 		}
 		return contextStatus(err)
 	}
-	*outJSON = jsonToC(info)
+	setOutJSON(outJSON, info)
 	return 0
 }
 
@@ -655,12 +668,19 @@ func networkfs_rename_over(mountID C.int, oldPath *C.char, newPath *C.char, outE
 }
 
 // Returns thumbnail bytes via out (caller must free out.data with
-// networkfs_free). On non-zero return, *outErr carries a
-// human-readable message (caller frees with networkfs_free).
+// networkfs_free). On non-zero return, out.data is NULL, out.len is 0 and
+// *outErr carries a human-readable message (caller frees with
+// networkfs_free). A NULL out returns 1 before any work is done.
 //
 //export networkfs_get_thumbnail
 func networkfs_get_thumbnail(mountID C.int, path *C.char, sizePx C.int,
 	out *C.ByteSlice, outErr **C.char) C.int {
+	if out == nil {
+		setOutString(outErr, "out is NULL")
+		return 1
+	}
+	out.data = nil
+	out.len = 0
 	driver, release, ok := manager.Acquire(int(mountID))
 	if !ok {
 		setOutString(outErr, "mount not found")
@@ -687,7 +707,7 @@ func networkfs_get_thumbnail(mountID C.int, path *C.char, sizePx C.int,
 //
 //export networkfs_drivers
 func networkfs_drivers(outJSON **C.char) C.int {
-	*outJSON = jsonToC(api.ListDriverTypes())
+	setOutJSON(outJSON, api.ListDriverTypes())
 	return 0
 }
 
@@ -711,7 +731,7 @@ func networkfs_drivers(outJSON **C.char) C.int {
 func networkfs_get_stats(mountID C.int32_t, outJSON **C.char) C.int {
 	stats := manager.Stats(int(mountID))
 	if stats == nil {
-		*outJSON = jsonToC(map[string]uint64{
+		setOutJSON(outJSON, map[string]uint64{
 			"bytes_read":    0,
 			"bytes_written": 0,
 			"ops_read":      0,
@@ -720,7 +740,7 @@ func networkfs_get_stats(mountID C.int32_t, outJSON **C.char) C.int {
 		return 0
 	}
 	br, bw, or, ow := stats.Snapshot()
-	*outJSON = jsonToC(map[string]uint64{
+	setOutJSON(outJSON, map[string]uint64{
 		"bytes_read":    br,
 		"bytes_written": bw,
 		"ops_read":      or,

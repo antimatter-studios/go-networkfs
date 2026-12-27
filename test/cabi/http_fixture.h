@@ -8,7 +8,8 @@
 // resources in memory.
 //
 // It speaks just enough of HTTP/1.1 and WebDAV for the driver: OPTIONS (the
-// mount's connection check), GET, PUT, MOVE (with Overwrite) and DELETE. Each
+// mount's connection check), GET, PUT, MOVE (with Overwrite) and DELETE. POST
+// serves a resource the way Dropbox's content routes do. Each
 // connection carries one request and is closed after the response, so no
 // keep-alive state exists to get wrong.
 //
@@ -201,6 +202,21 @@ static void fixture_serve(http_fixture *f, int fd) {
                              r->len);
             fixture_send(fd, hdr, (size_t)n);
             fixture_send(fd, r->body, r->truncated ? r->truncate_to : r->len);
+        }
+    } else if (strcmp(method, "POST") == 0) {
+        // Dropbox answers a content route with the bytes as the body and the
+        // result in a header; an empty object is a valid thumbnail result.
+        fixture_resource *r = fixture_find(f, path);
+        if (!r) {
+            fixture_status(fd, 404, "Not Found");
+        } else {
+            char hdr[256];
+            int n = snprintf(hdr, sizeof hdr,
+                             "HTTP/1.1 200 OK\r\nDropbox-API-Result: {}\r\nContent-Length: %zu\r\n"
+                             "Connection: close\r\n\r\n",
+                             r->len);
+            fixture_send(fd, hdr, (size_t)n);
+            fixture_send(fd, r->body, r->len);
         }
     } else if (strcmp(method, "PUT") == 0) {
         f->puts++;

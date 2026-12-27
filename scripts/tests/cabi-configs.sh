@@ -21,9 +21,9 @@
 # THIS GUARD NEEDS NO COMPILER AND NO SERVER. `cabi.sh configs` is the config
 # check with the building taken out precisely so it can be driven from here;
 # the floors are read out of the harness sources. What the numbers themselves
-# are worth was measured by running the harnesses both ways — 27 without a
-# config, 66 with, for a plain driver; 32 and 87 for SFTP; 71 and 157 for
-# WebDAV; 29 and 73 for S3; and 76 and 200 for the unified harness after its
+# are worth was measured by running the harnesses both ways — 30 without a
+# config, 71 with, for a plain driver; 38 and 97 for SFTP; 75 and 163 for
+# WebDAV; 32 and 79 for S3; and 95 and 221 for the unified harness after its
 # capability checks, four of each being the mount-with-secrets checks and the
 # rest the capability checks (#211) — and recorded beside them in the C.
 #
@@ -132,10 +132,10 @@ else fail "the plain driver harnesses share one mounted floor" "$mounted"; fi
 
 # The measured numbers, so a silent edit of either is a failure here and not
 # only in a job that needs six containers to run.
-if [ "$(printf '%s\n' $offline | sort -u)" = "27" ]; then ok
-else fail "the driver harnesses' offline floor is the measured 27" "$offline"; fi
-if [ "$(printf '%s\n' $mounted | sort -u)" = "66" ]; then ok
-else fail "the driver harnesses' mounted floor is the measured 66" "$mounted"; fi
+if [ "$(printf '%s\n' $offline | sort -u)" = "30" ]; then ok
+else fail "the driver harnesses' offline floor is the measured 30" "$offline"; fi
+if [ "$(printf '%s\n' $mounted | sort -u)" = "71" ]; then ok
+else fail "the driver harnesses' mounted floor is the measured 71" "$mounted"; fi
 
 # Each harness with tests of its own pins its own pair, measured the same way:
 # without and with its server. The unified harness links all eight drivers.
@@ -146,10 +146,10 @@ check_floors() { # HARNESS OFFLINE MOUNTED
     if [ "$(awk '/#define EXPECTED_CHECKS_MOUNTED/ {print $3}' "$h")" = "$3" ]; then ok
     else fail "$1's mounted floor is the measured $3" "$(grep EXPECTED_CHECKS_MOUNTED "$h")"; fi
 }
-check_floors test_webdav.c 71 157
-check_floors test_sftp.c 32 87
-check_floors test_s3.c 29 73
-check_floors test_networkfs.c 76 200
+check_floors test_webdav.c 75 163
+check_floors test_sftp.c 38 97
+check_floors test_s3.c 32 79
+check_floors test_networkfs.c 95 221
 
 # --- CI reaches the harnesses at all. --------------------------------------
 #
