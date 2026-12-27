@@ -281,6 +281,24 @@ func TestRemoveIssuesDelete(t *testing.T) {
 	}
 }
 
+// Remove of a directory deletes the folder and everything below it: Graph's
+// DELETE on a folder is recursive, so the driver sends the one DELETE and
+// does not refuse a folder that has children.
+func TestRemoveDeletesADirectoryTree(t *testing.T) {
+	g := newFakeGraph(t)
+	g.json("GET /v1.0/me/drive/root:/tree:/children", http.StatusOK,
+		`{"value":[{"name":"a.txt","file":{}}]}`)
+	g.json("DELETE /v1.0/me/drive/root:/tree", http.StatusNoContent, "")
+	d := mountFake(t, g)
+
+	if err := d.Remove(context.Background(), "/tree"); err != nil {
+		t.Fatalf("Remove(/tree): %v", err)
+	}
+	if g.find("DELETE", "/v1.0/me/drive/root:/tree") == nil {
+		t.Error("no delete request for the directory")
+	}
+}
+
 // A rename within one folder changes the name; a move also carries the new
 // parent. The single PATCH has to say the right thing in each case.
 func TestRenamePatchesNameAndParent(t *testing.T) {

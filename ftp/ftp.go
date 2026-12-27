@@ -716,7 +716,35 @@ func (d *FTPDriver) mkdir(path string) error {
 	})
 }
 
-// Remove deletes a file or directory
+// removeNode deletes absPath: a file directly, or a directory after deleting
+// everything inside it recursively. Delete and Rmdir are tried first so an
+// empty, hidden or unreadable directory needs no listing, as some servers
+// leave hidden names out of a listing.
+func removeNode(client *pool, absPath string) error {
+	if err := client.Delete(absPath); err == nil {
+		return nil
+	}
+	rmdirErr := client.Rmdir(absPath)
+	if rmdirErr == nil {
+		return nil
+	}
+	entries, err := client.ReadDir(absPath)
+	if err != nil {
+		return rmdirErr
+	}
+	for _, entry := range entries {
+		if entry.Name() == "." || entry.Name() == ".." {
+			continue
+		}
+		if err := removeNode(client, path.Join(absPath, entry.Name())); err != nil {
+			return err
+		}
+	}
+	return client.Rmdir(absPath)
+}
+
+// Remove deletes a file or a directory and, for a directory, everything
+// below it recursively.
 func (d *FTPDriver) remove(path string) error {
 	client, rootPath := d.current()
 	if client == nil {
@@ -724,18 +752,8 @@ func (d *FTPDriver) remove(path string) error {
 	}
 
 	absPath := rootPath + path
-
-	// Try to delete as file first
-	err := d.withReconnect("remove", client, func(client *pool) error {
-		return client.Delete(absPath)
-	})
-	if err == nil {
-		return nil
-	}
-
-	// If that fails, try to remove as directory
 	return d.withReconnect("remove", client, func(client *pool) error {
-		return client.Rmdir(absPath)
+		return removeNode(client, absPath)
 	})
 }
 

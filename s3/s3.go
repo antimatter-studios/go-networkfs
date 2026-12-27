@@ -506,10 +506,9 @@ func (d *S3Driver) mkdir(path string) error {
 	return mapError(err)
 }
 
-// Remove deletes a file or an (empty) directory. Directories are
-// recognised via the `path/` placeholder. Non-empty directories return
-// an error — matching POSIX rmdir semantics; callers that want rm -r
-// should list and delete recursively. A path with neither a file nor a
+// Remove deletes a file or a directory and, for a directory, everything
+// below it recursively. Directories are recognised via the `path/`
+// placeholder or by keys under `path/`. A path with neither a file nor a
 // directory returns api.ErrNotFound.
 func (d *S3Driver) remove(path string) error {
 	m, release := d.mounts.Acquire()
@@ -527,47 +526,43 @@ func (d *S3Driver) remove(path string) error {
 		return mapError(m.client.RemoveObject(oplog.Background("remove"), m.bucket, key, minio.RemoveObjectOptions{}))
 	}
 
-	// Directory: must be empty (ignoring its own placeholder).
+	// Directory: collect every key under its prefix, including its placeholder.
 	dirPrefix := key + "/"
 	ctx, cancel := context.WithCancel(oplog.Background("remove"))
 
-	hasChildren, hasPlaceholder := false, false
+	var keys []string
 	objects := m.client.ListObjects(ctx, m.bucket, minio.ListObjectsOptions{
 		Prefix:    dirPrefix,
 		Recursive: true,
-		MaxKeys:   2,
 	})
 	defer stopListing(cancel, objects)
 	for obj := range objects {
 		if obj.Err != nil {
 			return mapError(obj.Err)
 		}
-		if obj.Key == dirPrefix {
-			hasPlaceholder = true
-			continue
-		}
-		hasChildren = true
-		break
+		keys = append(keys, obj.Key)
 	}
-	if hasChildren {
-		return &api.DriverError{Code: 30, Message: "s3: directory not empty: " + p}
+	for _, k := range keys {
+		if err := m.client.RemoveObject(oplog.Background("remove"), m.bucket, k, minio.RemoveObjectOptions{}); err != nil {
+			return mapError(err)
+		}
+	}
+	if len(keys) > 0 {
+		return nil
 	}
 
 	// Nothing shows a directory, and S3 did not say the file is missing: it may
 	// still be there, so it must not be reported as removed.
-	if !hasPlaceholder && !isMissingKey(headErr) {
+	if !isMissingKey(headErr) {
 		return mapError(headErr)
 	}
 
+	// S3 answers the DELETE of a missing key with success, so the empty
+	// listing is what tells there was nothing to remove.
 	if err := m.client.RemoveObject(oplog.Background("remove"), m.bucket, dirPrefix, minio.RemoveObjectOptions{}); err != nil {
 		return mapError(err)
 	}
-	// S3 answers the DELETE of a missing key with success, so only the listing
-	// tells that there was nothing to remove.
-	if !hasPlaceholder {
-		return api.ErrNotFound
-	}
-	return nil
+	return api.ErrNotFound
 }
 
 // Rename moves/renames a file or directory. S3 has no native rename:

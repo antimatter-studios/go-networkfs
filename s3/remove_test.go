@@ -96,21 +96,20 @@ func TestSecondRemoveIsNotFound(t *testing.T) {
 	}
 }
 
-// A directory with contents exists, with a placeholder or without one: it is
-// refused as not empty, never reported as missing.
-func TestRemoveOfADirectoryWithContentsIsRefused(t *testing.T) {
+// A directory with contents exists, with a placeholder or without one: Remove
+// deletes the directory and its contents, never reporting it as missing.
+func TestRemoveDeletesADirectoryWithContents(t *testing.T) {
 	for name, keys := range map[string][]string{
 		"implicit":         {"dir/child"},
 		"with placeholder": {"dir/", "dir/child"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			d, left := mountHolding(t, keys...)
-			err := d.Remove(context.Background(), "/dir")
-			if err == nil || errors.Is(err, api.ErrNotFound) || !strings.Contains(err.Error(), "not empty") {
-				t.Errorf("Remove = %v, want a refusal of a directory that is not empty", err)
+			if err := d.Remove(context.Background(), "/dir"); err != nil {
+				t.Fatalf("Remove = %v, want the directory tree removed", err)
 			}
-			if got := left(); !slices.Equal(got, keys) {
-				t.Errorf("keys left = %q, want %q", got, keys)
+			if got := left(); len(got) != 0 {
+				t.Errorf("keys left = %q, want none", got)
 			}
 		})
 	}

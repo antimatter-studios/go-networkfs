@@ -68,12 +68,14 @@ signatures. Practical notes beyond the types:
   Buffering the whole payload in RAM is *not* acceptable.
 - **`OpenFile`** returns an `io.ReadCloser` — stream the response, don't
   `ReadAll` it into memory.
-- **`Remove`** deletes files or empty directories. Don't recurse. A path
-  that does not exist returns an error, never success, and that error
-  matches `ErrNotFound` where the driver can recognise it. Some servers
-  report success for deleting nothing (S3 answers 204), so the driver has
-  to find out itself. Callers that only want the path gone ignore
-  `ErrNotFound`.
+- **`Remove`** deletes a file, or a directory and everything below it
+  recursively. **Warning:** removing a directory is irreversible and takes
+  its whole subtree, as `rm -rf` does; callers that must not lose contents
+  check `Stat` or `ListDir` first. A path that does not exist returns an
+  error, never success, and that error matches `ErrNotFound` where the
+  driver can recognise it. Some servers report success for deleting
+  nothing (S3 answers 204), so the driver has to find out itself. Callers
+  that only want the path gone ignore `ErrNotFound`.
 - **Error mapping**: surface the sentinels from
   [`pkg/api/driver.go`](../pkg/api/driver.go) where recognisable
   (`ErrNotFound`, `ErrPermissionDenied`, etc.). Unknown errors pass

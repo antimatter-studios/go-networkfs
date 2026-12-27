@@ -462,6 +462,37 @@ func TestRemoveDeletesResolvedID(t *testing.T) {
 	t.Error("no delete of the resolved id")
 }
 
+// Remove of a directory deletes the folder and everything below it: Drive's
+// DELETE on a folder is recursive, so the driver sends the one DELETE and
+// does not refuse a folder that has children.
+func TestRemoveDeletesADirectoryTree(t *testing.T) {
+	f := newFakeDrive(t)
+	f.handle("GET /drive/v3/files", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		q := r.URL.Query().Get("q")
+		switch {
+		case strings.Contains(q, "name = 'tree'"):
+			_, _ = io.WriteString(w, filesResponse([3]string{"tree-id", "tree", folderMime}))
+		case strings.Contains(q, "in parents"):
+			_, _ = io.WriteString(w, filesResponse([3]string{"child-id", "a.txt", "text/plain"}))
+		default:
+			_, _ = io.WriteString(w, `{"files":[]}`)
+		}
+	})
+	f.json("DELETE /drive/v3/files/tree-id", http.StatusNoContent, "")
+	d := mountFake(t, f)
+
+	if err := d.Remove(context.Background(), "/tree"); err != nil {
+		t.Fatalf("Remove(/tree): %v", err)
+	}
+	for _, c := range f.calls {
+		if c.Method == "DELETE" && c.Path == "/drive/v3/files/tree-id" {
+			return
+		}
+	}
+	t.Error("no delete of the directory's resolved id")
+}
+
 func TestNotConnectedBeforeMount(t *testing.T) {
 	d := &GDriveDriver{}
 	if _, err := d.Stat(context.Background(), "/a"); err == nil {

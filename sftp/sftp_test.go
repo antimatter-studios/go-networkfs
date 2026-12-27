@@ -363,6 +363,37 @@ func TestIntegrationMkdirRenameStatDir(t *testing.T) {
 	}
 }
 
+// Remove of a directory deletes the directory and everything below it.
+func TestRemoveDeletesADirectoryTree(t *testing.T) {
+	srv := startSFTPServer(t)
+	d := mount(t, srv)
+
+	for _, dir := range []string{"/tree", "/tree/sub"} {
+		if err := d.Mkdir(context.Background(), dir); err != nil {
+			t.Fatalf("Mkdir(%q): %v", dir, err)
+		}
+	}
+	for path, body := range map[string]string{"/tree/a.txt": "a", "/tree/sub/b.txt": "b"} {
+		w, err := d.CreateFile(context.Background(), path)
+		if err != nil {
+			t.Fatalf("CreateFile(%q): %v", path, err)
+		}
+		if _, err := io.WriteString(w, body); err != nil {
+			t.Fatalf("write %q: %v", path, err)
+		}
+		if err := w.Close(); err != nil {
+			t.Fatalf("close %q: %v", path, err)
+		}
+	}
+
+	if err := d.Remove(context.Background(), "/tree"); err != nil {
+		t.Fatalf("Remove(/tree): %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(srv.rootDir, "tree")); !os.IsNotExist(err) {
+		t.Errorf("the directory tree is still there: %v", err)
+	}
+}
+
 func TestIntegrationStatMissing(t *testing.T) {
 	srv := startSFTPServer(t)
 	d := mount(t, srv)

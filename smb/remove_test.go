@@ -38,6 +38,28 @@ func TestIntegrationRemoveOfAMissingPathIsNotFound(t *testing.T) {
 	}
 }
 
+// Remove of a directory deletes the directory and everything below it.
+func TestIntegrationRemoveDeletesADirectoryTree(t *testing.T) {
+	d := mountIntegration(t)
+	tree := uniquePath(t) + "-tree"
+	for _, dir := range []string{tree, tree + "/sub"} {
+		if err := d.Mkdir(context.Background(), dir); err != nil {
+			t.Fatalf("Mkdir(%q): %v", dir, err)
+		}
+	}
+	createFile(t, d, tree+"/a.txt")
+	createFile(t, d, tree+"/sub/b.txt")
+
+	if err := d.Remove(context.Background(), tree); err != nil {
+		t.Fatalf("Remove(%q): %v", tree, err)
+	}
+	for _, path := range []string{tree, tree + "/a.txt", tree + "/sub/b.txt"} {
+		if _, err := d.Stat(context.Background(), path); err == nil {
+			t.Errorf("Stat(%q) after Remove succeeded", path)
+		}
+	}
+}
+
 func TestIntegrationSecondRemoveIsNotFound(t *testing.T) {
 	d := mountIntegration(t)
 	file, dir, full := uniquePath(t)+".txt", uniquePath(t)+"-dir", uniquePath(t)+"-full"
