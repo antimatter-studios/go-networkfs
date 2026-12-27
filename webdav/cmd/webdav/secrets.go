@@ -16,7 +16,6 @@ package main
 import "C"
 
 import (
-	"context"
 	"errors"
 	"fmt"
 	"unsafe"
@@ -99,7 +98,10 @@ func webdav_mount_secrets(mountID C.int, configJSON *C.char, keys **C.char, valu
 	if err != nil {
 		return secretsResult(outErr, err, -1)
 	}
+	deadlines.Configure(int(mountID), config)
 	defer secrets.Zero()
-	err = mounts.MountWithSecrets(context.Background(), int(mountID), webdav.DriverTypeID, config, secrets)
+	ctx, cancel := deadlines.Context(int(mountID))
+	defer cancel()
+	err = mounts.MountWithSecrets(ctx, int(mountID), webdav.DriverTypeID, config, secrets)
 	return secretsResult(outErr, err, 1)
 }
