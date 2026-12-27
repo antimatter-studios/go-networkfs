@@ -316,7 +316,7 @@ func (d *SFTPDriver) listdir(path string) ([]api.FileInfo, error) {
 	err := m.withReconnect("list_dir", func(client *sftp.Client) error {
 		files, err := client.ReadDir(absPath)
 		if err != nil {
-			return err
+			return notDirectory(err, absPath, path, client.Stat)
 		}
 
 		prefix := path

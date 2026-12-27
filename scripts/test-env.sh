@@ -199,12 +199,13 @@ GO_BUILD_CACHE="${GO_BUILD_CACHE:-go-networkfs-gobuild}"
 # SUITE_ENV_VARS is the list, so `servers.sh env` prints exactly this and a
 # guard (scripts/tests/suite-env.sh) can hold the two to each other.
 # shellcheck disable=SC2034  # read by servers.sh, which sources this file
-SUITE_ENV_VARS="SMB_HOST SMB_PORT SMB_SHARE SMB_USER SMB_PASS S3_ENDPOINT S3_BUCKET S3_SECURE S3_ACCESS_KEY S3_SECRET_KEY FTP_HOST FTP_PORT FTP_USER FTP_PASS WEBDAV_URL WEBDAV_DIGEST_URL WEBDAV_SABRE_URL WEBDAV_LIGHTTPD_URL WEBDAV_LIGHTTPD_SESS_URL WEBDAV_LIGHTTPD_SHA256_URL WEBDAV_LIGHTTPD_SHA256_MD5_URL WEBDAV_PROXY_URL WEBDAV_PROXIED_DIGEST_URL WEBDAV_PROXIED_LIGHTTPD_SESS_URL WEBDAV_USER WEBDAV_PASS"
+SUITE_ENV_VARS="SMB_HOST SMB_PORT SMB_SHARE SMB_USER SMB_PASS S3_ENDPOINT S3_BUCKET S3_SECURE S3_ACCESS_KEY S3_SECRET_KEY FTP_HOST FTP_PORT FTP_USER FTP_PASS SFTP_HOST SFTP_PORT SFTP_USER SFTP_PASS WEBDAV_URL WEBDAV_DIGEST_URL WEBDAV_SABRE_URL WEBDAV_LIGHTTPD_URL WEBDAV_LIGHTTPD_SESS_URL WEBDAV_LIGHTTPD_SHA256_URL WEBDAV_LIGHTTPD_SHA256_MD5_URL WEBDAV_PROXY_URL WEBDAV_PROXIED_DIGEST_URL WEBDAV_PROXIED_LIGHTTPD_SESS_URL WEBDAV_USER WEBDAV_PASS"
 export_suite_env() {
     export SMB_HOST="$SMB_ADDR" SMB_PORT SMB_SHARE SMB_USER SMB_PASS
     export S3_ENDPOINT="$S3_ADDR:$S3_PORT" S3_BUCKET S3_SECURE=false
     export S3_ACCESS_KEY="$S3_KEY" S3_SECRET_KEY="$S3_SECRET"
     export FTP_HOST="$FTP_ADDR" FTP_PORT FTP_USER FTP_PASS
+    export SFTP_HOST="$SFTP_ADDR" SFTP_PORT SFTP_USER SFTP_PASS
     export WEBDAV_URL="http://$DAV_ADDR:$DAV_PORT" WEBDAV_USER="$DAV_USER" WEBDAV_PASS="$DAV_PASS"
     export WEBDAV_DIGEST_URL="http://$DAV_ADDR:$DAV_DIGEST_PORT"
     export WEBDAV_SABRE_URL="http://$DAV_SABRE_ADDR:$DAV_SABRE_PORT"
@@ -221,7 +222,7 @@ export_suite_env() {
 # Every driver whose integration tests are behind a build tag and need a
 # server. Without these tags most of each driver is never executed and the
 # default coverage number reports it as untested.
-INTEGRATION_TAGS="${INTEGRATION_TAGS:-smb_integration,s3_integration,ftp_integration,webdav_integration}"
+INTEGRATION_TAGS="${INTEGRATION_TAGS:-smb_integration,s3_integration,ftp_integration,sftp_integration,webdav_integration}"
 
 # The tags `chore vet` type-checks and the suite does NOT run with. Vetting
 # needs no server and no token, so a file behind one of these that does not
