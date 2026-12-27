@@ -16,9 +16,9 @@ licensed — see [LICENSE](LICENSE).
 | SMB | 3 | working | `hirochachacha/go-smb2` | SMB2/3, NTLMv2, optional `domain` field, opt-in SMB3 encryption (`smb_encrypt=required`) |
 | Dropbox | 4 | working | `dropbox-sdk-go-unofficial/v6` | OAuth2 (`app_key` + `refresh_token`, or legacy `access_token`); upload sessions above 150 MiB in 8 MiB chunks; thumbnails via `Thumbnailer` |
 | WebDAV | 5 | working | `studio-b12/gowebdav` | streaming uploads; `insecure` opt-in for self-signed |
-| Google Drive | 6 | working | stdlib (Drive v3 REST + OAuth2) | proactive + reactive (HTTP 401) token refresh |
+| Google Drive | 6 | working | stdlib (Drive v3 REST + OAuth2) | reactive (HTTP 401) token refresh |
 | S3 | 7 | working | `minio/minio-go/v7` | S3 + S3-compatible (MinIO, R2, Backblaze, etc.); `path_style`, `prefix`, `secure` knobs |
-| OneDrive | 8 | working | stdlib (Microsoft Graph v1.0 + OAuth2) | resumable upload sessions for large files; refresh-token rotation honoured |
+| OneDrive | 8 | working | stdlib (Microsoft Graph v1.0 + OAuth2) | refresh ahead of expiry and retry on 401; resumable upload sessions for large files; refresh-token rotation used during the mount |
 
 All drivers implement `Mount`, `Unmount`, `Stat`, `ListDir`, `OpenFile`,
 `CreateFile`, `Mkdir`, `Remove`, `Rename`. Optional capabilities:
@@ -115,12 +115,13 @@ Passed to `Mount` as `map[string]string` (Go) or a JSON object (C ABI).
   byte/op counters for the three socket-based drivers (FTP/SFTP/SMB).
   Wraps the raw TCP conn before any TLS or SSH layer, so byte counts
   match what an external network monitor would see.
-- HTTP token refresh built into `gdrive` and `onedrive`: proactive
-  refresh based on the `expires_in` window plus reactive retry on
-  401 with an in-flight body buffer so the retried request matches
-  the original.
+- HTTP token refresh built into `gdrive` and `onedrive`: both retry
+  once after a 401 with the request body rewound so the retried
+  request matches the original; `onedrive` also refreshes proactively
+  when less than 60 seconds remain on the access token.
 - Rotation-aware refresh tokens (OneDrive issues a new one per
-  refresh; the driver picks it up automatically).
+  refresh; the driver uses it for the rest of the mount, though the
+  host cannot read it back yet — see #223).
 
 **Driver-level:**
 - Streaming reads through `io.ReadCloser`, streaming writes through
@@ -816,20 +817,29 @@ declare a bridging header:
 
 ```go
 import (
+    "context"
+
+    "github.com/antimatter-studios/go-networkfs/ftp" // 1 = FTP
     "github.com/antimatter-studios/go-networkfs/pkg/api"
-    _ "github.com/antimatter-studios/go-networkfs/ftp" // Register driver
 )
 
-driver, _ := api.GetDriver(1) // 1 = FTP
-driver.Mount(context.Background(), map[string]string{
+driver, _ := api.GetDriver(ftp.DriverTypeID) // 1 = FTP
+ctx := context.Background()
+_ = driver.Mount(ctx, map[string]string{
     "host": "ftp.example.com",
     "user": "admin",
     "pass": "secret",
 })
+defer driver.Unmount(ctx)
 
-info, _ := driver.Stat(100, "/readme.txt")
-entries, _ := driver.ListDir(100, "/")
+info, _ := driver.Stat(ctx, "/readme.txt")
+entries, _ := driver.ListDir(ctx, "/")
+_, _ = info, entries
 ```
+
+The snippet is the compiled `ExampleDriver_embedding` in
+[pkg/api/example_test.go](pkg/api/example_test.go), so an interface change
+breaks the test before the README drifts.
 
 Three runnable examples under [examples/](examples) — `list`, `upload`,
 `walk`.
