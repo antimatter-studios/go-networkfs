@@ -214,6 +214,71 @@ func TestCheckTemporary(t *testing.T) {
 	}
 }
 
+// The owner's one decision: this job, these minutes, with the approved reason.
+func TestCheckOwnerDecision(t *testing.T) {
+	decided := func(change func(*budget)) budget {
+		entry := measured(97)
+		entry.Decision = &ownerDecision{Minutes: 10, Reason: decisionReason}
+		if change != nil {
+			change(&entry)
+		}
+		return entry
+	}
+	job := workflowJob{Timeout: 10, RunsOn: "any"}
+	for _, test := range []struct {
+		name          string
+		workflow, job string
+		given         workflowJob
+		entry         budget
+		invalid       bool
+	}{
+		{name: "the decided job", workflow: "ci.yml", job: "test-macos", given: job, entry: decided(nil)},
+		{name: "another job", workflow: "ci.yml", job: "lint", given: job, entry: decided(nil), invalid: true},
+		{name: "the temporary job", workflow: "ci.yml", job: "integration", given: job, entry: decided(nil), invalid: true},
+		{name: "another workflow", workflow: "fuzz.yml", job: "test-macos", given: job, entry: decided(nil), invalid: true},
+		{name: "a longer timeout", workflow: "ci.yml", job: "test-macos", given: workflowJob{Timeout: 11}, entry: decided(nil), invalid: true},
+		{name: "no timeout", workflow: "ci.yml", job: "test-macos", entry: decided(nil), invalid: true},
+		{name: "other minutes", workflow: "ci.yml", job: "test-macos", given: job, entry: decided(func(b *budget) { b.Decision.Minutes = 60 }), invalid: true},
+		{name: "another reason", workflow: "ci.yml", job: "test-macos", given: job, entry: decided(func(b *budget) { b.Decision.Reason = "x" }), invalid: true},
+		{name: "no reason", workflow: "ci.yml", job: "test-macos", given: job, entry: decided(func(b *budget) { b.Decision.Reason = " " }), invalid: true},
+		{name: "no measurements", workflow: "ci.yml", job: "test-macos", given: job, entry: decided(func(b *budget) { b.Samples = nil }), invalid: true},
+		{name: "provisional", workflow: "ci.yml", job: "test-macos", given: job, entry: decided(func(b *budget) { b.Samples = nil; b.Provisional = true }), invalid: true},
+		{name: "a gate", workflow: "ci.yml", job: "test-macos", given: job, entry: decided(func(b *budget) { b.Gate = true }), invalid: true},
+		{name: "on the gate's runner", workflow: "ci.yml", job: "test-macos", given: workflowJob{Timeout: 10, RunsOn: gateRunner}, entry: decided(nil), invalid: true},
+		{name: "reusable", workflow: "ci.yml", job: "test-macos", given: workflowJob{Timeout: 10, Uses: "./x.yml"}, entry: decided(nil), invalid: true},
+		{name: "both limits", workflow: "ci.yml", job: "test-macos", given: job, entry: decided(func(b *budget) {
+			b.Temporary = &temporary{Minutes: 15, Reason: temporaryReason, Remove: temporaryRemove}
+		}), invalid: true},
+		{name: "not marked", workflow: "ci.yml", job: "test-macos", given: job, entry: measured(97), invalid: true},
+		{name: "not marked, as measured", workflow: "ci.yml", job: "test-macos", given: workflowJob{Timeout: 5}, entry: measured(97)},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			if err := checkEntry(t.TempDir(), test.workflow, test.job, test.given, test.entry); (err != nil) != test.invalid {
+				t.Fatalf("checkEntry = %v; invalid=%v", err, test.invalid)
+			}
+		})
+	}
+}
+
+// This repository's evidence marks only the approved owner decision.
+func TestOnlyOneOwnerDecision(t *testing.T) {
+	content, err := os.ReadFile(filepath.Join("..", "..", ".github", "job-budgets.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	recorded, err := readEvidence(content)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for workflow, entries := range recorded.Workflows {
+		for job, entry := range entries {
+			if entry.Decision != nil && workflow+"/"+job != "ci.yml/test-macos" {
+				t.Errorf("%s/%s has an owner decision", workflow, job)
+			}
+		}
+	}
+}
+
 // This repository's evidence marks no other entry.
 func TestOnlyOneTemporaryEntry(t *testing.T) {
 	content, err := os.ReadFile(filepath.Join("..", "..", ".github", "job-budgets.json"))

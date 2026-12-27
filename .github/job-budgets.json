@@ -183,6 +183,10 @@
         }
       },
       "test-macos": {
+        "owner_decision": {
+          "minutes": 10,
+          "reason": "The owner's decision: the test (macos-latest) timeout is raised from 5 to 10 minutes."
+        },
         "samples": {
           "test (macos-latest)": [
             {

@@ -220,7 +220,7 @@ jobs:
     needs: [run-pipeline, changes, test-macos-gate]
     if: needs.run-pipeline.outputs.run == 'true' && needs.changes.outputs.code == 'true' && github.event_name != 'merge_group'
     runs-on: ${{ needs.test-macos-gate.outputs.runner }}
-    timeout-minutes: 5
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
 
