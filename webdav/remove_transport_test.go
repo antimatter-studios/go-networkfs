@@ -5,10 +5,10 @@ import (
 	"errors"
 	"io"
 	"net/http/httptest"
-	"strings"
 	"syscall"
 	"testing"
 
+	"github.com/studio-b12/gowebdav"
 	dav "golang.org/x/net/webdav"
 )
 
@@ -38,8 +38,9 @@ func TestRemoveCarriesTheConnectionFailure(t *testing.T) {
 			if !errors.Is(err, syscall.ECONNREFUSED) && !errors.Is(err, io.EOF) {
 				t.Errorf("error %v (%T) does not carry the connection failure %v or %v", err, err, syscall.ECONNREFUSED, io.EOF)
 			}
-			if strings.Contains(err.Error(), "400") {
-				t.Errorf("error %v carries status 400, which no server sent", err)
+			var status gowebdav.StatusError
+			if errors.As(err, &status) {
+				t.Errorf("error %v carries status %d, which no server sent", err, status.Status)
 			}
 		})
 	}
