@@ -22,10 +22,11 @@
 # check with the building taken out precisely so it can be driven from here;
 # the floors are read out of the harness sources. What the numbers themselves
 # are worth was measured by running the harnesses both ways — 30 without a
-# config, 71 with, for a plain driver; 38 and 97 for SFTP; 75 and 163 for
-# WebDAV; 32 and 79 for S3; and 95 and 221 for the unified harness after its
-# capability checks, four of each being the mount-with-secrets checks and the
-# rest the capability checks (#211) — and recorded beside them in the C.
+# config, 71 with, for a plain driver; 32 and 75 for OneDrive; 38 and 97 for
+# SFTP; 75 and 163 for WebDAV; 32 and 79 for S3; and 95 and 221 for the unified
+# harness after its capability checks, four of each being the mount-with-secrets
+# checks and the rest the capability checks (#211) — and recorded beside them
+# in the C.
 #
 # Quiet on success: this tier's output is budgeted, so a check that passes
 # prints nothing and only the last line says the file finished.
@@ -34,7 +35,7 @@ set -uo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 CABI="$ROOT/scripts/cabi.sh"
 
-EXPECTED_CHECKS=32
+EXPECTED_CHECKS=34
 checks=0
 fails=0
 
@@ -118,10 +119,11 @@ else fail "all nine harnesses were read" "found $harnesses"; fi
 # began as the same file and has since gained tests of its own, against an
 # in-process HTTP fixture (#64, #65, #66) and against the test server (#67), so
 # it carries its own pair below, as the unified harness does. SFTP also has
-# checks of its own for the symlink capability (#183).
+# checks of its own for the symlink capability (#183), and OneDrive for the
+# rotated refresh-token read-back (#223).
 offline=""; mounted=""
 for h in "$ROOT"/test/cabi/test_*.c; do
-    case "$(basename "$h")" in test_networkfs.c|test_webdav.c|test_sftp.c|test_s3.c) continue ;; esac
+    case "$(basename "$h")" in test_networkfs.c|test_webdav.c|test_sftp.c|test_s3.c|test_onedrive.c) continue ;; esac
     offline="$offline $(awk '/#define EXPECTED_CHECKS_OFFLINE/ {print $3}' "$h")"
     mounted="$mounted $(awk '/#define EXPECTED_CHECKS_MOUNTED/ {print $3}' "$h")"
 done
@@ -149,6 +151,7 @@ check_floors() { # HARNESS OFFLINE MOUNTED
 check_floors test_webdav.c 75 163
 check_floors test_sftp.c 38 97
 check_floors test_s3.c 32 79
+check_floors test_onedrive.c 32 75
 check_floors test_networkfs.c 95 221
 
 # --- CI reaches the harnesses at all. --------------------------------------
