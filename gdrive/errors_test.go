@@ -90,7 +90,14 @@ func failingRequests(t *testing.T, status int, body string, check func(t *testin
 		t.Run(name+"/request", func(t *testing.T) {
 			f := newFakeDrive(t)
 			f.handle("GET /drive/v3/files", func(w http.ResponseWriter, r *http.Request) {
-				if strings.Contains(r.URL.Query().Get("q"), "name = ") {
+				q := r.URL.Query().Get("q")
+				// Mkdir and Rename first check that the name they write is
+				// absent; every other lookup names an existing item.
+				if strings.Contains(q, "name = 'new'") || strings.Contains(q, "name = 'b.txt'") {
+					_, _ = io.WriteString(w, `{"files":[]}`)
+					return
+				}
+				if strings.Contains(q, "name = ") {
 					_, _ = io.WriteString(w, `{"files":[{"id":"id-a"}]}`)
 					return
 				}

@@ -585,7 +585,13 @@ func TestCreateFileUpdatesExistingFile(t *testing.T) {
 // Drive the parents to add and remove, since a file can have several.
 func TestRenameWithinFolderSendsNameOnly(t *testing.T) {
 	f := newFakeDrive(t)
-	f.json("GET /drive/v3/files", http.StatusOK, `{"files":[{"id":"id-x"}]}`)
+	f.handle("GET /drive/v3/files", func(w http.ResponseWriter, r *http.Request) {
+		if strings.Contains(r.URL.Query().Get("q"), "name = 'b.txt'") {
+			_, _ = io.WriteString(w, `{"files":[]}`)
+			return
+		}
+		_, _ = io.WriteString(w, `{"files":[{"id":"id-x"}]}`)
+	})
 	f.json("PATCH /drive/v3/files/id-x", http.StatusOK, `{"id":"id-x"}`)
 	d := mountFake(t, f)
 
@@ -617,6 +623,8 @@ func TestRenameAcrossFoldersMovesParents(t *testing.T) {
 			_, _ = io.WriteString(w, `{"files":[{"id":"id-from"}]}`)
 		case strings.Contains(q, "name = 'to'"):
 			_, _ = io.WriteString(w, `{"files":[{"id":"id-to"}]}`)
+		case strings.Contains(q, "'id-to' in parents") && strings.Contains(q, "name = 'a.txt'"):
+			_, _ = io.WriteString(w, `{"files":[]}`)
 		default:
 			_, _ = io.WriteString(w, `{"files":[{"id":"id-file"}]}`)
 		}
