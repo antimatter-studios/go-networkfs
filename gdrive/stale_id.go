@@ -1,8 +1,11 @@
 package gdrive
 
 import (
+	"context"
 	"errors"
+	"fmt"
 	"net/http"
+	"net/url"
 
 	"github.com/antimatter-studios/go-networkfs/pkg/fsutil"
 )
@@ -52,6 +55,43 @@ func (m *gdriveMount) anyCached(paths []string) bool {
 		}
 	}
 	return false
+}
+
+// cachedIDFits asks Drive whether id still names path under parentID. A file
+// can still answer for its ID after another client trashed, moved or renamed
+// it, so the location fields decide whether the cached ID may still be used.
+// A 404 means the ID is gone and does not fit either.
+func (m *gdriveMount) cachedIDFits(ctx context.Context, path, id, parentID string) (bool, error) {
+	meta, err := m.apiGET(ctx, fmt.Sprintf(
+		m.driveBase+"/files/%s?fields=trashed,name,parents", url.PathEscape(id)))
+	if err != nil {
+		if isNotFoundAnswer(err) {
+			return false, nil
+		}
+		return false, err
+	}
+	if trashed, _ := meta["trashed"].(bool); trashed {
+		return false, nil
+	}
+	if name, ok := meta["name"].(string); ok && name != "" {
+		_, want := splitParent(path)
+		if name != want {
+			return false, nil
+		}
+	}
+	if parents, ok := meta["parents"].([]interface{}); ok {
+		found := false
+		for _, parent := range parents {
+			if s, ok := parent.(string); ok && s == parentID {
+				found = true
+				break
+			}
+		}
+		if !found {
+			return false, nil
+		}
+	}
+	return true, nil
 }
 
 // withFolders returns path and every folder above it except the root, whose

@@ -195,7 +195,7 @@ func (m *gdriveMount) stat(opCtx context.Context, p string) (api.FileInfo, error
 	}
 
 	meta, err := m.apiGET(opCtx, fmt.Sprintf(
-		m.driveBase+"/files/%s?fields=name,mimeType,size,modifiedTime",
+		m.driveBase+"/files/%s?fields=name,mimeType,size,modifiedTime,trashed,parents",
 		driveID))
 	if err != nil {
 		return api.FileInfo{}, err
@@ -339,7 +339,7 @@ func (m *gdriveMount) openFile(opCtx context.Context, p string) (io.ReadCloser, 
 	}
 
 	meta, err := m.apiGET(opCtx, fmt.Sprintf(
-		m.driveBase+"/files/%s?fields=mimeType", driveID))
+		m.driveBase+"/files/%s?fields=mimeType,trashed,name,parents", driveID))
 	if err != nil {
 		return nil, err
 	}
@@ -378,7 +378,7 @@ func (m *gdriveMount) readAt(opCtx context.Context, p string, offset, length int
 	if err != nil {
 		return nil, err
 	}
-	meta, err := m.apiGET(opCtx, fmt.Sprintf(m.driveBase+"/files/%s?fields=mimeType,size", driveID))
+	meta, err := m.apiGET(opCtx, fmt.Sprintf(m.driveBase+"/files/%s?fields=mimeType,size,trashed,name,parents", driveID))
 	if err != nil {
 		return nil, err
 	}
@@ -548,7 +548,7 @@ func (m *gdriveMount) remove(opCtx context.Context, p string) error {
 		m.driveBase+"/files/%s", driveID)); err != nil {
 		return err
 	}
-	m.cacheDelete(p)
+	m.cacheDeleteTree(p)
 	return nil
 }
 
@@ -610,7 +610,8 @@ func (m *gdriveMount) rename(opCtx context.Context, op, np string) error {
 		return err
 	}
 
-	m.cacheDelete(op)
+	m.cacheDeleteTree(op)
+	m.cacheDeleteTree(np)
 	m.cachePut(np, driveID)
 	return nil
 }
@@ -644,7 +645,7 @@ func (m *gdriveMount) getThumbnail(opCtx context.Context, p string, sizePx int) 
 	}
 
 	meta, err := m.apiGET(opCtx, fmt.Sprintf(
-		m.driveBase+"/files/%s?fields=thumbnailLink,mimeType",
+		m.driveBase+"/files/%s?fields=thumbnailLink,mimeType,trashed,name,parents",
 		driveID))
 	if err != nil {
 		return nil, err
@@ -760,6 +761,28 @@ func (m *gdriveMount) cacheDelete(path string) {
 	m.cacheMu.Lock()
 	delete(m.pathCache, path)
 	m.cacheMu.Unlock()
+}
+
+// cacheDeleteTree drops path and every path below it, so renaming, removing or
+// replacing a folder cannot leave its old children resolved from the cache.
+func (m *gdriveMount) cacheDeleteTree(path string) {
+	p := fsutil.NormPath(path)
+	m.cacheMu.Lock()
+	defer m.cacheMu.Unlock()
+	if p == "/" {
+		for key := range m.pathCache {
+			if key != "/" && key != "" {
+				delete(m.pathCache, key)
+			}
+		}
+		return
+	}
+	prefix := p + "/"
+	for key := range m.pathCache {
+		if key == p || strings.HasPrefix(key, prefix) {
+			delete(m.pathCache, key)
+		}
+	}
 }
 
 func (m *gdriveMount) validateToken() error {
@@ -1143,9 +1166,6 @@ func (m *gdriveMount) resolvePath(ctx context.Context, path string) (string, err
 	if p == "/" || p == "" {
 		return "root", nil
 	}
-	if id, ok := m.cacheGet(p); ok {
-		return id, nil
-	}
 
 	components := strings.Split(strings.TrimPrefix(p, "/"), "/")
 	currentID := "root"
@@ -1154,8 +1174,15 @@ func (m *gdriveMount) resolvePath(ctx context.Context, path string) (string, err
 	for _, comp := range components {
 		builtPath += "/" + comp
 		if cached, ok := m.cacheGet(builtPath); ok {
-			currentID = cached
-			continue
+			fits, err := m.cachedIDFits(ctx, builtPath, cached, currentID)
+			if err != nil {
+				return "", err
+			}
+			if fits {
+				currentID = cached
+				continue
+			}
+			m.cacheDeleteTree(builtPath)
 		}
 
 		query := fmt.Sprintf("'%s' in parents and name = '%s' and trashed = false", currentID, queryEscaper.Replace(comp))
