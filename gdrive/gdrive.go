@@ -497,6 +497,15 @@ func (m *gdriveMount) mkdir(opCtx context.Context, p string) error {
 		return err
 	}
 
+	// Drive allows several folders of one name in a folder. Refuse a name
+	// that already exists instead of creating a second one, and refuse on a
+	// lookup that failed for any reason other than the name being absent.
+	if _, err := m.resolvePath(opCtx, p); err == nil {
+		return fmt.Errorf("%w: %s", api.ErrExists, p)
+	} else if !errors.Is(err, api.ErrNotFound) {
+		return err
+	}
+
 	body, _ := json.Marshal(map[string]interface{}{
 		"name":     name,
 		"mimeType": folderMime,
@@ -568,6 +577,18 @@ func (m *gdriveMount) rename(opCtx context.Context, op, np string) error {
 
 	oldParent, _ := splitParent(op)
 	newParent, newName := splitParent(np)
+
+	if op != np {
+		// Drive allows several items of one name in a folder. Refuse a
+		// rename onto an existing name instead of leaving two items with
+		// it. Removing the target first would lose it if the move failed,
+		// because Drive cannot replace atomically.
+		if _, err := m.resolvePath(opCtx, np); err == nil {
+			return fmt.Errorf("%w: %s", api.ErrExists, np)
+		} else if !errors.Is(err, api.ErrNotFound) {
+			return err
+		}
+	}
 
 	urlStr := fmt.Sprintf(m.driveBase+"/files/%s?fields=id", driveID)
 
