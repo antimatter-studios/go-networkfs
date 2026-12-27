@@ -271,3 +271,60 @@ func TestIntegrationListingAnUnreadableDirectoryIsNotNotFound(t *testing.T) {
 		}
 	}
 }
+
+// TestIntegrationMountRootMustExist: vsftpd answers a LIST of a directory
+// that does not exist as an empty listing with success, so Mount accepted a
+// root that was not there (issue #274). A root that exists and is empty must
+// still mount.
+func TestIntegrationMountRootMustExist(t *testing.T) {
+	cfg := requireEnv(t)
+	ctx := context.Background()
+
+	setup := &FTPDriver{}
+	if err := setup.Mount(ctx, cfg); err != nil {
+		t.Fatalf("Mount default root: %v", err)
+	}
+	t.Cleanup(func() { _ = setup.Unmount(ctx) })
+
+	base := "/gonfs-mount-root-" + time.Now().Format("150405.000000")
+	empty := base + "/empty"
+	for _, dir := range []string{base, empty} {
+		if err := setup.Mkdir(ctx, dir); err != nil {
+			t.Fatalf("Mkdir %s: %v", dir, err)
+		}
+	}
+	t.Cleanup(func() {
+		if err := setup.Remove(ctx, empty); err != nil {
+			t.Errorf("Remove %s: %v", empty, err)
+		}
+		if err := setup.Remove(ctx, base); err != nil {
+			t.Errorf("Remove %s: %v", base, err)
+		}
+	})
+
+	withRoot := func(root string) map[string]string {
+		c := make(map[string]string, len(cfg)+1)
+		for k, v := range cfg {
+			c[k] = v
+		}
+		c["root"] = root
+		return c
+	}
+
+	missingRoot := base + "/missing"
+	missing := &FTPDriver{}
+	err := missing.Mount(ctx, withRoot(missingRoot))
+	if err == nil {
+		_ = missing.Unmount(ctx)
+		t.Errorf("Mount root %q succeeded, want failure", missingRoot)
+	} else if !errors.Is(err, api.ErrNotFound) {
+		t.Errorf("Mount root %q: error %v does not match api.ErrNotFound", missingRoot, err)
+	}
+
+	emptyDriver := &FTPDriver{}
+	if err := emptyDriver.Mount(ctx, withRoot(empty)); err != nil {
+		t.Errorf("Mount existing empty root %q: %v", empty, err)
+	} else if err := emptyDriver.Unmount(ctx); err != nil {
+		t.Errorf("Unmount empty root %q: %v", empty, err)
+	}
+}
