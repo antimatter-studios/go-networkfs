@@ -94,10 +94,11 @@ type condition struct {
 // gowebdav also reduces some statuses to success -- DELETE's 404 among them
 // -- so the operation reads the status itself.
 type conditionalTransport struct {
-	base     http.RoundTripper
-	method   string
-	answered bool
-	status   int
+	base         http.RoundTripper
+	method       string
+	answered     bool
+	status       int
+	transportErr error
 }
 
 func (s *conditionalTransport) RoundTrip(request *http.Request) (*http.Response, error) {
@@ -109,12 +110,25 @@ func (s *conditionalTransport) RoundTrip(request *http.Request) (*http.Response,
 			s.method, s.status, request.Method, request.URL.Path)
 	}
 	response, err := s.base.RoundTrip(request)
+	if err != nil {
+		s.transportErr = err
+	}
 	if response != nil {
 		s.status = response.StatusCode
 		redirect := s.status >= 300 && s.status < 400
 		s.answered = s.status != http.StatusUnauthorized && !redirect
 	}
 	return response, err
+}
+
+// failure returns the connection's own error when the request never got an
+// answer. gowebdav replaces some of those errors with a synthetic status, so
+// an operation that wants the real cause must keep it here.
+func (s *conditionalTransport) failure(path string) error {
+	if s.transportErr == nil {
+		return nil
+	}
+	return fmt.Errorf("webdav: %s %s: %w", s.method, path, s.transportErr)
 }
 
 // conditionalClient returns a client for one conditional operation, which
@@ -368,6 +382,9 @@ func (d *WebDAVDriver) RemoveIfMatch(path, revision string) (err error) {
 	full := m.fullPath(path)
 	client, recorder := m.conditionalClient(http.MethodDelete, revision, condition{full, revision})
 	err = client.Remove(full)
+	if failure := recorder.failure(full); failure != nil {
+		return failure
+	}
 	return conditionResult(err, recorder, true)
 }
 
