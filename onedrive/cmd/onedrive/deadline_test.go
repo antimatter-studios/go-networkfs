@@ -50,3 +50,18 @@ func TestAMountPastItsDeadlineCannotReplaceALaterOne(t *testing.T) {
 		t.Error("the archive still uses the driver that a late mount can change")
 	}
 }
+
+// The deadline covers the contents of a file, not only opening it.
+func TestAFileWhoseServerStopsPartWayEndsAtItsDeadline(t *testing.T) {
+	config, path := stringToC(`{"deadline_ms":"100"}`), stringToC("/file")
+	defer onedrive_free(config)
+	defer onedrive_free(path)
+	streamtest.Contents(t, func(t *testing.T, stalled *streamtest.Stalled) {
+		real := driver
+		driver = stalled
+		t.Cleanup(func() { stalled.Stop(); mounts.DetachAll(); driver = real })
+		if got := onedrive_mount(1, config); got != 0 {
+			t.Fatalf("mount = %d, want 0", got)
+		}
+	}, path, onedrive_openfile, onedrive_writefile)
+}
