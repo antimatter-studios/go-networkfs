@@ -15,6 +15,7 @@ import (
 	"io"
 	"net"
 	"os"
+	"path"
 	"strconv"
 	"strings"
 	"sync"
@@ -410,7 +411,34 @@ func (d *SFTPDriver) mkdir(path string) error {
 	})
 }
 
-// Remove deletes a file or directory
+// removeNode deletes absPath: a file directly, or a directory after deleting
+// everything inside it recursively. Lstat is used so a symbolic link is
+// removed itself, never followed into its target.
+func removeNode(client *sftp.Client, absPath string) error {
+	fi, err := client.Lstat(absPath)
+	if err != nil {
+		return err
+	}
+	if !fi.IsDir() {
+		return client.Remove(absPath)
+	}
+	entries, err := client.ReadDir(absPath)
+	if err != nil {
+		return err
+	}
+	for _, entry := range entries {
+		if entry.Name() == "." || entry.Name() == ".." {
+			continue
+		}
+		if err := removeNode(client, path.Join(absPath, entry.Name())); err != nil {
+			return err
+		}
+	}
+	return client.RemoveDirectory(absPath)
+}
+
+// Remove deletes a file or a directory and, for a directory, everything
+// below it recursively.
 func (d *SFTPDriver) remove(path string) error {
 	m, release := d.mounts.Acquire()
 	if m == nil {
@@ -419,18 +447,8 @@ func (d *SFTPDriver) remove(path string) error {
 	defer release()
 
 	absPath := m.rootPath + path
-
-	// Try to delete as file first
-	err := m.withReconnect("remove", func(client *sftp.Client) error {
-		return client.Remove(absPath)
-	})
-	if err == nil {
-		return nil
-	}
-
-	// If that fails, try to remove as directory
 	return m.withReconnect("remove", func(client *sftp.Client) error {
-		return client.RemoveDirectory(absPath)
+		return removeNode(client, absPath)
 	})
 }
 
