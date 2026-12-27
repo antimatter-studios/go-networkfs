@@ -20,12 +20,13 @@ type driver struct {
 	MountTable bool
 
 	// Exports for the capabilities the driver implements.
-	Checksum    bool // _checksum
-	Symlinks    bool // _readlink, _symlink
-	StatFS      bool // _statfs
-	RenameOver  bool // _rename_over
-	Thumbnails  bool // _get_thumbnail
-	Conditional bool // the *_if exports and _same_revision
+	Checksum     bool // _checksum
+	Symlinks     bool // _readlink, _symlink
+	StatFS       bool // _statfs
+	RenameOver   bool // _rename_over
+	Thumbnails   bool // _get_thumbnail
+	RefreshToken bool // _get_refresh_token
+	Conditional  bool // the *_if exports and _same_revision
 }
 
 // NeedsErrors reports whether main.go tells one error from another.
@@ -83,9 +84,10 @@ var drivers = []driver{
 	},
 	{
 		Name: "onedrive", Title: "OneDrive", Type: "OneDriveDriver",
-		Config:      `{"client_id":"...","client_secret":"...","refresh_token":"..."}`,
-		ConfigNotes: []string{"client_secret may be empty for PKCE public clients."},
-		SecretKey:   "refresh_token",
-		Thumbnails:  true,
+		Config:       `{"client_id":"...","client_secret":"...","refresh_token":"..."}`,
+		ConfigNotes:  []string{"client_secret may be empty for PKCE public clients."},
+		SecretKey:    "refresh_token",
+		Thumbnails:   true,
+		RefreshToken: true,
 	},
 }

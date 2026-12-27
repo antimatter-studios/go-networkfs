@@ -85,7 +85,8 @@ func secretsResult(outErr **C.char, err error, failed C.int) C.int {
 // and only until this returns, whatever it returns; the caller then wipes the
 // values. The library wipes the byte buffers it copied them into, but not the
 // strings it hands to the protocol library, which live as long as the mount
-// or longer. No export returns a secret, in JSON or in a message of its own.
+// or longer. The mount exports return no secret in JSON or in a message of
+// their own; the explicit *_get_refresh_token export is the exception.
 //
 // Returns: 0 on success, 1 on mount failure, -1 on arguments that cannot be used.
 // If outErr is not NULL, a failure sets it to a message to free with

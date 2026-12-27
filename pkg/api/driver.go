@@ -80,6 +80,14 @@ type Thumbnailer interface {
 	GetThumbnail(ctx context.Context, path string, sizePx int) ([]byte, error)
 }
 
+// RefreshTokenProvider is an optional capability — drivers whose OAuth
+// provider rotates the refresh token during a mount implement this so the
+// host can store the newest one. RefreshToken returns the token currently
+// held, or empty when there is none or the driver has never been mounted.
+type RefreshTokenProvider interface {
+	RefreshToken() string
+}
+
 // DriverFactory creates new Driver instances
 type DriverFactory func() Driver
 

@@ -61,6 +61,35 @@ type OneDriveDriver struct {
 	// log is the current mount's (api.WithLogger).
 	log    atomic.Pointer[oplog.Log]
 	mounts mountslot.Slot[*onedriveMount]
+	// refreshToken is the newest refresh token of the current or last mount,
+	// so the host can read back a token Microsoft rotated.
+	refreshToken atomic.Pointer[refreshTokenCell]
+}
+
+// refreshTokenCell holds one session's refresh token, which Microsoft may
+// rotate on every refresh. The cell outlives the mount so a host can still
+// read the last rotated token after Unmount.
+type refreshTokenCell struct {
+	mu    sync.Mutex
+	token string
+}
+
+func (c *refreshTokenCell) get() string {
+	if c == nil {
+		return ""
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.token
+}
+
+func (c *refreshTokenCell) set(token string) {
+	if c == nil {
+		return
+	}
+	c.mu.Lock()
+	c.token = token
+	c.mu.Unlock()
 }
 
 // onedriveMount is one mount. A call reads the driver's current mount once and stays on
@@ -69,7 +98,7 @@ type onedriveMount struct {
 	log          *oplog.Log
 	clientID     string
 	clientSecret string
-	refreshToken string
+	refreshToken *refreshTokenCell
 
 	tokenMu     sync.Mutex
 	accessToken string
@@ -89,6 +118,14 @@ func (d *OneDriveDriver) Name() string { return "onedrive" }
 // Stats implements api.StatsProvider so the MountManager can hand
 // our transport counters back through the C ABI.
 func (d *OneDriveDriver) Stats() *api.MountStats { return d.mounts.Stats() }
+
+// RefreshToken implements api.RefreshTokenProvider: the newest refresh token
+// Microsoft issued for this driver's current or last mount, including one
+// rotated during the mount. It remains readable after Unmount so a host can
+// persist it and mount again with it.
+func (d *OneDriveDriver) RefreshToken() string {
+	return d.refreshToken.Load().get()
+}
 
 // base and tokenEndpoint return the endpoints this driver was mounted with,
 // falling back to the live service so a zero-value driver still builds sane
@@ -137,7 +174,7 @@ func (d *OneDriveDriver) mount(config map[string]string, log *oplog.Log) error {
 
 	next.clientID = config["client_id"]
 	next.clientSecret = config["client_secret"]
-	next.refreshToken = config["refresh_token"]
+	next.refreshToken = &refreshTokenCell{token: config["refresh_token"]}
 
 	stats := &api.MountStats{}
 	next.httpClient = api.WrapHTTPClient(&http.Client{Transport: next.pool, Timeout: 60 * time.Second}, stats)
@@ -154,6 +191,7 @@ func (d *OneDriveDriver) mount(config map[string]string, log *oplog.Log) error {
 	}
 	published = true
 	d.mounts.Replace(next, stats, nil, next.pool.Retire)
+	d.refreshToken.Store(next.refreshToken)
 	d.log.Store(log)
 	return nil
 }
@@ -823,9 +861,7 @@ func (m *onedriveMount) refresh(ctx context.Context) error {
 // requestToken gets a new access token. status is that of an answer that
 // refused one.
 func (m *onedriveMount) requestToken(ctx context.Context) (status int, err error) {
-	m.tokenMu.Lock()
-	refreshToken := m.refreshToken
-	m.tokenMu.Unlock()
+	refreshToken := m.refreshToken.get()
 	form := url.Values{
 		"grant_type":    {"refresh_token"},
 		"refresh_token": {refreshToken},
@@ -889,7 +925,7 @@ func (m *onedriveMount) requestToken(ctx context.Context) (status int, err error
 	}
 	// Microsoft may rotate the refresh token.
 	if result.RefreshToken != "" {
-		m.refreshToken = result.RefreshToken
+		m.refreshToken.set(result.RefreshToken)
 	}
 	m.tokenMu.Unlock()
 	return 0, nil

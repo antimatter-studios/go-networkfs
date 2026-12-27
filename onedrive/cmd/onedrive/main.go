@@ -341,6 +341,43 @@ func onedrive_get_thumbnail(mountID C.int, path *C.char, sizePx C.int, out *C.By
 	return 0
 }
 
+// Returns the current refresh token of this mount via outToken (caller must
+// free it with onedrive_free). Only drivers that implement
+// api.RefreshTokenProvider supply one; OneDrive rotates its refresh token
+// during a mount and does. On non-zero return *outToken is NULL and, if outErr
+// is not NULL, it receives a message to free with onedrive_free:
+//
+//	0  success
+//	1  mount not found, or outToken is NULL
+//	2  the driver does not provide a refresh token
+//
+//export onedrive_get_refresh_token
+func onedrive_get_refresh_token(mountID C.int, outToken **C.char, outErr **C.char) C.int {
+	if outErr != nil {
+		*outErr = nil
+	}
+	if outToken != nil {
+		*outToken = nil
+	}
+	if outToken == nil {
+		setOutString(outErr, "no token pointer")
+		return 1
+	}
+	driver, release, ok := mounts.Acquire(int(mountID))
+	if !ok {
+		setOutString(outErr, "mount not found")
+		return 1
+	}
+	defer release()
+	provider, ok := driver.(api.RefreshTokenProvider)
+	if !ok {
+		setOutString(outErr, "driver does not provide a refresh token")
+		return 2
+	}
+	*outToken = stringToC(provider.RefreshToken())
+	return 0
+}
+
 // Returns a JSON object with this mount's transport counters (caller must free
 // with onedrive_free):
 //

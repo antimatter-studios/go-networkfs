@@ -120,8 +120,9 @@ Passed to `Mount` as `map[string]string` (Go) or a JSON object (C ABI).
   request matches the original; `onedrive` also refreshes proactively
   when less than 60 seconds remain on the access token.
 - Rotation-aware refresh tokens (OneDrive issues a new one per
-  refresh; the driver uses it for the rest of the mount, though the
-  host cannot read it back yet — see #223).
+  refresh; the driver uses it for the rest of the mount and the host can
+  read the current one through `RefreshToken` / `networkfs_get_refresh_token`
+  and mount again with it — see #223).
 
 **Driver-level:**
 - Streaming reads through `io.ReadCloser`, streaming writes through
@@ -901,8 +902,9 @@ explicit_bzero(password, strlen(password));   /* memset_s or SecureZeroMemory el
 - It returns what `mount` returns, and `-1` also for unusable secrets: a
   missing array, key or value, an empty value, a key given twice or also
   present in the JSON.
-- No export returns a secret, and the library's own messages do not contain
-  one. A driver's message may name the user, or repeat what a server said.
+- These mount exports return no secret, and the library's own messages do not
+  contain one; the explicit `*_get_refresh_token` export is the exception. A
+  driver's message may name the user, or repeat what a server said.
 
 **What wiping does not cover.** `Zero` overwrites the secret's own bytes. The
 drivers' protocol libraries take Go strings, which cannot be overwritten, and
@@ -948,6 +950,7 @@ optional capabilities its driver implements, and only those:
 | `_readlink`, `_symlink`, `_statfs` | `sftp` |
 | `_rename_over` | `sftp`, `webdav` |
 | `_get_thumbnail` | `dropbox`, `gdrive`, `onedrive` |
+| `_get_refresh_token` | `onedrive` |
 | `_writefile_if` and the other conditional exports | `webdav` |
 
 Each has the signature of its `networkfs_*` counterpart below, and what it
@@ -982,6 +985,7 @@ int  networkfs_rename_over(int mount_id, const char* old_path, const char* new_p
 int  networkfs_get_thumbnail(int mount_id, const char* path, int size_px, ByteSlice* out,
                              char** out_err);
 int  networkfs_get_stats(int32_t mount_id, char** out_json);
+int  networkfs_get_refresh_token(int mount_id, char** out_refresh_token, char** out_err);
 int  networkfs_drivers(char** out_json);
 char* networkfs_version(void);
 void networkfs_free(char* ptr);
@@ -990,6 +994,12 @@ void networkfs_free(char* ptr);
 `networkfs_mount` return codes: `0` success, `1` unknown driver type,
 `2` mount failed, `-1` invalid JSON. `networkfs_get_stats` returns
 zero counters for drivers that don't implement `StatsProvider`.
+
+`networkfs_get_refresh_token` writes the provider's current refresh token to
+`*out_refresh_token` (free it with `networkfs_free`). It returns `0` success,
+`1` when the mount is missing or no token pointer was given, and `2` when the
+driver does not implement `RefreshTokenProvider` (only OneDrive does today).
+On failure `*out_refresh_token` is `NULL`.
 
 `networkfs_readlink` writes the target stored in the symbolic link at
 `path` to `*out_target` (free it with `networkfs_free`), and
