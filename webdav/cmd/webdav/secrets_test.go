@@ -17,3 +17,13 @@ func TestMountSecrets(t *testing.T) {
 	})
 	streamtest.MountSecrets(t, d, webdav_mount_secrets, stringToC, stringFromC, webdav_free)
 }
+
+func TestMountSecretsHonorsItsDeadline(t *testing.T) {
+	d := streamtest.NewSilentMount(t)
+	api.RegisterDriver(webdav.DriverTypeID, func() api.Driver { return d })
+	t.Cleanup(func() {
+		mounts.DetachAll()
+		api.RegisterDriver(webdav.DriverTypeID, func() api.Driver { return &webdav.WebDAVDriver{} })
+	})
+	streamtest.MountSecretsDeadline(t, d, webdav_mount_secrets, stringToC, webdav_free)
+}

@@ -12,3 +12,11 @@ func TestMountSecrets(t *testing.T) {
 	t.Cleanup(func() { mounts.DetachAll(); driver = real })
 	streamtest.MountSecrets(t, d, onedrive_mount_secrets, stringToC, stringFromC, onedrive_free)
 }
+
+func TestMountSecretsHonorsItsDeadline(t *testing.T) {
+	real := driver
+	d := streamtest.NewSilentMount(t)
+	driver = d
+	t.Cleanup(func() { mounts.DetachAll(); driver = real })
+	streamtest.MountSecretsDeadline(t, d, onedrive_mount_secrets, stringToC, onedrive_free)
+}

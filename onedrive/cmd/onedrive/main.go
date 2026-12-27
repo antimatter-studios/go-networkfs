@@ -302,8 +302,8 @@ func onedrive_rename(mountID C.int, oldPath *C.char, newPath *C.char) C.int {
 //	0  success
 //	1  unmounted ID, or a NULL out
 //	2  the driver does not support thumbnails
-//	3  failure: no thumbnail for path, a transport/server error, or a passed
-//	   deadline
+//	3  failure: no thumbnail for path, or a transport/server error
+//	4  the call's deadline passed
 //
 //export onedrive_get_thumbnail
 func onedrive_get_thumbnail(mountID C.int, path *C.char, sizePx C.int, out *C.ByteSlice, outErr **C.char) C.int {
@@ -332,6 +332,9 @@ func onedrive_get_thumbnail(mountID C.int, path *C.char, sizePx C.int, out *C.By
 	data, err := t.GetThumbnail(ctx, stringFromC(path), int(sizePx))
 	if err != nil {
 		setOutString(outErr, err.Error())
+		if api.IsContextError(err) {
+			return 4
+		}
 		return 3
 	}
 	setOutBytes(&out.data, &out.len, data)

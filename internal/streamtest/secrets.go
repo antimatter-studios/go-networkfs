@@ -131,3 +131,24 @@ func ForDriverType[I, D ~int32, E any, S ~uint64, R ~int32](
 		return export(id, D(driverType), config, keys, values, count, outErr)
 	}
 }
+
+// MountSecretsDeadline checks that a _mount_secrets export ends at deadline_ms
+// in its config when its driver's Mount does not answer. d is installed as
+// the archive's driver by the caller.
+func MountSecretsDeadline[I ~int32, E any, S ~uint64, R ~int32](
+	t *testing.T, d *SilentMount,
+	export func(id I, config *E, keys, values **E, count S, outErr **E) R,
+	toC func(string) *E, free func(*E),
+) {
+	t.Helper()
+	Within(t, "mount_secrets", 1, d.Stop, func() int {
+		config := toC(`{"deadline_ms":"100"}`)
+		defer free(config)
+		var err *E
+		rc := int(export(I(mountID), config, nil, nil, 0, &err))
+		if err != nil {
+			free(err)
+		}
+		return rc
+	})
+}
