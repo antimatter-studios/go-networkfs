@@ -27,6 +27,7 @@ type budget struct {
 	ReusableTimeoutMinutes int                 `json:"reusable_timeout_minutes,omitempty"`
 	Gate                   bool                `json:"gate,omitempty"`
 	Temporary              *temporary          `json:"temporary,omitempty"`
+	Decision               *ownerDecision      `json:"owner_decision,omitempty"`
 }
 
 // temporary is a limit above the measured one, until a whole run is measured: a job cut
@@ -37,7 +38,13 @@ type temporary struct {
 	Remove  string `json:"remove"`
 }
 
-// The only entry that may have one, and its minutes.
+// ownerDecision is a limit the owner has explicitly set above the measured budget.
+type ownerDecision struct {
+	Minutes int    `json:"minutes"`
+	Reason  string `json:"reason"`
+}
+
+// The only entry that may have a temporary limit, and its minutes.
 const (
 	temporaryWorkflow = "ci.yml"
 	temporaryJob      = "integration"
@@ -45,6 +52,15 @@ const (
 	// Word for word as approved: another text is another exception.
 	temporaryReason = "To measure one whole run on a busy homelab: runs 46964417627 and 46977819182 were healthy and were cut at 7 minutes, after 300 and 320 s of server start."
 	temporaryRemove = "When the integration job of a run of main, or of a pull request based on it, has concluded success on a homelab-linux-x64 runner after pull request 158 merged: the follow-up commit removes this entry and temporaryJob's exception in scripts/ci-job-budgets/main.go, and records that run's ID and seconds in the samples here and in approvedSamples."
+)
+
+// The one owner-decided limit above the measured budget.
+const (
+	decisionWorkflow = "ci.yml"
+	decisionJob      = "test-macos"
+	decisionMinutes  = 10
+	// Word for word as approved: another text is another decision.
+	decisionReason = "The owner's decision: the test (macos-latest) timeout is raised from 5 to 10 minutes."
 )
 
 // The reviewed measurements of that job, with the temporary limit and after it: retiring
@@ -133,11 +149,18 @@ func checkGate(job workflowJob, entry budget) error {
 	return nil
 }
 
-// checkEntry checks one job by its own name: only the one named job may be temporary.
+// checkEntry checks one job by its own name: only the one named job may be temporary,
+// and only the named owner decision may exceed the measured budget.
 func checkEntry(root, workflow, name string, job workflowJob, entry budget) error {
 	named := workflow == temporaryWorkflow && name == temporaryJob
 	if named && !reflect.DeepEqual(entry.Samples, approvedSamples) {
 		return fmt.Errorf("its measurements are not the reviewed ones in approvedSamples")
+	}
+	if entry.Temporary != nil && entry.Decision != nil {
+		return fmt.Errorf("a job has a temporary limit or an owner decision, not both")
+	}
+	if entry.Decision != nil {
+		return checkOwnerDecision(workflow, name, job, entry)
 	}
 	if entry.Temporary == nil {
 		return checkJob(root, job, entry)
@@ -157,6 +180,27 @@ func checkEntry(root, workflow, name string, job workflowJob, entry budget) erro
 	}
 	if entry.Temporary.Minutes != temporaryMinutes || job.Timeout != temporaryMinutes {
 		return fmt.Errorf("the temporary limit is %d minutes, in the workflow and in the evidence", temporaryMinutes)
+	}
+	return nil
+}
+
+// checkOwnerDecision checks the one limit the owner raised above its measured budget.
+func checkOwnerDecision(workflow, name string, job workflowJob, entry budget) error {
+	if workflow != decisionWorkflow || name != decisionJob {
+		return fmt.Errorf("only %s job %s may have an owner decision", decisionWorkflow, decisionJob)
+	}
+	if entry.Gate || entry.Provisional || entry.ReusableWorkflow != "" || entry.ReusableTimeoutMinutes != 0 ||
+		job.Uses != "" || job.RunsOn == gateRunner {
+		return fmt.Errorf("an owner decision is for an ordinary, measured job")
+	}
+	if _, err := minutes(entry); err != nil {
+		return err
+	}
+	if entry.Decision.Reason != decisionReason {
+		return fmt.Errorf("an owner decision gives its approved reason, word for word")
+	}
+	if entry.Decision.Minutes != decisionMinutes || job.Timeout != decisionMinutes {
+		return fmt.Errorf("the owner decision is %d minutes, in the workflow and in the evidence", decisionMinutes)
 	}
 	return nil
 }
