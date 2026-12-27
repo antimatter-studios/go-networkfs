@@ -37,8 +37,8 @@ static int checks = 0;
 // EQUALITY, NOT "AT LEAST". A check added without moving the number is an
 // unreviewed change to what this file claims to prove, and it is exactly as
 // interesting as one removed. Raise it in the same commit that adds the check.
-#define EXPECTED_CHECKS_OFFLINE 30
-#define EXPECTED_CHECKS_MOUNTED 71
+#define EXPECTED_CHECKS_OFFLINE 32
+#define EXPECTED_CHECKS_MOUNTED 73
 
 static void check(int cond, const char *what) {
     checks++;
@@ -133,6 +133,16 @@ static void test_null_out_pointers(void) {
 
 static const stream_abi streams_abi = NETWORKFS_STREAM_ABI(onedrive);
 
+static void test_get_refresh_token_unmounted(void) {
+    char *token = NULL;
+    char *err = NULL;
+    check(onedrive_get_refresh_token(99, &token, &err) == 1,
+          "get_refresh_token while unmounted fails");
+    check(token == NULL, "a failed get_refresh_token hands back no token");
+    if (token) onedrive_free(token);
+    if (err) onedrive_free(err);
+}
+
 // Mounted round trip.
 //
 // Everything above only reaches the failure paths. The success paths are where
@@ -165,6 +175,15 @@ static void test_mounted_round_trip(void) {
         return;
     }
     check(1, "mount against the test server");
+
+    char *token = NULL;
+    char *token_err = NULL;
+    check(onedrive_get_refresh_token(id, &token, &token_err) == 0,
+          "get_refresh_token succeeds");
+    check(token != NULL && strcmp(token, "r") == 0,
+          "get_refresh_token returns the mounted refresh token");
+    if (token) onedrive_free(token);
+    if (token_err) onedrive_free(token_err);
 
     const char *path = "/cabi-onedrive-roundtrip.txt";
     const char *payload = "written through the C ABI";
@@ -240,6 +259,7 @@ int main(void) {
     test_openfile_unmounted();
     test_writefile_unmounted();
     test_operations_unmounted();
+    test_get_refresh_token_unmounted();
     test_null_out_pointers();
     test_free_contract_under_repetition();
     stream_check_unmounted(&streams_abi, check);

@@ -704,3 +704,10 @@ func TestGetThumbnailNotConnected(t *testing.T) {
 		t.Fatalf("GetThumbnail unconnected: got %v, want ErrNotConnected", err)
 	}
 }
+
+func TestRefreshTokenOnUnmountedDriverIsEmpty(t *testing.T) {
+	var d OneDriveDriver
+	if got := d.RefreshToken(); got != "" {
+		t.Errorf("RefreshToken on an unmounted driver = %q, want empty", got)
+	}
+}

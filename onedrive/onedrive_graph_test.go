@@ -19,6 +19,8 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+
+	"github.com/antimatter-studios/go-networkfs/pkg/api"
 )
 
 // recordedRequest is one call the driver made.
@@ -508,5 +510,90 @@ func TestWriteAfterCloseFails(t *testing.T) {
 	}
 	if _, err := w.Write([]byte("late")); err == nil {
 		t.Error("write on a closed writer succeeded")
+	}
+}
+
+// Microsoft rotates the refresh token on every use. The host must be able
+// to read the newest one back and mount again with it rather than starting
+// from the token it first supplied.
+func TestARotatedRefreshTokenIsReadableAndMountsAgain(t *testing.T) {
+	g := newFakeGraph(t)
+	var submitted []string
+	minted := []string{"rtok-mid", "rtok-new", "rtok-final"}
+	g.handle("POST /token", func(w http.ResponseWriter, r *http.Request) {
+		if err := r.ParseForm(); err != nil {
+			t.Errorf("parse token form: %v", err)
+		}
+		submitted = append(submitted, r.PostForm.Get("refresh_token"))
+		if len(submitted) > len(minted) {
+			t.Errorf("token endpoint called %d times, want at most %d", len(submitted), len(minted))
+			http.Error(w, `{"error":"server_error"}`, http.StatusInternalServerError)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		fmt.Fprintf(w, `{"access_token":"tok-%d","refresh_token":%q,"expires_in":3600}`,
+			len(submitted), minted[len(submitted)-1])
+	})
+	gets := 0
+	g.handle("GET /v1.0/me/drive/root:/rotate.txt", func(w http.ResponseWriter, _ *http.Request) {
+		gets++
+		if gets == 1 {
+			http.Error(w, `{"error":{"code":"InvalidAuthenticationToken"}}`, http.StatusUnauthorized)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"name":"rotate.txt","size":1,"file":{}}`)
+	})
+
+	ctx := context.Background()
+	d := &OneDriveDriver{}
+	if err := d.Mount(ctx, map[string]string{
+		"client_id": "cid", "client_secret": "secret", "refresh_token": "rtok-old",
+		"api_base_url": g.server.URL,
+	}); err != nil {
+		t.Fatalf("mount: %v", err)
+	}
+	provider, ok := any(d).(api.RefreshTokenProvider)
+	if !ok {
+		t.Fatal("*OneDriveDriver does not implement api.RefreshTokenProvider")
+	}
+	if got := provider.RefreshToken(); got != "rtok-mid" {
+		t.Fatalf("refresh token after mount = %q, want rtok-mid", got)
+	}
+	if _, err := d.Stat(ctx, "/rotate.txt"); err != nil {
+		t.Fatalf("Stat after 401: %v", err)
+	}
+	if got := provider.RefreshToken(); got != "rtok-new" {
+		t.Fatalf("refresh token after rotation = %q, want rtok-new", got)
+	}
+	if err := d.Unmount(ctx); err != nil {
+		t.Fatalf("unmount: %v", err)
+	}
+	if got := provider.RefreshToken(); got != "rtok-new" {
+		t.Fatalf("refresh token after unmount = %q, want rtok-new", got)
+	}
+	rotated := provider.RefreshToken()
+
+	next := &OneDriveDriver{}
+	if err := next.Mount(ctx, map[string]string{
+		"client_id": "cid", "client_secret": "secret", "refresh_token": rotated,
+		"api_base_url": g.server.URL,
+	}); err != nil {
+		t.Fatalf("second mount with rotated token: %v", err)
+	}
+	t.Cleanup(func() { _ = next.Unmount(ctx) })
+	if nextProvider, ok := any(next).(api.RefreshTokenProvider); !ok {
+		t.Fatal("second driver does not implement api.RefreshTokenProvider")
+	} else if got := nextProvider.RefreshToken(); got != "rtok-final" {
+		t.Errorf("refresh token after second mount = %q, want rtok-final", got)
+	}
+	want := []string{"rtok-old", "rtok-mid", "rtok-new"}
+	if len(submitted) != len(want) {
+		t.Fatalf("token endpoint saw %v, want %v", submitted, want)
+	}
+	for i := range want {
+		if submitted[i] != want[i] {
+			t.Errorf("token request %d used refresh_token %q, want %q", i, submitted[i], want[i])
+		}
 	}
 }

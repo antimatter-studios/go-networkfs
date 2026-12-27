@@ -345,3 +345,85 @@ func TestChecksumOperationOnUnknownMount(t *testing.T) {
 		}
 	}
 }
+
+type refreshTokenDriver struct {
+	api.Driver
+	token string
+}
+
+func (d refreshTokenDriver) RefreshToken() string { return d.token }
+
+type plainEmbeddedDriver struct {
+	api.Driver
+}
+
+func TestGetRefreshTokenReturnsTheProvidersToken(t *testing.T) {
+	const id = 8811
+	manager.Attach(id, refreshTokenDriver{token: "rotated-token"})
+	t.Cleanup(manager.DetachAll)
+
+	token := stringToC("stale")
+	networkfs_free(token)
+	message := stringToC("stale")
+	networkfs_free(message)
+	if rc := networkfs_get_refresh_token(id, &token, &message); int(rc) != 0 {
+		t.Fatalf("get_refresh_token returned %d, want 0", int(rc))
+	}
+	if token == nil {
+		t.Fatal("get_refresh_token returned no token")
+	}
+	defer networkfs_free(token)
+	if got := stringFromC(token); got != "rotated-token" {
+		t.Errorf("token = %q, want rotated-token", got)
+	}
+	if message != nil {
+		defer networkfs_free(message)
+		t.Errorf("successful get_refresh_token wrote error %q", stringFromC(message))
+	}
+}
+
+func TestGetRefreshTokenOnUnknownMount(t *testing.T) {
+	const unknown = 4242
+	token := stringToC("stale")
+	networkfs_free(token)
+	message := stringToC("")
+	networkfs_free(message)
+	if rc := networkfs_get_refresh_token(unknown, &token, &message); int(rc) != 1 {
+		t.Errorf("get_refresh_token on unknown mount returned %d, want 1", int(rc))
+	}
+	if token != nil {
+		defer networkfs_free(token)
+		t.Error("failed get_refresh_token returned a token")
+	}
+	if message == nil {
+		t.Error("failed get_refresh_token wrote no error message")
+	} else {
+		defer networkfs_free(message)
+		if !strings.Contains(stringFromC(message), "mount not found") {
+			t.Errorf("message %q does not say the mount is missing", stringFromC(message))
+		}
+	}
+}
+
+func TestGetRefreshTokenWithoutCapability(t *testing.T) {
+	const id = 8812
+	manager.Attach(id, plainEmbeddedDriver{})
+	t.Cleanup(manager.DetachAll)
+
+	token := stringToC("stale")
+	networkfs_free(token)
+	message := stringToC("")
+	networkfs_free(message)
+	if rc := networkfs_get_refresh_token(id, &token, &message); int(rc) != 2 {
+		t.Errorf("get_refresh_token without a provider returned %d, want 2", int(rc))
+	}
+	if token != nil {
+		defer networkfs_free(token)
+		t.Error("get_refresh_token without a provider returned a token")
+	}
+	if message == nil {
+		t.Error("get_refresh_token without a provider wrote no error message")
+	} else {
+		defer networkfs_free(message)
+	}
+}

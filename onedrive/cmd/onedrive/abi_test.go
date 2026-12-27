@@ -209,3 +209,25 @@ func TestOperationsOnUnmountedDriver(t *testing.T) {
 		}
 	})
 }
+
+func TestRefreshTokenOnUnmountedDriver(t *testing.T) {
+	out := stringToC("sentinel")
+	onedrive_free(out)
+	out = nil
+	message := stringToC("")
+	onedrive_free(message)
+	message = nil
+
+	if rc := onedrive_get_refresh_token(99, &out, &message); int(rc) != 1 {
+		t.Errorf("get_refresh_token while unmounted returned %d, want 1", int(rc))
+	}
+	if out != nil {
+		onedrive_free(out)
+		t.Error("failed get_refresh_token returned a token")
+	}
+	if message == nil {
+		t.Error("failed get_refresh_token wrote no error message")
+	} else {
+		onedrive_free(message)
+	}
+}

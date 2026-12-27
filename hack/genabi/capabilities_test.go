@@ -35,17 +35,18 @@ var capabilities = map[string]struct {
 	iface   reflect.Type
 	exports []string
 }{
-	"Checksumer":        {reflect.TypeFor[api.Checksumer](), []string{"checksum"}},
-	"ConditionalDriver": {reflect.TypeFor[api.ConditionalDriver](), []string{"writefile_if", "remove_if", "rename_if", "same_revision", "open_write_if", "commit_if"}},
-	"DirStreamer":       {reflect.TypeFor[api.DirStreamer](), []string{"open_list", "list_next", "close_list"}},
-	"RangeReader":       {reflect.TypeFor[api.RangeReader](), []string{"read_at"}},
-	"Readlinker":        {reflect.TypeFor[api.Readlinker](), []string{"readlink"}},
-	"RenameOverer":      {reflect.TypeFor[api.RenameOverer](), []string{"rename_over"}},
-	"RevisionWriter":    {reflect.TypeFor[api.RevisionWriter](), []string{"writefile_if_revision"}},
-	"StatFSer":          {reflect.TypeFor[api.StatFSer](), []string{"statfs"}},
-	"StatsProvider":     {reflect.TypeFor[api.StatsProvider](), []string{"get_stats"}},
-	"Symlinker":         {reflect.TypeFor[api.Symlinker](), []string{"symlink"}},
-	"Thumbnailer":       {reflect.TypeFor[api.Thumbnailer](), []string{"get_thumbnail"}},
+	"Checksumer":           {reflect.TypeFor[api.Checksumer](), []string{"checksum"}},
+	"ConditionalDriver":    {reflect.TypeFor[api.ConditionalDriver](), []string{"writefile_if", "remove_if", "rename_if", "same_revision", "open_write_if", "commit_if"}},
+	"DirStreamer":          {reflect.TypeFor[api.DirStreamer](), []string{"open_list", "list_next", "close_list"}},
+	"RangeReader":          {reflect.TypeFor[api.RangeReader](), []string{"read_at"}},
+	"Readlinker":           {reflect.TypeFor[api.Readlinker](), []string{"readlink"}},
+	"RenameOverer":         {reflect.TypeFor[api.RenameOverer](), []string{"rename_over"}},
+	"RevisionWriter":       {reflect.TypeFor[api.RevisionWriter](), []string{"writefile_if_revision"}},
+	"StatFSer":             {reflect.TypeFor[api.StatFSer](), []string{"statfs"}},
+	"RefreshTokenProvider": {reflect.TypeFor[api.RefreshTokenProvider](), []string{"get_refresh_token"}},
+	"StatsProvider":        {reflect.TypeFor[api.StatsProvider](), []string{"get_stats"}},
+	"Symlinker":            {reflect.TypeFor[api.Symlinker](), []string{"symlink"}},
+	"Thumbnailer":          {reflect.TypeFor[api.Thumbnailer](), []string{"get_thumbnail"}},
 }
 
 // internalInterfaces are the interfaces of pkg/api no caller asks for by name.
