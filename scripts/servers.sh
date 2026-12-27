@@ -79,6 +79,20 @@ progress() {
     printf '%s %s\n' "$(date -u +%H:%M:%SZ)" "$*" >> "$SERVERS_PROGRESS_LOG"
 }
 
+# down_step NAME COMMAND...: one step of `down`, with its start and its seconds in
+# SERVERS_DOWN_LOG. The start is written first, so a stop that is killed leaves the
+# step it was in. Unset, or a file that cannot be written, changes nothing else.
+down_step() {
+    local name="$1" started=$SECONDS; shift
+    down_record "$name: start"
+    "$@"
+    down_record "$name: $((SECONDS - started))s"
+}
+down_record() {
+    [ -n "${SERVERS_DOWN_LOG:-}" ] || return 0
+    { printf '%s %s\n' "$(date -u +%H:%M:%SZ)" "$*" >> "$SERVERS_DOWN_LOG"; } 2>/dev/null || true
+}
+
 die() { echo "servers.sh: $*" >&2; exit 1; }
 
 # need_docker [SECONDS]: Docker answers, or the run ends with Docker's own error. It is
@@ -721,7 +735,7 @@ case "$cmd" in
         # Native first, and before the docker check: stopping a plain process
         # must work on a machine that has no daemon at all.
         for name in $names; do
-            case "$name" in s3-native) down_s3_native ;; mockapi-native) down_mockapi_native ;; esac
+            case "$name" in s3-native) down_step "$name" down_s3_native ;; mockapi-native) down_step "$name" down_mockapi_native ;; esac
         done
 
         # NOT need_docker: `down` is what a trap runs when something went
@@ -734,10 +748,10 @@ case "$cmd" in
         for name in $names; do
             case "$name" in *-native) ;; *) containers+=("$(container_of "$name")") ;; esac
         done
-        [ "${#containers[@]}" -eq 0 ] || docker rm -f "${containers[@]}" >/dev/null 2>&1 || true
+        [ "${#containers[@]}" -eq 0 ] || down_step "docker rm" docker rm -f "${containers[@]}" >/dev/null 2>&1 || true
         # The network belongs to the whole set, so it only goes when they all do.
         if [ $# -eq 0 ]; then
-            docker network rm "$TEST_NETWORK" >/dev/null 2>&1 || true
+            down_step "docker network rm" docker network rm "$TEST_NETWORK" >/dev/null 2>&1 || true
         fi
         ;;
 
