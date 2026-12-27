@@ -454,6 +454,74 @@ func TestIntegrationMkdirAndRename(t *testing.T) {
 	}
 }
 
+// strictRmd is RMD/XRMD as a server that refuses a non-empty directory
+// answers, unlike the embedded server's file driver which removes it whole.
+type strictRmd struct{}
+
+func (strictRmd) IsExtend() bool     { return false }
+func (strictRmd) RequireParam() bool { return true }
+func (strictRmd) RequireAuth() bool  { return true }
+
+func (strictRmd) Execute(sess *ftpserver.Session, param string) {
+	driver, ok := sess.Options().Driver.(*file.Driver)
+	if !ok {
+		sess.WriteMessage(451, "test server has no file driver")
+		return
+	}
+	full := filepath.Join(driver.RootPath, filepath.FromSlash(sess.BuildPath(param)))
+	entries, err := os.ReadDir(full)
+	if err != nil {
+		sess.WriteMessage(550, "Directory not found")
+		return
+	}
+	if len(entries) > 0 {
+		sess.WriteMessage(550, "Directory not empty")
+		return
+	}
+	if err := os.Remove(full); err != nil {
+		sess.WriteMessage(550, "Directory delete failed")
+		return
+	}
+	sess.WriteMessage(250, "Directory deleted")
+}
+
+// Remove of a directory deletes the directory and everything below it.
+func TestRemoveDeletesADirectoryTree(t *testing.T) {
+	commands := make(map[string]ftpserver.Command)
+	for name, command := range ftpserver.DefaultCommands() {
+		commands[name] = command
+	}
+	commands["RMD"] = strictRmd{}
+	commands["XRMD"] = strictRmd{}
+	ft := startFTPServerWith(t, commands)
+	d := mount(t, ft)
+
+	for _, dir := range []string{"/tree", "/tree/sub"} {
+		if err := d.Mkdir(context.Background(), dir); err != nil {
+			t.Fatalf("Mkdir(%q): %v", dir, err)
+		}
+	}
+	for path, body := range map[string]string{"/tree/a.txt": "a", "/tree/sub/b.txt": "b"} {
+		w, err := d.CreateFile(context.Background(), path)
+		if err != nil {
+			t.Fatalf("CreateFile(%q): %v", path, err)
+		}
+		if _, err := io.WriteString(w, body); err != nil {
+			t.Fatalf("write %q: %v", path, err)
+		}
+		if err := w.Close(); err != nil {
+			t.Fatalf("close %q: %v", path, err)
+		}
+	}
+
+	if err := d.Remove(context.Background(), "/tree"); err != nil {
+		t.Fatalf("Remove(/tree): %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(ft.rootDir, "tree")); !os.IsNotExist(err) {
+		t.Errorf("the directory tree is still there: %v", err)
+	}
+}
+
 func TestIntegrationStatDirectoryVsFile(t *testing.T) {
 	ft := startFTPServer(t)
 	d := mount(t, ft)

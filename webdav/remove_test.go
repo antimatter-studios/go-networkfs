@@ -29,6 +29,29 @@ func TestRemoveOfAMissingPathIsNotFound(t *testing.T) {
 	}
 }
 
+// Remove of a directory deletes the directory and everything below it.
+func TestRemoveDeletesADirectoryTree(t *testing.T) {
+	server := startSlashRedirectServer(t)
+	server.mkdirAll(t, "tree/sub")
+	if err := os.WriteFile(filepath.Join(server.root, "tree", "sub", "file.txt"), []byte("x"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(server.root, "kept"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	d := mount(t, server.URL)
+
+	if err := d.Remove(context.Background(), "/tree"); err != nil {
+		t.Fatalf("Remove(/tree): %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(server.root, "tree")); !os.IsNotExist(err) {
+		t.Errorf("the directory tree is still there: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(server.root, "kept")); err != nil {
+		t.Errorf("Remove touched /kept: %v", err)
+	}
+}
+
 func TestSecondRemoveIsNotFound(t *testing.T) {
 	server := startSlashRedirectServer(t)
 	server.mkdirAll(t, "dir")

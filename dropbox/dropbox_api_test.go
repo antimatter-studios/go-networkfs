@@ -209,6 +209,12 @@ func (f *fakeDropbox) deleteEntry(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	delete(f.files, p)
+	// Deleting a folder deletes everything under it.
+	for candidate := range f.files {
+		if strings.HasPrefix(candidate, p+"/") {
+			delete(f.files, candidate)
+		}
+	}
 
 	w.Header().Set("Content-Type", "application/json")
 	fmt.Fprintf(w, `{"metadata":%s}`, metaJSON(p, e))
@@ -700,6 +706,29 @@ func TestMkdirRemoveRename(t *testing.T) {
 	}
 	if _, ok := f.files["/moved"]; ok {
 		t.Error("Remove left the entry behind")
+	}
+}
+
+// Remove of a directory deletes the directory and everything below it.
+func TestRemoveDeletesADirectoryTree(t *testing.T) {
+	f := newFakeDropbox(t)
+	f.files["/tree"] = &entry{name: "tree", isDir: true}
+	f.files["/tree/a.txt"] = &entry{name: "a.txt", body: []byte("a")}
+	f.files["/tree/sub"] = &entry{name: "sub", isDir: true}
+	f.files["/tree/sub/b.txt"] = &entry{name: "b.txt", body: []byte("b")}
+	f.files["/kept.txt"] = &entry{name: "kept.txt", body: []byte("k")}
+	d := mountFake(t, f)
+
+	if err := d.Remove(context.Background(), "/tree"); err != nil {
+		t.Fatalf("Remove(/tree): %v", err)
+	}
+	for _, path := range []string{"/tree", "/tree/a.txt", "/tree/sub", "/tree/sub/b.txt"} {
+		if _, ok := f.files[path]; ok {
+			t.Errorf("%s is still there after Remove(/tree)", path)
+		}
+	}
+	if _, ok := f.files["/kept.txt"]; !ok {
+		t.Error("Remove(/tree) took /kept.txt")
 	}
 }
 
