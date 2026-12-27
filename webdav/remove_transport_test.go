@@ -32,11 +32,12 @@ func TestRemoveCarriesTheConnectionFailure(t *testing.T) {
 				t.Fatal("error = nil, want the connection failure")
 			}
 			// Closing the test server may close a kept-alive connection under
-			// the client, which surfaces as EOF, or leave the listener gone,
-			// which surfaces as ECONNREFUSED. Either is the connection's own
-			// failure, and both must survive errors.Is.
-			if !errors.Is(err, syscall.ECONNREFUSED) && !errors.Is(err, io.EOF) {
-				t.Errorf("error %v (%T) does not carry the connection failure %v or %v", err, err, syscall.ECONNREFUSED, io.EOF)
+			// the client, which surfaces as EOF, leave the listener gone,
+			// which surfaces as ECONNREFUSED, or send to a closed connection
+			// before the FIN is seen, which surfaces as ECONNRESET. Each is
+			// the connection's own failure and must survive errors.Is.
+			if !errors.Is(err, syscall.ECONNREFUSED) && !errors.Is(err, io.EOF) && !errors.Is(err, syscall.ECONNRESET) {
+				t.Errorf("error %v (%T) does not carry the connection failure %v, %v or %v", err, err, syscall.ECONNREFUSED, io.EOF, syscall.ECONNRESET)
 			}
 			var status gowebdav.StatusError
 			if errors.As(err, &status) {
