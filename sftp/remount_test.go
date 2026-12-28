@@ -14,7 +14,7 @@ func TestIntegrationRemount(t *testing.T) {
 		t.Fatal(err)
 	}
 	config := map[string]string{
-		"host": host, "port": port, "user": "test", "pass": "test", "root": server.rootDir,
+		"host": host, "port": port, "user": "test", "pass": "test", "root": server.rootDir, "insecure_host_key": "true",
 	}
 	t.Run("idle", func(t *testing.T) {
 		streamtest.RemountSession(t, &SFTPDriver{}, config, false)

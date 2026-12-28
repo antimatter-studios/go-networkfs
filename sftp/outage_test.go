@@ -15,6 +15,6 @@ func TestIntegrationOutage(t *testing.T) {
 		t.Fatal(err)
 	}
 	streamtest.Outage(t, func() api.Driver { return &SFTPDriver{} }, map[string]string{
-		"host": host, "port": port, "user": "test", "pass": "test", "root": server.rootDir,
+		"host": host, "port": port, "user": "test", "pass": "test", "root": server.rootDir, "insecure_host_key": "true",
 	})
 }

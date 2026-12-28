@@ -22,6 +22,7 @@ import (
 
 	"github.com/antimatter-studios/go-networkfs/internal/mountslot"
 	"github.com/antimatter-studios/go-networkfs/internal/oplog"
+	"github.com/antimatter-studios/go-networkfs/internal/pathconfine"
 	"github.com/antimatter-studios/go-networkfs/pkg/api"
 	smb2 "github.com/antimatter-studios/go-smb2-hirochachacha/v2"
 )
@@ -289,29 +290,41 @@ func (d *smbMount) withReconnect(name string, op func(*smb2.Share) error) error 
 
 // cleanPath strips the rootPath prefix semantics. SMB share paths are
 // relative to the share root and must not have a leading '/'. Empty
-// path maps to "." (the share root).
-func (d *smbMount) cleanPath(path string) string {
-	// Combine root and path, then normalize.
-	combined := d.rootPath
-	if !strings.HasSuffix(combined, "/") {
-		combined += "/"
+// path maps to "." (the share root). ".." never walks above the root.
+func (d *smbMount) cleanPath(requested string) string {
+	requested = strings.ReplaceAll(requested, "\\", "/")
+	root := strings.Trim(pathconfine.NormalizeRoot(d.rootPath), "/")
+	var parts []string
+	rootParts := 0
+	if root != "" && root != "." {
+		parts = append(parts, strings.Split(root, "/")...)
+		rootParts = len(parts)
 	}
-	if strings.HasPrefix(path, "/") {
-		combined += path[1:]
-	} else {
-		combined += path
+	for _, seg := range strings.Split(requested, "/") {
+		switch seg {
+		case "", ".":
+			continue
+		case "..":
+			if len(parts) > rootParts {
+				parts = parts[:len(parts)-1]
+			}
+		default:
+			parts = append(parts, seg)
+		}
 	}
-
-	// Strip leading slashes — SMB API wants relative paths.
-	for strings.HasPrefix(combined, "/") {
-		combined = combined[1:]
-	}
-
-	// Collapse empty to "."
-	if combined == "" {
+	if len(parts) == 0 {
 		return "."
 	}
-	return combined
+	return strings.Join(parts, "/")
+}
+
+// confinedPath rejects user paths that would leave the configured root.
+func (d *smbMount) confinedPath(requested string) (string, error) {
+	requested = strings.ReplaceAll(requested, "\\", "/")
+	if _, err := pathconfine.Confine(d.rootPath, requested); err != nil {
+		return "", err
+	}
+	return d.cleanPath(requested), nil
 }
 
 // Stat returns file/directory metadata.
@@ -323,9 +336,12 @@ func (d *SMBDriver) stat(path string) (api.FileInfo, error) {
 	defer release()
 
 	var info api.FileInfo
-	cp := m.cleanPath(path)
+	cp, err := m.confinedPath(path)
+	if err != nil {
+		return api.FileInfo{}, err
+	}
 
-	err := m.withReconnect("stat", func(client *smb2.Share) error {
+	err = m.withReconnect("stat", func(client *smb2.Share) error {
 		fi, err := client.Stat(cp)
 		if err != nil {
 			return err
@@ -352,10 +368,13 @@ func (d *SMBDriver) listdir(path string) ([]api.FileInfo, error) {
 	}
 	defer release()
 
-	cp := m.cleanPath(path)
+	cp, err := m.confinedPath(path)
+	if err != nil {
+		return nil, err
+	}
 	var result []api.FileInfo
 
-	err := m.withReconnect("list_dir", func(client *smb2.Share) error {
+	err = m.withReconnect("list_dir", func(client *smb2.Share) error {
 		files, err := client.ReadDir(cp)
 		if err != nil {
 			return err
@@ -406,11 +425,14 @@ func (d *SMBDriver) ListDirFunc(ctx context.Context, path string, yield func(api
 		return err
 	}
 
-	cp := m.cleanPath(path)
+	cp, err := m.confinedPath(path)
+	if err != nil {
+		return err
+	}
 	var dir *smb2.File
 	var batch []os.FileInfo
 	var end error
-	err := m.withReconnect("list_dir", func(client *smb2.Share) error {
+	err = m.withReconnect("list_dir", func(client *smb2.Share) error {
 		f, err := client.Open(cp)
 		if err != nil {
 			return err
@@ -472,10 +494,14 @@ func (d *SMBDriver) openfile(path string) (io.ReadCloser, error) {
 		return nil, api.ErrNotConnected
 	}
 
-	cp := m.cleanPath(path)
+	cp, err := m.confinedPath(path)
+	if err != nil {
+		release()
+		return nil, err
+	}
 	var file *smb2.File
 
-	err := m.withReconnect("open_file", func(client *smb2.Share) error {
+	err = m.withReconnect("open_file", func(client *smb2.Share) error {
 		f, err := client.Open(cp)
 		if err != nil {
 			return err
@@ -518,7 +544,11 @@ func (d *SMBDriver) createfile(path string) (io.WriteCloser, error) {
 		return nil, api.ErrNotConnected
 	}
 
-	cp := m.cleanPath(path)
+	cp, err := m.confinedPath(path)
+	if err != nil {
+		release()
+		return nil, err
+	}
 	if cp == "." {
 		release()
 		return nil, &api.DriverError{Code: 13, Message: "cannot write to root directory"}
@@ -526,7 +556,7 @@ func (d *SMBDriver) createfile(path string) (io.WriteCloser, error) {
 
 	var file *smb2.File
 
-	err := m.withReconnect("create_file", func(client *smb2.Share) error {
+	err = m.withReconnect("create_file", func(client *smb2.Share) error {
 		f, err := client.Create(cp)
 		if err != nil {
 			return err
@@ -550,7 +580,10 @@ func (d *SMBDriver) mkdir(path string) error {
 	}
 	defer release()
 
-	cp := m.cleanPath(path)
+	cp, err := m.confinedPath(path)
+	if err != nil {
+		return err
+	}
 	return m.withReconnect("mkdir", func(client *smb2.Share) error {
 		return client.Mkdir(cp, 0755)
 	})
@@ -565,7 +598,10 @@ func (d *SMBDriver) remove(path string) error {
 	}
 	defer release()
 
-	cp := m.cleanPath(path)
+	cp, err := m.confinedPath(path)
+	if err != nil {
+		return err
+	}
 	if cp == "." {
 		return &api.DriverError{Code: 13, Message: "cannot remove root directory"}
 	}
@@ -574,7 +610,7 @@ func (d *SMBDriver) remove(path string) error {
 	// out, and refused is set once the server has answered that it will not.
 	var lost error
 	refused := false
-	err := m.withReconnect("remove", func(client *smb2.Share) error {
+	err = m.withReconnect("remove", func(client *smb2.Share) error {
 		err := client.Remove(cp)
 		switch {
 		case err == nil:
@@ -611,8 +647,14 @@ func (d *SMBDriver) rename(oldPath, newPath string) error {
 	}
 	defer release()
 
-	absOld := m.cleanPath(oldPath)
-	absNew := m.cleanPath(newPath)
+	absOld, err := m.confinedPath(oldPath)
+	if err != nil {
+		return err
+	}
+	absNew, err := m.confinedPath(newPath)
+	if err != nil {
+		return err
+	}
 
 	return m.withReconnect("rename", func(client *smb2.Share) error {
 		return client.Rename(absOld, absNew)

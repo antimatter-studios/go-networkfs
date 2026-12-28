@@ -232,11 +232,12 @@ func mount(tb testing.TB, srv *testSFTP) *SFTPDriver {
 	}
 	d := &SFTPDriver{}
 	cfg := map[string]string{
-		"host": host,
-		"port": port,
-		"user": "test",
-		"pass": "test",
-		"root": srv.rootDir,
+		"host":              host,
+		"port":              port,
+		"user":              "test",
+		"pass":              "test",
+		"root":              srv.rootDir,
+		"insecure_host_key": "true",
 	}
 	if err := d.Mount(context.Background(), cfg); err != nil {
 		tb.Fatalf("mount: %v", err)
@@ -588,7 +589,7 @@ func TestIntegrationMountWithSecrets(t *testing.T) {
 	if err != nil {
 		t.Fatalf("split: %v", err)
 	}
-	config := map[string]string{"host": host, "port": port, "user": "test", "root": srv.rootDir}
+	config := map[string]string{"host": host, "port": port, "user": "test", "root": srv.rootDir, "insecure_host_key": "true"}
 	d := &SFTPDriver{}
 	if err := api.MountWithSecrets(context.Background(), d, config, api.Secrets{"pass": api.NewMemorySecret([]byte("wrong"))}); err == nil {
 		_ = d.Unmount(context.Background())

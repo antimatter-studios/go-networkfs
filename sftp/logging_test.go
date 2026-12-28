@@ -17,7 +17,7 @@ func statAfterDrop(t *testing.T, ctx context.Context, srv *testSFTP) {
 		t.Fatal(err)
 	}
 	d := &SFTPDriver{}
-	config := map[string]string{"host": host, "port": port, "user": "test", "pass": "test", "root": srv.rootDir}
+	config := map[string]string{"host": host, "port": port, "user": "test", "pass": "test", "root": srv.rootDir, "insecure_host_key": "true"}
 	if err := d.Mount(ctx, config); err != nil {
 		t.Fatalf("mount: %v", err)
 	}

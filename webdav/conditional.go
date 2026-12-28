@@ -256,14 +256,18 @@ func (d *WebDAVDriver) CreateFileIfMatch(path, revision string) (io.WriteCloser,
 			return nil, err
 		}
 	}
+	full, err := m.safeFullPath(path)
+	if err != nil {
+		return nil, err
+	}
 	// The upload stays with the mount it was begun on.
 	w := &webdavWriter{mount: m, path: path, upload: m.uploadIntoExistingDirectory}
 	w.commit = func(fullTemporary string) error {
 		uploaded := m.uploadRevision(fullTemporary)
-		if err := m.move(fullTemporary, m.fullPath(path), "", revision); err != nil {
+		if err := m.move(fullTemporary, full, "", revision); err != nil {
 			return err
 		}
-		w.revision = m.confirmRevision(m.fullPath(path), uploaded)
+		w.revision = m.confirmRevision(full, uploaded)
 		return nil
 	}
 	return w, nil
@@ -379,7 +383,10 @@ func (d *WebDAVDriver) RemoveIfMatch(path, revision string) (err error) {
 	if err := validRevision(revision); err != nil {
 		return err
 	}
-	full := m.fullPath(path)
+	full, err := m.safeFullPath(path)
+	if err != nil {
+		return err
+	}
 	client, recorder := m.conditionalClient(http.MethodDelete, revision, condition{full, revision})
 	err = client.Remove(full)
 	if failure := recorder.failure(full); failure != nil {
@@ -413,5 +420,13 @@ func (d *WebDAVDriver) RenameIfMatch(oldPath, newPath, oldRevision, newRevision 
 			return err
 		}
 	}
-	return m.move(m.fullPath(oldPath), m.fullPath(newPath), oldRevision, newRevision)
+	oldFull, err := m.safeFullPath(oldPath)
+	if err != nil {
+		return err
+	}
+	newFull, err := m.safeFullPath(newPath)
+	if err != nil {
+		return err
+	}
+	return m.move(oldFull, newFull, oldRevision, newRevision)
 }

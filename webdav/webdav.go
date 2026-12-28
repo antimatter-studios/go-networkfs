@@ -29,6 +29,7 @@ import (
 
 	"github.com/antimatter-studios/go-networkfs/internal/mountslot"
 	"github.com/antimatter-studios/go-networkfs/internal/oplog"
+	"github.com/antimatter-studios/go-networkfs/internal/pathconfine"
 	"github.com/antimatter-studios/go-networkfs/internal/uploadbuffer"
 	"github.com/antimatter-studios/go-networkfs/pkg/api"
 	"github.com/antimatter-studios/go-networkfs/pkg/fsutil"
@@ -306,6 +307,19 @@ func (m *webdavMount) fullPath(requested string) string {
 	return cleanPath + req
 }
 
+// safeFullPath validates that requested stays inside pathPrefix before
+// building the request path.
+func (m *webdavMount) safeFullPath(requested string) (string, error) {
+	root := m.pathPrefix
+	if root == "" {
+		root = "/"
+	}
+	if _, err := pathconfine.Confine(root, requested); err != nil {
+		return "", err
+	}
+	return m.fullPath(requested), nil
+}
+
 // Stat retrieves file/directory metadata.
 func (d *WebDAVDriver) stat(ctx context.Context, path string) (info api.FileInfo, err error) {
 	defer func() {
@@ -322,7 +336,11 @@ func (d *WebDAVDriver) stat(ctx context.Context, path string) (info api.FileInfo
 	}
 	defer release()
 
-	info, err = m.statContext(ctx, m.fullPath(path))
+	full, err := m.safeFullPath(path)
+	if err != nil {
+		return api.FileInfo{}, err
+	}
+	info, err = m.statContext(ctx, full)
 	if err != nil {
 		return api.FileInfo{}, err
 	}
@@ -372,7 +390,11 @@ func (d *WebDAVDriver) openfile(ctx context.Context, path string) (rc io.ReadClo
 	}
 	defer release()
 
-	stream, readErr := m.get(ctx, m.fullPath(path))
+	full, err := m.safeFullPath(path)
+	if err != nil {
+		return nil, err
+	}
+	stream, readErr := m.get(ctx, full)
 	if readErr != nil {
 		return nil, readErr
 	}
@@ -393,7 +415,11 @@ func (d *WebDAVDriver) readAt(ctx context.Context, path string, offset, length i
 		return nil, api.ErrNotConnected
 	}
 	defer release()
-	return m.getRange(ctx, m.fullPath(path), offset, length)
+	full, err := m.safeFullPath(path)
+	if err != nil {
+		return nil, err
+	}
+	return m.getRange(ctx, full, offset, length)
 }
 
 // ReadAt implements api.RangeReader with a Range header.
@@ -464,7 +490,10 @@ func (w *webdavWriter) save(data *io.SectionReader) error {
 	}
 
 	temporary := path.Join(path.Dir(w.path), ".networkfs-upload-"+rand.Text())
-	fullTemporary := w.mount.fullPath(temporary)
+	fullTemporary, err := w.mount.safeFullPath(temporary)
+	if err != nil {
+		return err
+	}
 	// A failed PUT can still leave part of the upload behind, so both a
 	// failed PUT and a failed MOVE remove this save's temporary resource.
 	// The target itself is never removed.
@@ -497,10 +526,14 @@ func (d *WebDAVDriver) createfile(path string) (io.WriteCloser, error) {
 		return nil, api.ErrNotConnected
 	}
 	defer release()
+	full, err := m.safeFullPath(path)
+	if err != nil {
+		return nil, err
+	}
 	// The upload stays with the mount it was begun on.
 	w := &webdavWriter{mount: m, path: path}
 	w.commit = func(fullTemporary string) error {
-		return m.rename("create_file", fullTemporary, m.fullPath(path))
+		return m.rename("create_file", fullTemporary, full)
 	}
 	return w, nil
 }
@@ -519,7 +552,10 @@ func (d *WebDAVDriver) mkdir(path string) (err error) {
 		return api.ErrNotConnected
 	}
 	defer release()
-	full := m.fullPath(path)
+	full, err := m.safeFullPath(path)
+	if err != nil {
+		return err
+	}
 	if err := m.client.Mkdir(full, 0755); err != nil {
 		return err
 	}
@@ -560,7 +596,10 @@ func (d *WebDAVDriver) remove(path string) (err error) {
 	client.SetInterceptor(func(_ string, request *http.Request) {
 		*request = *request.WithContext(ctx)
 	})
-	full := m.fullPath(path)
+	full, err := m.safeFullPath(path)
+	if err != nil {
+		return err
+	}
 	err = client.Remove(full)
 	if failure := recorder.failure(full); failure != nil {
 		return failure
@@ -585,7 +624,15 @@ func (d *WebDAVDriver) rename(op, oldPath, newPath string) (err error) {
 		return api.ErrNotConnected
 	}
 	defer release()
-	return m.rename(op, m.fullPath(oldPath), m.fullPath(newPath))
+	oldFull, err := m.safeFullPath(oldPath)
+	if err != nil {
+		return err
+	}
+	newFull, err := m.safeFullPath(newPath)
+	if err != nil {
+		return err
+	}
+	return m.rename(op, oldFull, newFull)
 }
 
 // Context-aware api.Driver methods; each delegates the blocking call and
