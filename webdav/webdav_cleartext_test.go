@@ -17,7 +17,7 @@ func TestHostPortConfigDefaultsToHTTPSAndOptsIntoCleartextExplicitly(t *testing.
 		config map[string]string
 		want   string
 	}{
-		{"port 80 defaults to https", map[string]string{"host": "dav.example", "port": "80"}, "https://dav.example"},
+		{"port 80 defaults to https", map[string]string{"host": "dav.example", "port": "80"}, "https://dav.example:80"},
 		{"port 8080 defaults to https", map[string]string{"host": "dav.example", "port": "8080"}, "https://dav.example:8080"},
 		{"port 443 defaults to https", map[string]string{"host": "dav.example", "port": "443"}, "https://dav.example"},
 		{"explicit http scheme on port 80", map[string]string{"host": "dav.example", "port": "80", "scheme": "http"}, "http://dav.example"},
