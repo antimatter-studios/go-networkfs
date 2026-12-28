@@ -28,6 +28,7 @@ import (
 	"github.com/antimatter-studios/go-networkfs/internal/mountslot"
 	"github.com/antimatter-studios/go-networkfs/internal/oplog"
 	"github.com/antimatter-studios/go-networkfs/internal/uploadbuffer"
+	"github.com/antimatter-studios/go-networkfs/internal/urlguard"
 	"github.com/antimatter-studios/go-networkfs/pkg/api"
 	"github.com/antimatter-studios/go-networkfs/pkg/fsutil"
 )
@@ -50,6 +51,13 @@ var (
 	uploadBase   = "https://www.googleapis.com/upload/drive/v3"
 	tokenInfoURL = "https://www.googleapis.com/oauth2/v1/tokeninfo"
 	tokenURL     = "https://oauth2.googleapis.com/token"
+)
+
+// Response-supplied thumbnail links are only fetched from Google-owned
+// hosts, besides the mount's own configured origin.
+var (
+	thumbnailHosts      = []string{"drive.google.com", "docs.google.com", "www.googleapis.com"}
+	thumbnailSubdomains = []string{"googleusercontent.com"}
 )
 
 // GDriveDriver implements the Driver interface for Google Drive.
@@ -656,6 +664,15 @@ func (m *gdriveMount) getThumbnail(opCtx context.Context, p string, sizePx int) 
 	}
 
 	thumbURL := rewriteThumbnailSize(link, thumbnailBucket(sizePx))
+	base, _ := url.Parse(m.driveBase)
+	thumbURL, err = urlguard.Policy{
+		Base:       base,
+		Hosts:      thumbnailHosts,
+		Subdomains: thumbnailSubdomains,
+	}.Resolve(thumbURL)
+	if err != nil {
+		return nil, fmt.Errorf("gdrive: unsafe thumbnail URL: %w", err)
+	}
 
 	// CDN URL is pre-signed; no Authorization header. Use the wrapped
 	// httpClient so bytes count toward per-mount stats.

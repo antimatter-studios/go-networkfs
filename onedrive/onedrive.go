@@ -38,6 +38,7 @@ import (
 	"github.com/antimatter-studios/go-networkfs/internal/bodylimit"
 	"github.com/antimatter-studios/go-networkfs/internal/mountslot"
 	"github.com/antimatter-studios/go-networkfs/internal/oplog"
+	"github.com/antimatter-studios/go-networkfs/internal/urlguard"
 	"github.com/antimatter-studios/go-networkfs/pkg/api"
 )
 
@@ -55,6 +56,16 @@ const (
 	uploadMemCap = 4 * 1024 * 1024  // fits Graph's "small upload" ceiling
 	chunkSize    = 10 * 1024 * 1024 // multiple of 320 KiB, well under 60 MiB cap
 	maxRetries   = 3
+)
+
+// Response-supplied URLs are only followed on these Microsoft-owned hosts,
+// besides the mount's own configured origin. Graph pagination links carry the
+// Bearer token, so they are limited to the Graph hosts; upload sessions and
+// thumbnail links are served from the OneDrive/SharePoint storage hosts.
+var (
+	graphAPIHosts      = []string{"graph.microsoft.com", "graph.microsoft.us", "dod-graph.microsoft.us", "graph.microsoft.de", "microsoftgraph.chinacloudapi.cn"}
+	oneDriveHosts      = []string{"graph.microsoft.com", "api.onedrive.com"}
+	oneDriveSubdomains = []string{"sharepoint.com", "1drv.com", "onedrive.live.com", "onedrive.com", "microsoftpersonalcontent.com"}
 )
 
 type OneDriveDriver struct {
@@ -142,6 +153,31 @@ func (m *onedriveMount) tokenEndpoint() string {
 		return m.tokenURL
 	}
 	return tokenURL
+}
+
+func (m *onedriveMount) responseURLPolicy(hosts, subdomains []string) urlguard.Policy {
+	base, _ := url.Parse(m.base())
+	return urlguard.Policy{Base: base, Hosts: hosts, Subdomains: subdomains}
+}
+
+// guardBearerURL validates a URL before an authenticated Graph request, so
+// the Bearer token is never attached to an untrusted origin.
+func (m *onedriveMount) guardBearerURL(raw string) (string, error) {
+	u, err := m.responseURLPolicy(graphAPIHosts, nil).Resolve(raw)
+	if err != nil {
+		return "", fmt.Errorf("onedrive: unsafe API URL: %w", err)
+	}
+	return u, nil
+}
+
+// guardContentURL validates a pre-signed upload or thumbnail URL before the
+// driver sends content to it or fetches it.
+func (m *onedriveMount) guardContentURL(raw string) (string, error) {
+	u, err := m.responseURLPolicy(oneDriveHosts, oneDriveSubdomains).Resolve(raw)
+	if err != nil {
+		return "", fmt.Errorf("onedrive: unsafe content URL: %w", err)
+	}
+	return u, nil
 }
 
 // CheckConfig implements api.ConfigChecker.
@@ -267,10 +303,18 @@ func (d *OneDriveDriver) ListDirFunc(ctx context.Context, path string, yield fun
 				return err
 			}
 		}
-		if page.NextLink == next {
+		if page.NextLink == "" {
+			next = ""
+			continue
+		}
+		nextURL, err := m.guardBearerURL(page.NextLink)
+		if err != nil {
+			return fmt.Errorf("onedrive: listing %s: %w", p, err)
+		}
+		if nextURL == next {
 			return fmt.Errorf("onedrive: listing %s repeats its next link", p)
 		}
-		next = page.NextLink
+		next = nextURL
 	}
 	return nil
 }
@@ -402,6 +446,10 @@ func (d *OneDriveDriver) getthumbnail(path string, sizePx int) ([]byte, error) {
 	thumbURL, ok := pickThumbnailURL(page.Value[0], bucket)
 	if !ok || thumbURL == "" {
 		return nil, &api.DriverError{Code: 5, Message: "onedrive: no thumbnail bucket available for " + path}
+	}
+	thumbURL, err = m.guardContentURL(thumbURL)
+	if err != nil {
+		return nil, err
 	}
 
 	// CDN URL is pre-signed; no Authorization header. Use the wrapped
@@ -635,6 +683,10 @@ func (m *onedriveMount) uploadSession(ctx context.Context, path string, body io.
 	if session.UploadURL == "" {
 		return fmt.Errorf("onedrive: upload session missing uploadUrl")
 	}
+	uploadURL, err := m.guardContentURL(session.UploadURL)
+	if err != nil {
+		return err
+	}
 
 	buf := make([]byte, chunkSize)
 	var sent int64
@@ -644,11 +696,11 @@ func (m *onedriveMount) uploadSession(ctx context.Context, path string, body io.
 			want = remaining
 		}
 		if _, err := io.ReadFull(body, buf[:want]); err != nil {
-			m.cancelUploadSession(session.UploadURL)
+			m.cancelUploadSession(uploadURL)
 			return err
 		}
-		if err := m.putChunk(ctx, session.UploadURL, buf[:want], sent, total); err != nil {
-			m.cancelUploadSession(session.UploadURL)
+		if err := m.putChunk(ctx, uploadURL, buf[:want], sent, total); err != nil {
+			m.cancelUploadSession(uploadURL)
 			return err
 		}
 		sent += want
@@ -768,6 +820,10 @@ var jsonHeader = http.Header{"Content-Type": {"application/json"}}
 // (bytes.Reader is — io.Reader is not, so we require a ReadSeeker-capable
 // source at the call site).
 func (m *onedriveMount) do(ctx context.Context, method, url string, body io.Reader, extra http.Header) (*http.Response, error) {
+	url, err := m.guardBearerURL(url)
+	if err != nil {
+		return nil, err
+	}
 	var bodyReader *bytes.Reader
 	if body != nil {
 		// All internal callers pass *bytes.Reader; this is a tight, deliberate
