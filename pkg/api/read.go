@@ -19,7 +19,6 @@ func ReadFileContext(ctx context.Context, driver Driver, path string) ([]byte, e
 	closeReader := sync.OnceValue(reader.Close)
 	// Closing a download is what ends a read that is stuck on the network.
 	stop := context.AfterFunc(ctx, func() { _ = closeReader() })
-	defer stop()
 	data, err := race(ctx, func() ([]byte, error) {
 		// Only io.EOF ends a read cleanly; io.ReadAll does not report it. Any
 		// other error, io.ErrUnexpectedEOF from a body cut short of its
@@ -27,6 +26,13 @@ func ReadFileContext(ctx context.Context, driver Driver, path string) ([]byte, e
 		data, readErr := io.ReadAll(reader)
 		return data, errors.Join(readErr, closeReader())
 	})
+	if ctx.Err() == nil {
+		// Stopping after the context has ended can cancel the callback that
+		// closes the download: race sees the done channel close before the
+		// context cancels its children, and stop wins that child's chance to
+		// run. When the context ended, leave the callback to close it.
+		stop()
+	}
 	if err != nil {
 		return nil, endedBy(ctx, err)
 	}
