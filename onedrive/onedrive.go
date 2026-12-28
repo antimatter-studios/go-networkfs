@@ -111,7 +111,9 @@ type onedriveMount struct {
 	clientSecret string
 	refreshToken *refreshTokenCell
 
-	tokenMu     sync.Mutex
+	refreshMu sync.Mutex
+	tokenMu   sync.Mutex
+	// accessToken and expiresAt are guarded by tokenMu.
 	accessToken string
 	expiresAt   time.Time
 
@@ -898,17 +900,28 @@ func (m *onedriveMount) token() string {
 
 // ensureToken refreshes proactively when within 60 s of expiry.
 func (m *onedriveMount) ensureToken(ctx context.Context) error {
+	m.refreshMu.Lock()
+	defer m.refreshMu.Unlock()
 	m.tokenMu.Lock()
 	stale := m.accessToken == "" || time.Until(m.expiresAt) < 60*time.Second
 	m.tokenMu.Unlock()
 	if !stale {
 		return nil
 	}
-	return m.refresh(ctx)
+	return m.refreshLocked(ctx)
 }
 
-// refresh gets a new access token, and logs how that ended.
+// refresh gets a new access token, and logs how that ended. Refreshes are
+// serialized because the provider may rotate the refresh token on every use:
+// two refreshes reading the same token can each be issued a new one, and the
+// last write would lose the other.
 func (m *onedriveMount) refresh(ctx context.Context) error {
+	m.refreshMu.Lock()
+	defer m.refreshMu.Unlock()
+	return m.refreshLocked(ctx)
+}
+
+func (m *onedriveMount) refreshLocked(ctx context.Context) error {
 	status, err := m.requestToken(ctx)
 	m.log.TokenRefresh(oplog.Op(ctx), status, err)
 	return err
