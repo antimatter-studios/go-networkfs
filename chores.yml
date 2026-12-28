@@ -133,7 +133,7 @@ chore_min_version: 0.6.0
 #                                                    once per cgo test binary,
 #                                                    and there are nine of
 #                                                    them. ubuntu: 25 / 2,190
-#     suite        54 /  75,304       56 /  78,000   ~3.5%. The BYTES are the
+#     suite        55 /  79,767       56 /  82,000   ~2.8%. The BYTES are the
 #                                                    number to look at: -coverpkg
 #                                                    names every package and
 #                                                    `go test` repeats the whole
@@ -145,13 +145,18 @@ chore_min_version: 0.6.0
 #                                                    and it is go test's doing,
 #                                                    not ours. Measured in CI
 #                                                    with scripts/ci-go-cache:
-#                                                    54 lines / 75,304 bytes
-#                                                    (run 52326483058, every
-#                                                    test passing), up from 51 /
-#                                                    60,881 (run 51646585083)
-#                                                    because internal/urlguard
-#                                                    adds one package to
-#                                                    -coverpkg, and 50 / 57,027
+#                                                    55 lines / 79,767 bytes
+#                                                    (run 52344354845, every test
+#                                                    passing), in the single
+#                                                    consolidated budget row with
+#                                                    owner approval covering both
+#                                                    new packages: internal/urlguard
+#                                                    (54 / 75,304 in run
+#                                                    52326483058) and
+#                                                    internal/pathconfine (54 /
+#                                                    75,406 in run 52297478376);
+#                                                    51 / 60,881 in run
+#                                                    51646585083 and 50 / 57,027
 #                                                    before.
 #     scripts      31 /   1,071       40 /   1,600   ten guards and two verdicts.
 #                                                    A guard that passes prints
@@ -551,7 +556,7 @@ tasks:
     # image build. `test` is what CI runs and what a bug report should quote.
     cmds:
       - task: deps
-      - 'scripts/with-servers.sh all -- bash ../rust-fs-core/scripts/tier.sh test:integration suite 56 78000 -- scripts/suite.sh'
+      - 'scripts/with-servers.sh all -- bash ../rust-fs-core/scripts/tier.sh test:integration suite 56 82000 -- scripts/suite.sh'
 
   test:ci:
     desc: "The suite with the servers ALREADY up — what runs inside the runner container"
@@ -560,7 +565,7 @@ tasks:
     # and you get the same run without the image build.
     cmds:
       - task: deps
-      - 'bash ../rust-fs-core/scripts/tier.sh test:ci suite 56 78000 -- scripts/suite.sh'
+      - 'bash ../rust-fs-core/scripts/tier.sh test:ci suite 56 82000 -- scripts/suite.sh'
 
   test:
     desc: "Everything CI runs: every server, the whole tagged suite and the C ABI, inside a container"
