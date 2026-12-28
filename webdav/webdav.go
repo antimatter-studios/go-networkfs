@@ -128,10 +128,12 @@ func (d *WebDAVDriver) Stats() *api.MountStats { return d.mounts.Stats() }
 //
 // Config keys (all strings):
 //
-//	url   - full base URL (e.g. https://webdav.example.com). Takes precedence.
-//	host  - host name (used only if url is empty)
-//	port  - port number as string (used only if url is empty)
-//	user  - username
+//	url    - full base URL (e.g. https://webdav.example.com). Takes precedence.
+//	host   - host name (used only if url is empty)
+//	port   - port number as string (used only if url is empty)
+//	scheme - "https" (default) or "http"; used only if url is empty. Cleartext
+//	         HTTP is never chosen implicitly for port 80 or 8080.
+//	user   - username
 //	pass  - password
 //	path  - URL-space prefix prepended to every request (e.g. /username)
 //
@@ -159,14 +161,19 @@ func (d *WebDAVDriver) mount(config map[string]string, log *oplog.Log) (err erro
 		}
 
 		scheme := "https"
+		if s := strings.ToLower(strings.TrimSpace(config["scheme"])); s != "" {
+			switch s {
+			case "http", "https":
+				scheme = s
+			default:
+				return &api.DriverError{Code: 11, Message: "invalid webdav scheme: " + config["scheme"] + " (want http or https)"}
+			}
+		}
 		portStr := ""
 		if p := config["port"]; p != "" {
 			port, convErr := strconv.Atoi(p)
 			if convErr != nil {
 				return &api.DriverError{Code: 11, Message: "invalid port: " + p}
-			}
-			if port == 80 || port == 8080 {
-				scheme = "http"
 			}
 			if port != 0 {
 				portStr = fmt.Sprintf(":%d", port)

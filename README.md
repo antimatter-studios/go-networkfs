@@ -99,7 +99,7 @@ Passed to `Mount` as `map[string]string` (Go) or a JSON object (C ABI).
 | FTP | `host`, `port`, `user`, `pass`; optional `ftps`, `ftps_insecure`, `ftps_ca_file`, `pool_size` (connections, default 5), `keepalive_interval` (duration, default 30s) |
 | SFTP | `host`, `port`, `user`, `pass` or `private_key`; optional `use_ssh_agent`, `insecure_host_key`, `known_hosts` |
 | SMB | `host`, `share`, `user`, `pass`; optional `port`, `domain`, `smb_encrypt` (`off` default, or `required`) |
-| WebDAV | `url` (or `host`+`port`+`path`), `user`, `pass`; optional `insecure` |
+| WebDAV | `url` (or `host`+`port`+`path`), `user`, `pass`; optional `insecure`, `scheme` (`https` default for `host`+`port`; `http` opts into cleartext) |
 | Dropbox | `app_key` + `refresh_token` (preferred) or `access_token`; optional `api_base_url`, `upload_threshold` (bytes, default 150 MiB), `upload_chunk_size` (bytes, default 8 MiB) |
 | GDrive | `client_id`, `client_secret`, `refresh_token`; optional `access_token` ([guide](docs/DRIVERS.md#google-drive-authentication)) |
 | S3 | `endpoint`, `bucket`, `access_key_id`, `secret_access_key`; optional `region` (default `us-east-1`), `session_token`, `secure`, `use_path_style`, `prefix` ([guide](docs/DRIVERS.md#s3-authentication)) |
@@ -557,8 +557,10 @@ whose entries would be lost: `NULL` there returns `1`.
 ### Streaming file transfers
 
 `openfile` and `writefile` hold a whole file in memory, twice over while it
-crosses the boundary. For a file of any real size, open a transfer and move
-it through a buffer of your own:
+crosses the boundary. `openfile` reads at most 64 MiB (`api.MaxReadFileSize`):
+a larger file fails with a bounded error rather than exhausting memory. For a
+file of any real size, open a transfer and move it through a buffer of your
+own:
 
 ```c
 int networkfs_open_read (int mount_id, const char* path, int64_t* handle, char** err);
