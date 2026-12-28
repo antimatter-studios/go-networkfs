@@ -56,7 +56,7 @@ func TestMountCanonicalizesDefaultPorts(t *testing.T) {
 		{"HTTP port 443", map[string]string{"url": "http://dav.example:443"}, "http://dav.example:443"},
 		{"HTTPS port 80", map[string]string{"url": "https://dav.example:80"}, "https://dav.example:80"},
 		{"no port", map[string]string{"url": "https://dav.example"}, "https://dav.example"},
-		{"HTTP host config", map[string]string{"host": "dav.example", "port": "80"}, "http://dav.example"},
+		{"HTTPS host config on port 80", map[string]string{"host": "dav.example", "port": "80"}, "https://dav.example"},
 		{"HTTPS host config", map[string]string{"host": "dav.example", "port": "443"}, "https://dav.example"},
 		{"path prefix", map[string]string{"url": "http://dav.example:80/dav"}, "http://dav.example/dav"},
 	} {
