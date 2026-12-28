@@ -647,7 +647,7 @@ func (m model) viewConfig() string {
 	}
 	if m.status != "" {
 		b.WriteString("\n")
-		b.WriteString(errorStyle.Render(m.status))
+		b.WriteString(errorStyle.Render(sanitizeDisplay(m.status)))
 		b.WriteString("\n")
 	}
 	b.WriteString("\n")
@@ -685,7 +685,7 @@ func (m model) viewBrowser() string {
 
 func (m model) viewBrowserLeft() string {
 	var b strings.Builder
-	b.WriteString(titleStyle.Render(driverNames[m.selectedDriver] + "  " + m.cwd))
+	b.WriteString(titleStyle.Render(driverNames[m.selectedDriver] + "  " + sanitizeDisplay(m.cwd)))
 	b.WriteString("\n\n")
 	if len(m.entries) == 0 {
 		b.WriteString(dimStyle.Render("  (empty)"))
@@ -704,7 +704,7 @@ func (m model) viewBrowserLeft() string {
 		if e.IsDir {
 			marker = "/ "
 		}
-		line := fmt.Sprintf("%s%s", marker, e.Name)
+		line := fmt.Sprintf("%s%s", marker, sanitizeDisplay(e.Name))
 		if !e.IsDir {
 			line += dimStyle.Render(fmt.Sprintf("  (%d B)", e.Size))
 		}
@@ -718,7 +718,7 @@ func (m model) viewBrowserLeft() string {
 	}
 	b.WriteString("\n")
 	if m.status != "" {
-		b.WriteString(dimStyle.Render(m.status))
+		b.WriteString(dimStyle.Render(sanitizeDisplay(m.status)))
 		b.WriteString("\n")
 	}
 	b.WriteString(dimStyle.Render("↑/↓ move · enter preview · backspace up · r refresh · q quit"))
@@ -733,7 +733,7 @@ func (m model) viewBrowserRight() string {
 		return ""
 	}
 	var b strings.Builder
-	b.WriteString(titleStyle.Render("preview: " + m.preview.name))
+	b.WriteString(titleStyle.Render("preview: " + sanitizeDisplay(m.preview.name)))
 	b.WriteString("\n")
 	b.WriteString(dimStyle.Render(fmt.Sprintf("%s · %d bytes", m.preview.mime, m.preview.size)))
 	b.WriteString("\n\n")
@@ -935,6 +935,6 @@ func writeRow(tw *tabwriter.Writer, fi api.FileInfo) error {
 		typeMark = "d"
 		size = "-"
 	}
-	_, err := fmt.Fprintf(tw, "%s\t%s\t%s\n", typeMark, size, fi.Name)
+	_, err := fmt.Fprintf(tw, "%s\t%s\t%s\n", typeMark, size, sanitizeDisplay(fi.Name))
 	return err
 }
