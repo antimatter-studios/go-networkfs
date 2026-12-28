@@ -387,9 +387,13 @@ func (d *SFTPDriver) ListDirFunc(ctx context.Context, dir string, yield func(api
 		if err != nil {
 			return err
 		}
-		h, err := reader.opendir(m.rootPath + dir)
+		absDir, err := m.resolvePath(client, dir, true)
 		if err != nil {
-			return notDirectory(err, m.rootPath+dir, dir, client.Stat)
+			return err
+		}
+		h, err := reader.opendir(absDir)
+		if err != nil {
+			return notDirectory(err, absDir, dir, client.Stat)
 		}
 		r, handle = reader, h
 		return nil

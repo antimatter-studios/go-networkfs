@@ -188,7 +188,11 @@ func (d *WebDAVDriver) ListDirFunc(ctx context.Context, path string, yield func(
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	full := gowebdav.FixSlashes(m.fullPath(path))
+	resolved, err := m.safeFullPath(path)
+	if err != nil {
+		return err
+	}
+	full := gowebdav.FixSlashes(resolved)
 	// failed reports err as the listing's failure, or the context's end when
 	// that is what broke the request off.
 	failed := func(err error) error {

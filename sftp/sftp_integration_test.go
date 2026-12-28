@@ -29,7 +29,7 @@ func requireSFTPEnv(t *testing.T) map[string]string {
 		"port": os.Getenv("SFTP_PORT"),
 		"user": os.Getenv("SFTP_USER"),
 		"pass": os.Getenv("SFTP_PASS"),
-		"root": "/upload",
+		"root": "/upload", "insecure_host_key": "true",
 	}
 	var missing []string
 	for _, v := range []string{"SFTP_HOST", "SFTP_PORT", "SFTP_USER", "SFTP_PASS"} {

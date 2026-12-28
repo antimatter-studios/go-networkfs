@@ -55,7 +55,7 @@ config_for() {   # $1 = driver
         smb)      echo "{\"host\":\"$SMB_ADDR\",\"port\":\"$SMB_PORT\",\"share\":\"$SMB_SHARE\",\"user\":\"$SMB_USER\",\"pass\":\"$SMB_PASS\"}" ;;
         s3)       echo "{\"endpoint\":\"$S3_ADDR:$S3_PORT\",\"bucket\":\"$S3_BUCKET\",\"access_key_id\":\"$S3_KEY\",\"secret_access_key\":\"$S3_SECRET\",\"secure\":\"false\",\"use_path_style\":\"true\"}" ;;
         ftp)      echo "{\"host\":\"$FTP_ADDR\",\"port\":\"$FTP_PORT\",\"user\":\"$FTP_USER\",\"pass\":\"$FTP_PASS\"}" ;;
-        sftp)     echo "{\"host\":\"$SFTP_ADDR\",\"port\":\"$SFTP_PORT\",\"user\":\"$SFTP_USER\",\"pass\":\"$SFTP_PASS\",\"root\":\"/upload\"}" ;;
+        sftp)     echo "{\"host\":\"$SFTP_ADDR\",\"port\":\"$SFTP_PORT\",\"user\":\"$SFTP_USER\",\"pass\":\"$SFTP_PASS\",\"root\":\"/upload\",\"insecure_host_key\":\"true\"}" ;;
         webdav)   echo "{\"url\":\"http://$DAV_ADDR:$DAV_PORT\",\"user\":\"$DAV_USER\",\"pass\":\"$DAV_PASS\"}" ;;
         dropbox)  echo "{\"access_token\":\"mock\",\"api_base_url\":\"http://$MOCK_ADDR:$MOCK_PORT/dropbox\"}" ;;
         gdrive)   echo "{\"client_id\":\"c\",\"client_secret\":\"s\",\"refresh_token\":\"r\",\"api_base_url\":\"http://$MOCK_ADDR:$MOCK_PORT/gdrive\"}" ;;

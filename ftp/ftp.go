@@ -10,6 +10,7 @@ package ftp
 import (
 	"context"
 	"crypto/tls"
+	"crypto/x509"
 	"errors"
 	"fmt"
 	"io"
@@ -23,6 +24,7 @@ import (
 	"time"
 
 	"github.com/antimatter-studios/go-networkfs/internal/oplog"
+	"github.com/antimatter-studios/go-networkfs/internal/pathconfine"
 	"github.com/antimatter-studios/go-networkfs/pkg/api"
 	"github.com/antimatter-studios/goftp"
 )
@@ -174,11 +176,18 @@ func (d *FTPDriver) mount(config map[string]string, log *oplog.Log) error {
 	}
 
 	ftps := config["ftps"] == "true" || config["ftps"] == "1"
+	var tlsCfg *tls.Config
+	if ftps {
+		tlsCfg, err = tlsConfigFrom(config, host)
+		if err != nil {
+			return err
+		}
+	}
 
 	stats := &api.MountStats{}
 	ending := newWaits()
 	address := net.JoinHostPort(strings.TrimPrefix(strings.TrimSuffix(host, "]"), "["), strconv.Itoa(port))
-	client, err := connect(address, user, pass, ftps, stats, ending, poolSize, keepalive)
+	client, err := connect(address, user, pass, tlsCfg, stats, ending, poolSize, keepalive)
 	if err != nil {
 		return classifyFTPConnectError(err, host, port, user)
 	}
@@ -291,8 +300,32 @@ func classifyFTPPathError(err error, path string) error {
 	return fmt.Errorf("failed to access remote path %q: %v", path, err)
 }
 
+// tlsConfigFrom builds the FTPS TLS configuration. Certificates are verified
+// against system roots by default; ftps_insecure is the explicit opt-out and
+// ftps_ca_file pins a CA bundle instead.
+func tlsConfigFrom(config map[string]string, host string) (*tls.Config, error) {
+	insecure := config["ftps_insecure"] == "true" || config["ftps_insecure"] == "1"
+	cfg := &tls.Config{
+		MinVersion:         tls.VersionTLS12,
+		InsecureSkipVerify: insecure,
+		ServerName:         strings.Trim(host, "[]"),
+	}
+	if caFile := strings.TrimSpace(config["ftps_ca_file"]); caFile != "" {
+		pemData, err := os.ReadFile(caFile)
+		if err != nil {
+			return nil, fmt.Errorf("ftps_ca_file %q: %w", caFile, err)
+		}
+		pool := x509.NewCertPool()
+		if !pool.AppendCertsFromPEM(pemData) {
+			return nil, fmt.Errorf("ftps_ca_file %q contains no usable certificates", caFile)
+		}
+		cfg.RootCAs = pool
+	}
+	return cfg, nil
+}
+
 // connect opens the first FTP client and starts a pool for the mount.
-func connect(addr, user, pass string, ftps bool, stats *api.MountStats, ending *waits, poolSize int, keepalive time.Duration) (*pool, error) {
+func connect(addr, user, pass string, tlsCfg *tls.Config, stats *api.MountStats, ending *waits, poolSize int, keepalive time.Duration) (*pool, error) {
 	// We always inject our own dial function so the returned net.Conn is
 	// wrapped in api.CountingConn before the FTP library installs its
 	// protocol layer on top. The library routes *every* connection
@@ -302,11 +335,6 @@ func connect(addr, user, pass string, ftps bool, stats *api.MountStats, ending *
 	// For FTPS the wrap happens before TLS, so the counts are of
 	// ciphertext on the wire, which is what an external monitor would
 	// observe.
-	var tlsCfg *tls.Config
-	if ftps {
-		tlsCfg = &tls.Config{InsecureSkipVerify: true}
-	}
-
 	dialer := &net.Dialer{Timeout: 5 * time.Second}
 
 	cfg := goftp.Config{
@@ -465,9 +493,12 @@ func (d *FTPDriver) stat(path string) (api.FileInfo, error) {
 	}
 
 	var info api.FileInfo
-	absPath := rootPath + path
+	absPath, err := pathconfine.Confine(rootPath, path)
+	if err != nil {
+		return api.FileInfo{}, err
+	}
 
-	err := d.withReconnect("stat", client, func(client *pool) error {
+	err = d.withReconnect("stat", client, func(client *pool) error {
 		fi, err := client.Stat(absPath)
 		if err != nil {
 			return err
@@ -532,10 +563,13 @@ func (d *FTPDriver) listdir(path string) ([]api.FileInfo, error) {
 		return nil, api.ErrNotConnected
 	}
 
-	absPath := rootPath + path
+	absPath, err := pathconfine.Confine(rootPath, path)
+	if err != nil {
+		return nil, err
+	}
 	var result []api.FileInfo
 
-	err := d.withReconnect("list_dir", client, func(client *pool) error {
+	err = d.withReconnect("list_dir", client, func(client *pool) error {
 		entries, err := client.ReadDir(absPath)
 		if err != nil {
 			return err
@@ -571,7 +605,10 @@ func (d *FTPDriver) openfile(path string) (io.ReadCloser, error) {
 		return nil, err
 	}
 
-	absPath := rootPath + path
+	absPath, err := pathconfine.Confine(rootPath, path)
+	if err != nil {
+		return nil, err
+	}
 
 	// The client writes a file to an io.Writer rather than handing back
 	// a reader, so a pipe turns the push into the pull this interface
@@ -691,7 +728,10 @@ func (d *FTPDriver) createfile(path string) (io.WriteCloser, error) {
 		return nil, err
 	}
 
-	absPath := rootPath + path
+	absPath, err := pathconfine.Confine(rootPath, path)
+	if err != nil {
+		return nil, err
+	}
 	pr, pw := io.Pipe()
 	w := &ftpWriter{pw: pw, aborted: make(chan struct{}), done: make(chan error, 1)}
 
@@ -715,7 +755,10 @@ func (d *FTPDriver) mkdir(path string) error {
 		return api.ErrNotConnected
 	}
 
-	absPath := rootPath + path
+	absPath, err := pathconfine.Confine(rootPath, path)
+	if err != nil {
+		return err
+	}
 	return d.withReconnect("mkdir", client, func(client *pool) error {
 		return client.Mkdir(absPath)
 	})
@@ -738,10 +781,11 @@ func removeNode(client *pool, absPath string) error {
 		return rmdirErr
 	}
 	for _, entry := range entries {
-		if entry.Name() == "." || entry.Name() == ".." {
+		name := entry.Name()
+		if name == "." || name == ".." || strings.ContainsAny(name, "/\\") {
 			continue
 		}
-		if err := removeNode(client, path.Join(absPath, entry.Name())); err != nil {
+		if err := removeNode(client, path.Join(absPath, name)); err != nil {
 			return err
 		}
 	}
@@ -756,7 +800,10 @@ func (d *FTPDriver) remove(path string) error {
 		return api.ErrNotConnected
 	}
 
-	absPath := rootPath + path
+	absPath, err := pathconfine.Confine(rootPath, path)
+	if err != nil {
+		return err
+	}
 	return d.withReconnect("remove", client, func(client *pool) error {
 		return removeNode(client, absPath)
 	})
@@ -769,8 +816,14 @@ func (d *FTPDriver) rename(oldPath, newPath string) error {
 		return api.ErrNotConnected
 	}
 
-	absOldPath := rootPath + oldPath
-	absNewPath := rootPath + newPath
+	absOldPath, err := pathconfine.Confine(rootPath, oldPath)
+	if err != nil {
+		return err
+	}
+	absNewPath, err := pathconfine.Confine(rootPath, newPath)
+	if err != nil {
+		return err
+	}
 
 	return d.withReconnect("rename", client, func(client *pool) error {
 		return client.Rename(absOldPath, absNewPath)
@@ -785,8 +838,12 @@ func (d *FTPDriver) checksum(path, algorithm string) (string, error) {
 		return "", api.ErrNotConnected
 	}
 
+	absPath, err := pathconfine.Confine(rootPath, path)
+	if err != nil {
+		return "", err
+	}
 	var sum string
-	err := d.withReconnect("checksum", client, func(client *pool) error {
+	err = d.withReconnect("checksum", client, func(client *pool) error {
 		algos, err := client.ChecksumAlgorithms()
 		if err != nil {
 			return err
@@ -810,7 +867,7 @@ func (d *FTPDriver) checksum(path, algorithm string) (string, error) {
 					api.ErrUnsupportedAlgorithm, algorithm, strings.Join(algos, ", "))
 			}
 		}
-		sum, err = client.Checksum(rootPath+path, chosen)
+		sum, err = client.Checksum(absPath, chosen)
 		return err
 	})
 	return sum, err
@@ -908,7 +965,11 @@ func (d *FTPDriver) readAt(path string, offset, length int64) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	data, err := client.RetrieveRange(rootPath+path, offset, length)
+	absPath, err := pathconfine.Confine(rootPath, path)
+	if err != nil {
+		return nil, err
+	}
+	data, err := client.RetrieveRange(absPath, offset, length)
 	if err != nil {
 		return nil, err
 	}

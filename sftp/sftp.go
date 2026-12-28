@@ -24,10 +24,12 @@ import (
 
 	"github.com/antimatter-studios/go-networkfs/internal/mountslot"
 	"github.com/antimatter-studios/go-networkfs/internal/oplog"
+	"github.com/antimatter-studios/go-networkfs/internal/pathconfine"
 	"github.com/antimatter-studios/go-networkfs/pkg/api"
 	"github.com/pkg/sftp"
 	"golang.org/x/crypto/ssh"
 	"golang.org/x/crypto/ssh/agent"
+	"golang.org/x/crypto/ssh/knownhosts"
 )
 
 var _ api.RenameOverer = (*SFTPDriver)(nil)
@@ -58,6 +60,7 @@ type sftpMount struct {
 	pass        string
 	rootPath    string
 	useSSHAgent bool
+	hostKey     ssh.HostKeyCallback
 	sshConn     *ssh.Client
 	client      *sftp.Client
 	// lister lists directories on a channel of its own (list.go).
@@ -120,6 +123,10 @@ func (d *SFTPDriver) mount(config map[string]string, log *oplog.Log) error {
 	}
 
 	useAgent := config["use_ssh_agent"] == "true" || config["use_ssh_agent"] == "1"
+	hostKey, err := buildHostKeyCallback(config["known_hosts"], config["insecure_host_key"] == "true" || config["insecure_host_key"] == "1")
+	if err != nil {
+		return err
+	}
 
 	m := &sftpMount{
 		log:         log,
@@ -130,6 +137,7 @@ func (d *SFTPDriver) mount(config map[string]string, log *oplog.Log) error {
 		rootPath:    rootPath,
 		stats:       &api.MountStats{},
 		useSSHAgent: useAgent,
+		hostKey:     hostKey,
 	}
 	if err := m.connect(); err != nil {
 		return &api.DriverError{Code: 12, Message: "connection failed: " + err.Error()}
@@ -169,7 +177,7 @@ func (d *sftpMount) connect() error {
 	sshConfig := &ssh.ClientConfig{
 		User:            d.user,
 		Auth:            auths,
-		HostKeyCallback: ssh.InsecureIgnoreHostKey(), // WARNING: for demo only
+		HostKeyCallback: d.hostKey,
 		Timeout:         5 * time.Second,
 	}
 
@@ -201,6 +209,27 @@ func (d *sftpMount) connect() error {
 	return nil
 }
 
+// buildHostKeyCallback enforces SSH host-key verification unless the caller
+// explicitly opted out with insecure_host_key. An empty known_hosts path uses
+// ~/.ssh/known_hosts; a missing file fails closed.
+func buildHostKeyCallback(knownHostsPath string, insecure bool) (ssh.HostKeyCallback, error) {
+	if insecure {
+		return ssh.InsecureIgnoreHostKey(), nil
+	}
+	if knownHostsPath == "" {
+		home, err := os.UserHomeDir()
+		if err != nil {
+			return nil, fmt.Errorf("sftp: cannot locate known_hosts: %v (set known_hosts or insecure_host_key=true)", err)
+		}
+		knownHostsPath = home + "/.ssh/known_hosts"
+	}
+	cb, err := knownhosts.New(knownHostsPath)
+	if err != nil {
+		return nil, fmt.Errorf("sftp: known_hosts %q unusable: %v (set known_hosts or insecure_host_key=true)", knownHostsPath, err)
+	}
+	return cb, nil
+}
+
 // Unmount closes SFTP connection
 func (d *SFTPDriver) unmount() error {
 	return d.mounts.Clear()
@@ -226,6 +255,75 @@ func (d *sftpMount) close() error {
 		d.client = nil
 	}
 	return err
+}
+
+// resolvePath confines requested to this mount's root and resolves symlinks
+// inside the root so a link cannot lead an operation outside it. When
+// followFinal is false the last component is left as named, so removing or
+// renaming a symlink acts on the link itself, not its target.
+func (m *sftpMount) resolvePath(client *sftp.Client, requested string, followFinal bool) (string, error) {
+	lexical, err := pathconfine.Confine(m.rootPath, requested)
+	if err != nil {
+		return "", err
+	}
+	configRoot := pathconfine.NormalizeRoot(m.rootPath)
+	if configRoot == "/" {
+		return lexical, nil
+	}
+	realRoot, err := client.RealPath(configRoot)
+	if err != nil {
+		realRoot = configRoot
+	}
+	realRoot = path.Clean(realRoot)
+	candidate := path.Join(realRoot, strings.TrimPrefix(lexical, configRoot))
+	return resolveUnderRoot(client, realRoot, candidate, followFinal, 0)
+}
+
+func resolveUnderRoot(client *sftp.Client, root, abs string, followFinal bool, depth int) (string, error) {
+	if depth > 40 {
+		return "", fmt.Errorf("sftp: too many levels of symbolic links resolving %q", abs)
+	}
+	clean := path.Clean(abs)
+	root = path.Clean(root)
+	if root != "/" && clean != root && !strings.HasPrefix(clean, root+"/") {
+		return "", fmt.Errorf("%w: %q resolves outside %q", pathconfine.ErrEscape, abs, root)
+	}
+	if clean == root {
+		return root, nil
+	}
+	rel := strings.TrimPrefix(strings.TrimPrefix(clean, root), "/")
+	parts := strings.Split(rel, "/")
+	cur := root
+	for i, part := range parts {
+		if part == "" || part == "." {
+			continue
+		}
+		if part == ".." {
+			return "", fmt.Errorf("%w: %q escapes %q", pathconfine.ErrEscape, abs, root)
+		}
+		cand := path.Join(cur, part)
+		last := i == len(parts)-1
+		if last && !followFinal {
+			return cand, nil
+		}
+		fi, err := client.Lstat(cand)
+		if err != nil {
+			return path.Join(append([]string{cand}, parts[i+1:]...)...), nil
+		}
+		if fi.Mode()&os.ModeSymlink != 0 {
+			target, err := client.ReadLink(cand)
+			if err != nil {
+				return "", err
+			}
+			if !path.IsAbs(target) {
+				target = path.Join(path.Dir(cand), target)
+			}
+			next := path.Join(append([]string{target}, parts[i+1:]...)...)
+			return resolveUnderRoot(client, root, next, true, depth+1)
+		}
+		cur = cand
+	}
+	return cur, nil
 }
 
 // isConnError checks if error is a connection error that warrants reconnect
@@ -282,9 +380,12 @@ func (d *SFTPDriver) stat(path string) (api.FileInfo, error) {
 	defer release()
 
 	var info api.FileInfo
-	absPath := m.rootPath + path
 
 	err := m.withReconnect("stat", func(client *sftp.Client) error {
+		absPath, err := m.resolvePath(client, path, true)
+		if err != nil {
+			return err
+		}
 		fi, err := client.Stat(absPath)
 		if err != nil {
 			return err
@@ -311,10 +412,13 @@ func (d *SFTPDriver) listdir(path string) ([]api.FileInfo, error) {
 	}
 	defer release()
 
-	absPath := m.rootPath + path
 	var result []api.FileInfo
 
 	err := m.withReconnect("list_dir", func(client *sftp.Client) error {
+		absPath, err := m.resolvePath(client, path, true)
+		if err != nil {
+			return err
+		}
 		files, err := client.ReadDir(absPath)
 		if err != nil {
 			return notDirectory(err, absPath, path, client.Stat)
@@ -352,10 +456,13 @@ func (d *SFTPDriver) openfile(path string) (io.ReadCloser, error) {
 		return nil, api.ErrNotConnected
 	}
 
-	absPath := m.rootPath + path
 	var file *sftp.File
 
 	err := m.withReconnect("open_file", func(client *sftp.Client) error {
+		absPath, err := m.resolvePath(client, path, true)
+		if err != nil {
+			return err
+		}
 		f, err := client.Open(absPath)
 		if err != nil {
 			return err
@@ -378,10 +485,13 @@ func (d *SFTPDriver) createfile(path string) (io.WriteCloser, error) {
 		return nil, api.ErrNotConnected
 	}
 
-	absPath := m.rootPath + path
 	var file *sftp.File
 
 	err := m.withReconnect("create_file", func(client *sftp.Client) error {
+		absPath, err := m.resolvePath(client, path, true)
+		if err != nil {
+			return err
+		}
 		f, err := client.Create(absPath)
 		if err != nil {
 			return err
@@ -405,8 +515,11 @@ func (d *SFTPDriver) mkdir(path string) error {
 	}
 	defer release()
 
-	absPath := m.rootPath + path
 	return m.withReconnect("mkdir", func(client *sftp.Client) error {
+		absPath, err := m.resolvePath(client, path, true)
+		if err != nil {
+			return err
+		}
 		return client.Mkdir(absPath)
 	})
 }
@@ -427,10 +540,11 @@ func removeNode(client *sftp.Client, absPath string) error {
 		return err
 	}
 	for _, entry := range entries {
-		if entry.Name() == "." || entry.Name() == ".." {
+		name := entry.Name()
+		if name == "." || name == ".." || strings.ContainsAny(name, "/\\") {
 			continue
 		}
-		if err := removeNode(client, path.Join(absPath, entry.Name())); err != nil {
+		if err := removeNode(client, path.Join(absPath, name)); err != nil {
 			return err
 		}
 	}
@@ -446,8 +560,11 @@ func (d *SFTPDriver) remove(path string) error {
 	}
 	defer release()
 
-	absPath := m.rootPath + path
 	return m.withReconnect("remove", func(client *sftp.Client) error {
+		absPath, err := m.resolvePath(client, path, false)
+		if err != nil {
+			return err
+		}
 		return removeNode(client, absPath)
 	})
 }
@@ -461,10 +578,13 @@ func (d *SFTPDriver) readlink(path string) (string, error) {
 	}
 	defer release()
 
-	absPath := m.rootPath + path
 	var target string
 
 	err := m.withReconnect("readlink", func(client *sftp.Client) error {
+		absPath, err := m.resolvePath(client, path, false)
+		if err != nil {
+			return err
+		}
 		t, err := client.ReadLink(absPath)
 		if err != nil {
 			return err
@@ -485,8 +605,11 @@ func (d *SFTPDriver) symlink(target, linkPath string) error {
 	}
 	defer release()
 
-	absLinkPath := m.rootPath + linkPath
 	return m.withReconnect("symlink", func(client *sftp.Client) error {
+		absLinkPath, err := m.resolvePath(client, linkPath, false)
+		if err != nil {
+			return err
+		}
 		return client.Symlink(target, absLinkPath)
 	})
 }
@@ -500,10 +623,13 @@ func (d *SFTPDriver) statfs(path string) (api.FSInfo, error) {
 	}
 	defer release()
 
-	absPath := m.rootPath + path
 	var info api.FSInfo
 
 	err := m.withReconnect("statfs", func(client *sftp.Client) error {
+		absPath, err := m.resolvePath(client, path, true)
+		if err != nil {
+			return err
+		}
 		vfs, err := client.StatVFS(absPath)
 		if err != nil {
 			return err
@@ -532,10 +658,15 @@ func (d *SFTPDriver) rename(oldPath, newPath string) error {
 	}
 	defer release()
 
-	absOldPath := m.rootPath + oldPath
-	absNewPath := m.rootPath + newPath
-
 	return m.withReconnect("rename", func(client *sftp.Client) error {
+		absOldPath, err := m.resolvePath(client, oldPath, false)
+		if err != nil {
+			return err
+		}
+		absNewPath, err := m.resolvePath(client, newPath, false)
+		if err != nil {
+			return err
+		}
 		return client.Rename(absOldPath, absNewPath)
 	})
 }
@@ -552,10 +683,15 @@ func (d *SFTPDriver) renameOver(oldPath, newPath string) error {
 	}
 	defer release()
 
-	absOldPath := m.rootPath + oldPath
-	absNewPath := m.rootPath + newPath
-
 	err := m.withReconnect("rename_over", func(client *sftp.Client) error {
+		absOldPath, err := m.resolvePath(client, oldPath, false)
+		if err != nil {
+			return err
+		}
+		absNewPath, err := m.resolvePath(client, newPath, false)
+		if err != nil {
+			return err
+		}
 		return client.PosixRename(absOldPath, absNewPath)
 	})
 	if errors.Is(err, sftp.ErrSSHFxOpUnsupported) {
