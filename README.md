@@ -893,6 +893,12 @@ locked keyring is `secretservice.ErrLocked`, and an unknown name is
 `secretservice.ErrNotFound`. `secret-tool lookup service my-app username
 work-ftp` finds the same secret.
 
+Limitations: values travel over the session bus in the API's `plain` mode, so
+they rely on the local D-Bus socket being private to the user; a locked keyring
+is reported rather than unlocked; KWallet is not tested; and only Linux is
+supported (macOS Keychain, Android Keystore and Windows DPAPI backends are not
+included). See `pkg/secretservice` for the package contract.
+
 On the C ABI, `networkfs_mount_secrets` (and `ftp_mount_secrets` and so on)
 takes the credentials apart from the JSON:
 
