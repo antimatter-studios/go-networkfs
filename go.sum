@@ -35,8 +35,8 @@ github.com/BurntSushi/toml v0.3.1/go.mod h1:xHWCNGjB5oqiDr8zfno3MHue2Ht5sIBksp03
 github.com/BurntSushi/xgb v0.0.0-20160522181843-27f122750802/go.mod h1:IVnqGOEym/WlBOVXweHU+Q+/VP0lqqI8lqeDx9IjBqo=
 github.com/antimatter-studios/go-smb2-hirochachacha/v2 v2.0.1 h1:bQScFdQHZ/9wpXELKnac+j5rg+3VZKrVXEbRyqfxMZA=
 github.com/antimatter-studios/go-smb2-hirochachacha/v2 v2.0.1/go.mod h1:TFFkjhkvYmTlbttF/YNeqiOWsBkHbNuXjwAhnevUpfk=
-github.com/antimatter-studios/goftp v1.4.0 h1:cE59Ih9Ib2m1SqwnnSnO5+bI/q6yphj8/VSxbWYx7Yk=
-github.com/antimatter-studios/goftp v1.4.0/go.mod h1:cIijoRhnkx/P4BMMKQ8tw4uk0kFvj7ahxrYwSIHfyzw=
+github.com/antimatter-studios/goftp v1.5.0 h1:zewF26uTHy4OIrc4GNZn9LzhlZ8F71PLbRK5zc5A0IM=
+github.com/antimatter-studios/goftp v1.5.0/go.mod h1:cIijoRhnkx/P4BMMKQ8tw4uk0kFvj7ahxrYwSIHfyzw=
 github.com/antlr4-go/antlr/v4 v4.13.1 h1:SqQKkuVZ+zWkMMNkjy5FZe5mr5WURWnlpmOuzYWrPrQ=
 github.com/antlr4-go/antlr/v4 v4.13.1/go.mod h1:GKmUxMtwp6ZgGwZSva4eWPC5mS6vUAmOABFgjdkM7Nw=
 github.com/aymanbagabas/go-osc52/v2 v2.0.1 h1:HwpRHbFMcZLEVr42D4p7XBqjyuxQH5SMiErDT4WkJ2k=

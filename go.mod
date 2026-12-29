@@ -3,7 +3,7 @@ module github.com/antimatter-studios/go-networkfs
 go 1.26.12
 
 require (
-	github.com/antimatter-studios/goftp v1.4.0
+	github.com/antimatter-studios/goftp v1.5.0
 	github.com/charmbracelet/bubbletea v1.3.10
 	github.com/charmbracelet/lipgloss v1.1.0
 	github.com/dropbox/dropbox-sdk-go-unofficial/v6 v6.0.5
