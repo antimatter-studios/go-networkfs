@@ -30,11 +30,7 @@
 static int failures = 0;
 static int checks = 0;
 
-#ifdef HTTP_MOUNT
 #define EXPECTED_CHECKS 4
-#else
-#define EXPECTED_CHECKS 3
-#endif
 
 static void check(int cond, const char *what) {
     checks++;
@@ -90,6 +86,7 @@ int main(void) {
     check(F(_mount)(1, config) == 0, "the mount succeeds");
 #else
     F(_inject_faults)();
+    check(F(_mount)(1, "{}") == 0, "the mount succeeds");
 #endif
 
     F(_set_deadline_ms)(100);

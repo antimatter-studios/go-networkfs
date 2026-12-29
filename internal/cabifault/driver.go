@@ -44,6 +44,11 @@ func open(data string, end, closeErr error) (io.ReadCloser, error) {
 	return &reader{data: bytes.NewReader([]byte(data)), end: end, closeErr: closeErr}, nil
 }
 
+// Mount and Unmount let the archive's exports, which route by mount ID,
+// reach this driver through the mount ID the C harnesses use.
+func (d *Driver) Mount(context.Context, map[string]string) error { return nil }
+func (d *Driver) Unmount(context.Context) error                  { return nil }
+
 // Stat waits for its context to end on /hung, as on a server that never
 // answers, and fails at once for every other path.
 func (d *Driver) Stat(ctx context.Context, path string) (api.FileInfo, error) {
