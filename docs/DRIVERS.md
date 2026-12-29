@@ -143,6 +143,13 @@ never accept an unknown trust relationship silently.
 - **SSH host keys**: require a `known_hosts` file or an explicit
   `insecure_host_key=true` — never default-accept any key. See
   [sftp/sftp.go's `buildHostKeyCallback`](../sftp/sftp.go).
+- **FTP PASV**: passive data connections dial the control connection's
+  host with the port from the server's PASV reply; the server-supplied PASV
+  host is ignored, so a malicious server cannot redirect data connections to
+  another host (SSRF / FTP bounce). `github.com/antimatter-studios/goftp`
+  v1.5.0 also offers `Config.TrustPASVHost` for servers whose data
+  connections genuinely live on a different host; this driver keeps the safe
+  default.
 - **SMB encryption**: opt-in with `smb_encrypt=required`; values are `off`
   (the default) and `required`, and any other value is refused. The default
   is not required because existing SMB2 and plaintext servers must keep
