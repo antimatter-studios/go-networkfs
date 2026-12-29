@@ -25,10 +25,11 @@ import (
 )
 
 type apiCall struct {
-	Method string
-	Path   string
-	Query  url.Values
-	Body   string
+	Method     string
+	Path       string
+	RequestURI string
+	Query      url.Values
+	Body       string
 }
 
 type fakeDrive struct {
@@ -47,7 +48,7 @@ func newFakeDrive(t *testing.T) *fakeDrive {
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 		body, _ := io.ReadAll(r.Body)
 		f.calls = append(f.calls, apiCall{
-			Method: r.Method, Path: r.URL.Path,
+			Method: r.Method, Path: r.URL.Path, RequestURI: r.RequestURI,
 			Query: r.URL.Query(), Body: string(body),
 		})
 		r.Body = io.NopCloser(strings.NewReader(string(body)))

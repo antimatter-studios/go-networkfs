@@ -89,3 +89,63 @@ func downloadEndedIsClosed(t *testing.T) bool {
 		return false
 	}
 }
+
+// slowCloseReader's Close blocks until released; Read waits for Close to start.
+type slowCloseReader struct {
+	started, closing, release chan struct{}
+	startOnce, closeOnce      sync.Once
+	closed                    chan struct{}
+}
+
+func newSlowCloseReader() *slowCloseReader {
+	return &slowCloseReader{
+		started: make(chan struct{}), closing: make(chan struct{}),
+		release: make(chan struct{}), closed: make(chan struct{}),
+	}
+}
+
+func (r *slowCloseReader) Read([]byte) (int, error) {
+	r.startOnce.Do(func() { close(r.started) })
+	<-r.closing
+	return 0, errors.New("read of a closed download")
+}
+
+func (r *slowCloseReader) Close() error {
+	r.closeOnce.Do(func() {
+		close(r.closing)
+		close(r.closed)
+	})
+	<-r.release
+	return nil
+}
+
+// ReadFileContext must not return from a context-ended call until the
+// download has actually been closed, not merely asked to close.
+func TestReadFileContextWaitsForTheClosingDownload(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	r := newSlowCloseReader()
+	done := make(chan error, 1)
+	go func() {
+		_, err := ReadFileContext(ctx, blockedOpenDriver{reader: r}, "/file")
+		done <- err
+	}()
+	<-r.started
+	cancel()
+	<-r.closed
+	select {
+	case err := <-done:
+		close(r.release)
+		t.Fatalf("ReadFileContext returned %v while Close was still blocked", err)
+	case <-time.After(100 * time.Millisecond):
+	}
+	close(r.release)
+	select {
+	case err := <-done:
+		if !errors.Is(err, context.Canceled) {
+			t.Errorf("ReadFileContext = %v, want context.Canceled", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("ReadFileContext did not return after Close finished")
+	}
+}
