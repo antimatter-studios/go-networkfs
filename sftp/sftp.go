@@ -422,7 +422,7 @@ func (d *SFTPDriver) listdir(path string) ([]api.FileInfo, error) {
 		}
 		files, err := client.ReadDir(absPath)
 		if err != nil {
-			return notDirectory(err, absPath, path, client.Stat)
+			return mapMissing(notDirectory(err, absPath, path, client.Stat), client.Stat, absPath)
 		}
 
 		prefix := path
