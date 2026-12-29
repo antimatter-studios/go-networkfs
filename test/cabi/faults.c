@@ -27,7 +27,7 @@
 static int failures = 0;
 static int checks = 0;
 
-#define EXPECTED_CHECKS 16
+#define EXPECTED_CHECKS 17
 
 static void check(int cond, const char *what) {
     checks++;
@@ -54,6 +54,7 @@ static void upload_returns(const char *path, ByteSlice data, int succeeds, const
 
 int main(void) {
     F(_inject_faults)();
+    check(F(_mount)(1, "{}") == 0, "mounting the fault driver succeeds");
 
     ByteSlice out;
     out.data = NULL;
