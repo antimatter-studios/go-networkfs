@@ -194,6 +194,7 @@ func (d *sftpMount) connect() error {
 
 	sshClientConn, chans, reqs, err := ssh.NewClientConn(counted, addr, sshConfig)
 	if err != nil {
+		counted.Close()
 		return fmt.Errorf("ssh dial failed: %w", err)
 	}
 	sshConn := ssh.NewClient(sshClientConn, chans, reqs)

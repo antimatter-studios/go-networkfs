@@ -5,6 +5,7 @@ package calldeadline
 
 import (
 	"context"
+	"math"
 	"os"
 	"strconv"
 	"sync"
@@ -67,7 +68,17 @@ func (d *Deadlines) Context(mountID int) (context.Context, context.CancelFunc) {
 		}
 	}
 	if ms > 0 {
-		return context.WithTimeout(context.Background(), time.Duration(ms)*time.Millisecond)
+		return context.WithTimeout(context.Background(), millisToDuration(ms))
 	}
 	return context.Background(), func() {}
+}
+
+// millisToDuration converts a positive millisecond count without overflowing
+// time.Duration into a negative or already-expired deadline.
+func millisToDuration(ms int) time.Duration {
+	const maxMillis = math.MaxInt64 / int64(time.Millisecond)
+	if int64(ms) > maxMillis {
+		return time.Duration(math.MaxInt64)
+	}
+	return time.Duration(ms) * time.Millisecond
 }

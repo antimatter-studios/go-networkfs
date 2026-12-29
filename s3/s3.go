@@ -349,8 +349,10 @@ func (d *S3Driver) openfile(path string) (io.ReadCloser, error) {
 	}
 	key := m.toKey(fsutil.NormPath(path))
 
-	obj, err := m.client.GetObject(oplog.Background("open_file"), m.bucket, key, minio.GetObjectOptions{})
+	ctx, cancel := context.WithCancel(oplog.Background("open_file"))
+	obj, err := m.client.GetObject(ctx, m.bucket, key, minio.GetObjectOptions{})
 	if err != nil {
+		cancel()
 		release()
 		return nil, mapError(err)
 	}
@@ -358,12 +360,13 @@ func (d *S3Driver) openfile(path string) (io.ReadCloser, error) {
 	// before returning the stream so callers see them on OpenFile rather
 	// than on the first Read.
 	if _, err := obj.Stat(); err != nil {
+		cancel()
 		obj.Close()
 		err = m.mapHeadError(oplog.Background("open_file"), err)
 		release()
 		return nil, err
 	}
-	return &leasedObject{Object: obj, release: release}, nil
+	return &leasedObject{Object: obj, release: release, cancel: cancel}, nil
 }
 
 // readAt implements api.RangeReader with a Range request to the object.
@@ -419,6 +422,7 @@ func (d *S3Driver) ReadAt(ctx context.Context, path string, offset, length int64
 type leasedObject struct {
 	*minio.Object
 	release func()
+	cancel  context.CancelFunc
 	once    sync.Once
 }
 
@@ -430,6 +434,9 @@ func (o *leasedObject) Read(p []byte) (int, error) {
 
 func (o *leasedObject) Close() error {
 	defer o.once.Do(o.release)
+	// Cancel the request first: Object.Close waits for the object's mutex,
+	// which a Read blocked on the network holds until its request ends.
+	o.cancel()
 	return o.Object.Close()
 }
 

@@ -636,7 +636,7 @@ func (m model) viewConfig() string {
 	for i, f := range m.fields {
 		val := m.values[i]
 		if f.secret && val != "" {
-			val = strings.Repeat("•", len(val))
+			val = "••••••••"
 		}
 		line := fmt.Sprintf("  %-24s %s", f.label+":", val)
 		if i == m.fieldIdx {

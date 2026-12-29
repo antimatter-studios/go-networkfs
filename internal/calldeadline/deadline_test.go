@@ -50,3 +50,30 @@ func TestWhereADeadlineComesFrom(t *testing.T) {
 	d.SetDefault(0)
 	near(t, d, "the default cleared", env)
 }
+
+// A very large timeout must not overflow time.Duration into a negative value
+// that expires immediately.
+func TestAHugeDeadlineIsInTheFuture(t *testing.T) {
+	for name, configure := range map[string]func(*testing.T, *Deadlines){
+		"environment": func(t *testing.T, d *Deadlines) {
+			t.Setenv(Env, "9223372036854775807")
+		},
+		"mount config": func(t *testing.T, d *Deadlines) {
+			d.Configure(1, map[string]string{"deadline_ms": "9223372036854775807"})
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			d := &Deadlines{}
+			configure(t, d)
+			ctx, cancel := d.Context(1)
+			defer cancel()
+			end, ok := ctx.Deadline()
+			if !ok {
+				t.Fatal("no deadline from a huge timeout")
+			}
+			if !time.Now().Before(end) {
+				t.Fatalf("deadline %v is already in the past (now %v)", end, time.Now())
+			}
+		})
+	}
+}

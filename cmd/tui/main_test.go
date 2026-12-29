@@ -477,3 +477,33 @@ func TestResolveAccountUnknownName(t *testing.T) {
 		t.Error("resolveAccount accepted an unknown account")
 	}
 }
+
+// Secret fields render the same number of mask characters whatever the
+// secret's length, so the screen does not reveal it.
+func TestConfigSecretMaskDoesNotRevealTheLength(t *testing.T) {
+	m := configModel(t)
+	for i, f := range m.fields {
+		if f.secret {
+			m.fieldIdx = i
+			break
+		}
+	}
+	lineForPass := func(value string) string {
+		m.values[m.fieldIdx] = value
+		for _, line := range strings.Split(m.viewConfig(), "\n") {
+			if strings.Contains(line, "pass:") {
+				return line
+			}
+		}
+		t.Fatal("the config view has no pass field")
+		return ""
+	}
+	short := lineForPass("short")
+	long := lineForPass("a much longer password")
+	if short != long {
+		t.Errorf("the mask changes with the secret's length:\n  short: %q\n  long:  %q", short, long)
+	}
+	if strings.Contains(long, "a much longer password") {
+		t.Errorf("the secret is shown in clear: %q", long)
+	}
+}

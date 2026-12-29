@@ -204,7 +204,7 @@ func (m *gdriveMount) stat(opCtx context.Context, p string) (api.FileInfo, error
 
 	meta, err := m.apiGET(opCtx, fmt.Sprintf(
 		m.driveBase+"/files/%s?fields=name,mimeType,size,modifiedTime,trashed,parents",
-		driveID))
+		driveIDPath(driveID)))
 	if err != nil {
 		return api.FileInfo{}, err
 	}
@@ -347,7 +347,7 @@ func (m *gdriveMount) openFile(opCtx context.Context, p string) (io.ReadCloser, 
 	}
 
 	meta, err := m.apiGET(opCtx, fmt.Sprintf(
-		m.driveBase+"/files/%s?fields=mimeType,trashed,name,parents", driveID))
+		m.driveBase+"/files/%s?fields=mimeType,trashed,name,parents", driveIDPath(driveID)))
 	if err != nil {
 		return nil, err
 	}
@@ -357,9 +357,9 @@ func (m *gdriveMount) openFile(opCtx context.Context, p string) (io.ReadCloser, 
 	if strings.HasPrefix(mimeType, "application/vnd.google-apps.") {
 		urlStr = fmt.Sprintf(
 			m.driveBase+"/files/%s/export?mimeType=%s",
-			driveID, url.QueryEscape(exportMimeFor(mimeType)))
+			driveIDPath(driveID), url.QueryEscape(exportMimeFor(mimeType)))
 	} else {
-		urlStr = fmt.Sprintf(m.driveBase+"/files/%s?alt=media", driveID)
+		urlStr = fmt.Sprintf(m.driveBase+"/files/%s?alt=media", driveIDPath(driveID))
 	}
 
 	resp, err := m.apiRawGET(opCtx, urlStr)
@@ -386,7 +386,7 @@ func (m *gdriveMount) readAt(opCtx context.Context, p string, offset, length int
 	if err != nil {
 		return nil, err
 	}
-	meta, err := m.apiGET(opCtx, fmt.Sprintf(m.driveBase+"/files/%s?fields=mimeType,size,trashed,name,parents", driveID))
+	meta, err := m.apiGET(opCtx, fmt.Sprintf(m.driveBase+"/files/%s?fields=mimeType,size,trashed,name,parents", driveIDPath(driveID)))
 	if err != nil {
 		return nil, err
 	}
@@ -404,9 +404,9 @@ func (m *gdriveMount) readAt(opCtx context.Context, p string, offset, length int
 	var urlStr string
 	if strings.HasPrefix(mimeType, "application/vnd.google-apps.") {
 		urlStr = fmt.Sprintf(m.driveBase+"/files/%s/export?mimeType=%s",
-			driveID, url.QueryEscape(exportMimeFor(mimeType)))
+			driveIDPath(driveID), url.QueryEscape(exportMimeFor(mimeType)))
 	} else {
-		urlStr = fmt.Sprintf(m.driveBase+"/files/%s?alt=media", driveID)
+		urlStr = fmt.Sprintf(m.driveBase+"/files/%s?alt=media", driveIDPath(driveID))
 	}
 	resp, err := m.apiRawGETRange(opCtx, urlStr, offset, offset+length-1)
 	if err != nil {
@@ -553,7 +553,7 @@ func (m *gdriveMount) remove(opCtx context.Context, p string) error {
 	}
 
 	if err := m.apiDELETE(opCtx, fmt.Sprintf(
-		m.driveBase+"/files/%s", driveID)); err != nil {
+		m.driveBase+"/files/%s", driveIDPath(driveID))); err != nil {
 		return err
 	}
 	m.cacheDeleteTree(p)
@@ -598,7 +598,7 @@ func (m *gdriveMount) rename(opCtx context.Context, op, np string) error {
 		}
 	}
 
-	urlStr := fmt.Sprintf(m.driveBase+"/files/%s?fields=id", driveID)
+	urlStr := fmt.Sprintf(m.driveBase+"/files/%s?fields=id", driveIDPath(driveID))
 
 	if oldParent != newParent {
 		oldParentID, err := m.resolvePath(opCtx, oldParent)
@@ -654,7 +654,7 @@ func (m *gdriveMount) getThumbnail(opCtx context.Context, p string, sizePx int) 
 
 	meta, err := m.apiGET(opCtx, fmt.Sprintf(
 		m.driveBase+"/files/%s?fields=thumbnailLink,mimeType,trashed,name,parents",
-		driveID))
+		driveIDPath(driveID)))
 	if err != nil {
 		return nil, err
 	}
@@ -1107,7 +1107,7 @@ func (m *gdriveMount) uploadFile(ctx context.Context, path string, data *io.Sect
 		meta = map[string]interface{}{"name": name}
 		urlStr = fmt.Sprintf(
 			m.uploadBase+"/files/%s?uploadType=multipart&fields=id",
-			existingID)
+			driveIDPath(existingID))
 		method = "PATCH"
 	} else {
 		meta = map[string]interface{}{"name": name, "parents": []string{parentID}}
@@ -1173,8 +1173,11 @@ func (m *gdriveMount) uploadFile(ctx context.Context, path string, data *io.Sect
 	return nil
 }
 
-// queryEscaper escapes a name for a quoted string in a Drive search query.
+// queryEscaper escapes a value for a quoted string in a Drive search query.
 var queryEscaper = strings.NewReplacer(`\`, `\\`, `'`, `\'`)
+
+// driveIDPath escapes a Drive file ID for use as one URL path segment.
+func driveIDPath(id string) string { return url.PathEscape(id) }
 
 // resolvePath walks the path segment-by-segment, consulting the cache
 // and falling back to Drive queries by (parent, name).
@@ -1202,7 +1205,7 @@ func (m *gdriveMount) resolvePath(ctx context.Context, path string) (string, err
 			m.cacheDeleteTree(builtPath)
 		}
 
-		query := fmt.Sprintf("'%s' in parents and name = '%s' and trashed = false", currentID, queryEscaper.Replace(comp))
+		query := fmt.Sprintf("'%s' in parents and name = '%s' and trashed = false", queryEscaper.Replace(currentID), queryEscaper.Replace(comp))
 		urlStr := fmt.Sprintf(
 			m.driveBase+"/files?q=%s&fields=files(id)&pageSize=1",
 			url.QueryEscape(query))
