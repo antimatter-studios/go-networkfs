@@ -218,7 +218,7 @@ run_up() { start_up state "$@"; result_of state; }
 # fails, and nothing in them depends on how long anything takes beside them.
 NAMES_BEFORE="$NAMES"
 NAMES="samba sftp s3"
-worker no-image start_up no-image SERVERS_UP_JOBS=8 FAKE_PULL_FAIL=alpine:3.20.10
+worker no-image start_up no-image SERVERS_UP_JOBS=8 FAKE_PULL_FAIL=alpine:3.23.8
 NAMES="s3 ftp"
 worker once start_up once SERVERS_UP_JOBS=8 FAKE_PULL_FAIL=fixture/s3:1 FAKE_PULL_FAIL_TIMES=1
 NAMES="s3"
@@ -279,7 +279,7 @@ check_equal "server image pulls never overlap" "" "$(awk '
     /^pull-end / {active = 0}
 ' "$calls")"
 
-required_images=(alpine:3.20.10 fixture/ftp:1 fixture/mock-compiler:1 fixture/s3:1)
+required_images=(alpine:3.23.8 fixture/ftp:1 fixture/mock-compiler:1 fixture/s3:1)
 check_equal "each required image is pulled exactly once" \
     "$(printf '%s\n' "${required_images[@]}" | LC_ALL=C sort)" \
     "$(awk '/^pull-end / {print $2}' "$calls" | LC_ALL=C sort)"
@@ -294,23 +294,23 @@ check_equal "the small servers' image is built once, however many start at once"
 early="$(awk '
     /^pull-end / {have[$2] = 1; next}
     function need(what, image) {if (!(image in have)) print what " before " image}
-    /^build go-networkfs-servers:/  {need("servers", "alpine:3.20.10")}
+    /^build go-networkfs-servers:/  {need("servers", "alpine:3.23.8")}
     /^build go-networkfs-mockapi:/  {need("mockapi", "fixture/mock-compiler:1")}
     /^run .*fixture\/s3:1/          {need("s3", "fixture/s3:1")}
     /^run .*fixture\/ftp:1/         {need("ftp", "fixture/ftp:1")}
 ' "$calls")"
 check_equal "no server starts before its own images" "" "$early"
 check_equal "every one of them was seen starting" 8 "$(grep -c '^run .*--name go-networkfs-' "$calls")"
-check_equal "images are fetched in the order the servers are named" "alpine:3.20.10" \
+check_equal "images are fetched in the order the servers are named" "alpine:3.23.8" \
     "$(awk '/^pull-start / {print $2; exit}' "$calls")"
 
 # --- An image that cannot be fetched is named, with the servers it stops. ----
 join_workers no-image || fails=$((fails + 1))
 result_of no-image
 check_equal "an image that cannot be fetched fails the command" 1 "$rc"
-check_contains "the image is named" "alpine:3.20.10" "$err"
+check_contains "the image is named" "alpine:3.23.8" "$err"
 check_contains "both servers it stops are named" "failed to start: samba sftp" "$err"
-check_equal "it is asked for three times at most, whatever number of servers need it" 3 "$(grep -c '^pull-start alpine:3.20.10$' "$state/calls")"
+check_equal "it is asked for three times at most, whatever number of servers need it" 3 "$(grep -c '^pull-start alpine:3.23.8$' "$state/calls")"
 check_contains "a server that does not need it still comes up" "s3       127.0.0.1" "$out"
 
 # --- The small servers' image does not build: each of them is named, no other. ---
