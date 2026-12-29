@@ -392,7 +392,7 @@ func (d *SFTPDriver) stat(path string) (api.FileInfo, error) {
 		}
 		fi, err := client.Stat(absPath)
 		if err != nil {
-			return err
+			return mapMissing(err, client.Stat, absPath)
 		}
 		info = api.FileInfo{
 			Name:    fi.Name(),
@@ -421,11 +421,11 @@ func (d *SFTPDriver) listdir(path string) ([]api.FileInfo, error) {
 	err := m.withReconnect("list_dir", func(client *sftp.Client) error {
 		absPath, err := m.resolvePath(client, path, true)
 		if err != nil {
-			return err
+			return mapMissing(err, client.Stat, absPath)
 		}
 		files, err := client.ReadDir(absPath)
 		if err != nil {
-			return notDirectory(err, absPath, path, client.Stat)
+			return mapMissing(notDirectory(err, absPath, path, client.Stat), client.Stat, absPath)
 		}
 
 		prefix := path
@@ -469,7 +469,7 @@ func (d *SFTPDriver) openfile(path string) (io.ReadCloser, error) {
 		}
 		f, err := client.Open(absPath)
 		if err != nil {
-			return err
+			return mapMissing(err, client.Stat, absPath)
 		}
 		file = f
 		return nil
@@ -498,7 +498,7 @@ func (d *SFTPDriver) createfile(path string) (io.WriteCloser, error) {
 		}
 		f, err := client.Create(absPath)
 		if err != nil {
-			return err
+			return mapMissing(err, client.Stat, absPath)
 		}
 		file = f
 		return nil
@@ -524,7 +524,7 @@ func (d *SFTPDriver) mkdir(path string) error {
 		if err != nil {
 			return err
 		}
-		return client.Mkdir(absPath)
+		return mapMissing(client.Mkdir(absPath), client.Stat, absPath)
 	})
 }
 
@@ -569,7 +569,7 @@ func (d *SFTPDriver) remove(path string) error {
 		if err != nil {
 			return err
 		}
-		return removeNode(client, absPath)
+		return mapMissing(removeNode(client, absPath), client.Lstat, absPath)
 	})
 }
 
@@ -591,7 +591,7 @@ func (d *SFTPDriver) readlink(path string) (string, error) {
 		}
 		t, err := client.ReadLink(absPath)
 		if err != nil {
-			return err
+			return mapMissing(err, client.Lstat, absPath)
 		}
 		target = t
 		return nil
@@ -614,7 +614,7 @@ func (d *SFTPDriver) symlink(target, linkPath string) error {
 		if err != nil {
 			return err
 		}
-		return client.Symlink(target, absLinkPath)
+		return mapMissing(client.Symlink(target, absLinkPath), client.Lstat, absLinkPath)
 	})
 }
 
@@ -636,7 +636,7 @@ func (d *SFTPDriver) statfs(path string) (api.FSInfo, error) {
 		}
 		vfs, err := client.StatVFS(absPath)
 		if err != nil {
-			return err
+			return mapMissing(err, client.Stat, absPath)
 		}
 		info = api.FSInfo{
 			Total:     vfs.TotalSpace(),
@@ -671,7 +671,7 @@ func (d *SFTPDriver) rename(oldPath, newPath string) error {
 		if err != nil {
 			return err
 		}
-		return client.Rename(absOldPath, absNewPath)
+		return mapMissing(client.Rename(absOldPath, absNewPath), client.Lstat, absOldPath, path.Dir(absNewPath))
 	})
 }
 
@@ -696,7 +696,7 @@ func (d *SFTPDriver) renameOver(oldPath, newPath string) error {
 		if err != nil {
 			return err
 		}
-		return client.PosixRename(absOldPath, absNewPath)
+		return mapMissing(client.PosixRename(absOldPath, absNewPath), client.Lstat, absOldPath, path.Dir(absNewPath))
 	})
 	if errors.Is(err, sftp.ErrSSHFxOpUnsupported) {
 		return fmt.Errorf("%w: the SFTP server has no posix-rename@openssh.com extension", api.ErrNotSupported)

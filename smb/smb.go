@@ -24,6 +24,7 @@ import (
 	"github.com/antimatter-studios/go-networkfs/internal/observe"
 	"github.com/antimatter-studios/go-networkfs/internal/oplog"
 	"github.com/antimatter-studios/go-networkfs/internal/pathconfine"
+	"github.com/antimatter-studios/go-networkfs/internal/sentinel"
 	"github.com/antimatter-studios/go-networkfs/pkg/api"
 	smb2 "github.com/antimatter-studios/go-smb2-hirochachacha/v2"
 )
@@ -260,6 +261,16 @@ func isConnError(err error) bool {
 		strings.Contains(msg, "session expired")
 }
 
+// mapError makes the library's error for a missing path match
+// api.ErrNotFound. The library reports os.ErrNotExist only when the server
+// answered that the name or the path to it does not exist.
+func mapError(err error) error {
+	if errors.Is(err, os.ErrNotExist) {
+		return sentinel.Wrap(err, api.ErrNotFound)
+	}
+	return err
+}
+
 // withReconnect retries an operation on this mount, even if a remount has
 // already published another one. Only the goroutine that sees the failed
 // connection still installed needs to reconnect.
@@ -274,7 +285,7 @@ func (d *smbMount) withReconnect(name string, op func(*smb2.Share) error) error 
 	cause := net.ErrClosed // lost before this operation began
 	if current != nil {
 		if cause = op(current); !isConnError(cause) {
-			return cause
+			return mapError(cause)
 		}
 	}
 
@@ -288,7 +299,7 @@ func (d *smbMount) withReconnect(name string, op func(*smb2.Share) error) error 
 	}
 	current = d.shareFS
 	d.mu.Unlock()
-	return op(current)
+	return mapError(op(current))
 }
 
 // cleanPath strips the rootPath prefix semantics. SMB share paths are

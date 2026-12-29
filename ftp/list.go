@@ -111,7 +111,7 @@ func (d *FTPDriver) listDirFunc(ctx context.Context, path string, yield func(api
 		// The pool's slot is held only to open the connection, which goftp
 		// does not count against it, so a nested listing never waits for
 		// the one around it.
-		return p.do(func(client *goftp.Client) error {
+		return p.mapMissing(p.do(func(client *goftp.Client) error {
 			var err error
 			absPath, err = resolveFTPPathWith(client.ReadDir, rootPath, path, true)
 			if err != nil {
@@ -133,7 +133,7 @@ func (d *FTPDriver) listDirFunc(ctx context.Context, path string, yield func(api
 			parse = func(line string) (*listing, error) { return parseLIST(line, loc) }
 			raw, data, err = openListing(client, "LIST "+absPath)
 			return err
-		})
+		}), absPath)
 	})
 	if err != nil {
 		return err
