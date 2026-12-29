@@ -493,12 +493,11 @@ func (d *FTPDriver) stat(path string) (api.FileInfo, error) {
 	}
 
 	var info api.FileInfo
-	absPath, err := pathconfine.Confine(rootPath, path)
-	if err != nil {
-		return api.FileInfo{}, err
-	}
-
-	err = d.withReconnect("stat", client, func(client *pool) error {
+	err := d.withReconnect("stat", client, func(client *pool) error {
+		absPath, err := resolveFTPPath(client, rootPath, path, true)
+		if err != nil {
+			return err
+		}
 		fi, err := client.Stat(absPath)
 		if err != nil {
 			return err
@@ -563,13 +562,13 @@ func (d *FTPDriver) listdir(path string) ([]api.FileInfo, error) {
 		return nil, api.ErrNotConnected
 	}
 
-	absPath, err := pathconfine.Confine(rootPath, path)
-	if err != nil {
-		return nil, err
-	}
 	var result []api.FileInfo
 
-	err = d.withReconnect("list_dir", client, func(client *pool) error {
+	err := d.withReconnect("list_dir", client, func(client *pool) error {
+		absPath, err := resolveFTPPath(client, rootPath, path, true)
+		if err != nil {
+			return err
+		}
 		entries, err := client.ReadDir(absPath)
 		if err != nil {
 			return err
@@ -605,7 +604,7 @@ func (d *FTPDriver) openfile(path string) (io.ReadCloser, error) {
 		return nil, err
 	}
 
-	absPath, err := pathconfine.Confine(rootPath, path)
+	absPath, err := resolveFTPPath(client, rootPath, path, true)
 	if err != nil {
 		return nil, err
 	}
@@ -728,8 +727,7 @@ func (d *FTPDriver) createfile(path string) (io.WriteCloser, error) {
 		return nil, err
 	}
 
-	absPath, err := pathconfine.Confine(rootPath, path)
-	if err != nil {
+	if _, err := pathconfine.Confine(rootPath, path); err != nil {
 		return nil, err
 	}
 	pr, pw := io.Pipe()
@@ -739,7 +737,7 @@ func (d *FTPDriver) createfile(path string) (io.WriteCloser, error) {
 	// pipe can only be read once, so a retry would upload whatever was
 	// left of it rather than the file.
 	go func() {
-		err := client.Store(absPath, pr, w.aborted)
+		err := client.StoreConfined(rootPath, path, pr, w.aborted)
 		// Unblock any Write still waiting on a pipe nothing is reading.
 		pr.CloseWithError(err)
 		w.done <- err
@@ -755,11 +753,11 @@ func (d *FTPDriver) mkdir(path string) error {
 		return api.ErrNotConnected
 	}
 
-	absPath, err := pathconfine.Confine(rootPath, path)
-	if err != nil {
-		return err
-	}
 	return d.withReconnect("mkdir", client, func(client *pool) error {
+		absPath, err := resolveFTPPath(client, rootPath, path, true)
+		if err != nil {
+			return err
+		}
 		return client.Mkdir(absPath)
 	})
 }
@@ -785,7 +783,15 @@ func removeNode(client *pool, absPath string) error {
 		if name == "." || name == ".." || strings.ContainsAny(name, "/\\") {
 			continue
 		}
-		if err := removeNode(client, path.Join(absPath, name)); err != nil {
+		child := path.Join(absPath, name)
+		if entry.Mode()&os.ModeSymlink != 0 {
+			// Remove the link, never recurse through it into its target.
+			if err := client.Delete(child); err != nil {
+				return err
+			}
+			continue
+		}
+		if err := removeNode(client, child); err != nil {
 			return err
 		}
 	}
@@ -800,11 +806,20 @@ func (d *FTPDriver) remove(path string) error {
 		return api.ErrNotConnected
 	}
 
-	absPath, err := pathconfine.Confine(rootPath, path)
-	if err != nil {
-		return err
-	}
 	return d.withReconnect("remove", client, func(client *pool) error {
+		absPath, err := resolveFTPPath(client, rootPath, path, false)
+		if err != nil {
+			return err
+		}
+		entry, err := ftpEntryAt(client, absPath)
+		if err != nil {
+			return err
+		}
+		if entry.Symlink {
+			// Delete the link itself; never fall back to RMD, which some servers
+			// apply to the target directory instead of the link.
+			return client.Delete(absPath)
+		}
 		return removeNode(client, absPath)
 	})
 }
@@ -816,16 +831,15 @@ func (d *FTPDriver) rename(oldPath, newPath string) error {
 		return api.ErrNotConnected
 	}
 
-	absOldPath, err := pathconfine.Confine(rootPath, oldPath)
-	if err != nil {
-		return err
-	}
-	absNewPath, err := pathconfine.Confine(rootPath, newPath)
-	if err != nil {
-		return err
-	}
-
 	return d.withReconnect("rename", client, func(client *pool) error {
+		absOldPath, err := resolveFTPPath(client, rootPath, oldPath, false)
+		if err != nil {
+			return err
+		}
+		absNewPath, err := resolveFTPPath(client, rootPath, newPath, false)
+		if err != nil {
+			return err
+		}
 		return client.Rename(absOldPath, absNewPath)
 	})
 }
@@ -838,12 +852,12 @@ func (d *FTPDriver) checksum(path, algorithm string) (string, error) {
 		return "", api.ErrNotConnected
 	}
 
-	absPath, err := pathconfine.Confine(rootPath, path)
-	if err != nil {
-		return "", err
-	}
 	var sum string
-	err = d.withReconnect("checksum", client, func(client *pool) error {
+	err := d.withReconnect("checksum", client, func(client *pool) error {
+		absPath, err := resolveFTPPath(client, rootPath, path, true)
+		if err != nil {
+			return err
+		}
 		algos, err := client.ChecksumAlgorithms()
 		if err != nil {
 			return err
@@ -965,7 +979,7 @@ func (d *FTPDriver) readAt(path string, offset, length int64) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	absPath, err := pathconfine.Confine(rootPath, path)
+	absPath, err := resolveFTPPath(client, rootPath, path, true)
 	if err != nil {
 		return nil, err
 	}

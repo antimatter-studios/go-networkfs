@@ -20,7 +20,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/antimatter-studios/go-networkfs/internal/pathconfine"
 	"github.com/antimatter-studios/go-networkfs/pkg/api"
 	"github.com/antimatter-studios/goftp"
 )
@@ -97,20 +96,20 @@ func (d *FTPDriver) ListDirFunc(ctx context.Context, path string, yield func(api
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	absPath, err := pathconfine.Confine(rootPath, path)
-	if err != nil {
-		return err
-	}
-
+	var absPath string
 	var raw goftp.RawConn
 	var data net.Conn
 	var parse func(string) (*listing, error)
-	err = d.withReconnect("list_dir", current, func(p *pool) error {
+	err := d.withReconnect("list_dir", current, func(p *pool) error {
 		// The pool's slot is held only to open the connection, which goftp
 		// does not count against it, so a nested listing never waits for
 		// the one around it.
 		return p.do(func(client *goftp.Client) error {
 			var err error
+			absPath, err = resolveFTPPathWith(client.ReadDir, rootPath, path, true)
+			if err != nil {
+				return err
+			}
 			if !p.noMLSD.Load() {
 				raw, data, err = openListing(client, "MLSD "+absPath)
 				var refused *replyError
