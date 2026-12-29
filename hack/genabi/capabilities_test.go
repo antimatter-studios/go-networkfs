@@ -54,6 +54,7 @@ var internalInterfaces = map[string]string{
 	"Aborter":       "a writer's, reached through abort",
 	"ConfigChecker": "asked by mount",
 	"Driver":        "not optional",
+	"Observer":      "a Go caller's hook attached through context, with no driver capability export",
 	"Secret":        "a credential held by a host or MemorySecret, not a driver capability",
 	"SecretStore":   "a host's credential store, not a driver capability",
 	"WaitCanceller": "asked by unmount",

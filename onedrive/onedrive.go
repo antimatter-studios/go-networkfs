@@ -37,6 +37,7 @@ import (
 
 	"github.com/antimatter-studios/go-networkfs/internal/bodylimit"
 	"github.com/antimatter-studios/go-networkfs/internal/mountslot"
+	"github.com/antimatter-studios/go-networkfs/internal/observe"
 	"github.com/antimatter-studios/go-networkfs/internal/oplog"
 	"github.com/antimatter-studios/go-networkfs/internal/urlguard"
 	"github.com/antimatter-studios/go-networkfs/pkg/api"
@@ -70,8 +71,10 @@ var (
 
 type OneDriveDriver struct {
 	// log is the current mount's (api.WithLogger).
-	log    atomic.Pointer[oplog.Log]
-	mounts mountslot.Slot[*onedriveMount]
+	log atomic.Pointer[oplog.Log]
+	// observed is the current mount's observer (api.WithObserver).
+	observed observe.Slot
+	mounts   mountslot.Slot[*onedriveMount]
 	// refreshToken is the newest refresh token of the current or last mount,
 	// so the host can read back a token Microsoft rotated.
 	refreshToken atomic.Pointer[refreshTokenCell]
@@ -137,7 +140,12 @@ func (d *OneDriveDriver) Stats() *api.MountStats { return d.mounts.Stats() }
 // rotated during the mount. It remains readable after Unmount so a host can
 // persist it and mount again with it.
 func (d *OneDriveDriver) RefreshToken() string {
-	return d.refreshToken.Load().get()
+	var token string
+	_ = observe.Do(&d.observed, "refresh_token", "", func() error {
+		token = d.refreshToken.Load().get()
+		return nil
+	})
+	return token
 }
 
 // base and tokenEndpoint return the endpoints this driver was mounted with,
@@ -261,12 +269,18 @@ func (d *OneDriveDriver) stat(path string) (api.FileInfo, error) {
 
 func (d *OneDriveDriver) listdir(path string) ([]api.FileInfo, error) {
 	return api.CollectDir(func(yield func(api.FileInfo) error) error {
-		return d.ListDirFunc(context.Background(), path, yield)
+		return d.listDirFunc(context.Background(), path, yield)
 	})
 }
 
 // ListDirFunc implements api.DirStreamer.
 func (d *OneDriveDriver) ListDirFunc(ctx context.Context, path string, yield func(api.FileInfo) error) error {
+	return observe.List(&d.observed, path, yield, func(yield func(api.FileInfo) error) error {
+		return d.listDirFunc(ctx, path, yield)
+	})
+}
+
+func (d *OneDriveDriver) listDirFunc(ctx context.Context, path string, yield func(api.FileInfo) error) error {
 	done, yield := d.log.Load().TimeListing(yield)
 	defer done()
 	ctx = oplog.WithOp(ctx, "list_dir")
@@ -809,7 +823,7 @@ func (d *OneDriveDriver) readAt(ctx context.Context, path string, offset, length
 // ReadAt implements api.RangeReader with a Graph Range request.
 func (d *OneDriveDriver) ReadAt(ctx context.Context, path string, offset, length int64) ([]byte, error) {
 	defer d.log.Load().Time("read_at")()
-	return api.Await(ctx, func() ([]byte, error) { return d.readAt(oplog.WithOp(ctx, "read_at"), path, offset, length) })
+	return observe.Await(ctx, &d.observed, "read_at", path, func() ([]byte, error) { return d.readAt(oplog.WithOp(ctx, "read_at"), path, offset, length) })
 }
 
 // --- HTTP / auth ----------------------------------------------------------
@@ -1109,49 +1123,49 @@ func splitParent(path string) (parent, name string) {
 func (d *OneDriveDriver) Mount(ctx context.Context, config map[string]string) error {
 	log := oplog.New(ctx, "onedrive")
 	defer log.Time("mount")()
-	return api.AwaitErr(ctx, func() error { return d.mount(config, log) })
+	return d.observed.Mount(ctx, func() error { return d.mount(config, log) })
 }
 
 func (d *OneDriveDriver) Unmount(ctx context.Context) error {
 	defer d.log.Load().Time("unmount")()
-	return api.AwaitErr(ctx, func() error { return d.unmount() })
+	return d.observed.Unmount(ctx, func() error { return d.unmount() })
 }
 
 func (d *OneDriveDriver) Stat(ctx context.Context, path string) (api.FileInfo, error) {
 	defer d.log.Load().Time("stat")()
-	return api.Await(ctx, func() (api.FileInfo, error) { return d.stat(path) })
+	return observe.Await(ctx, &d.observed, "stat", path, func() (api.FileInfo, error) { return d.stat(path) })
 }
 
 func (d *OneDriveDriver) ListDir(ctx context.Context, path string) ([]api.FileInfo, error) {
-	return api.Await(ctx, func() ([]api.FileInfo, error) { return d.listdir(path) })
+	return observe.Await(ctx, &d.observed, "list_dir", path, func() ([]api.FileInfo, error) { return d.listdir(path) })
 }
 
 func (d *OneDriveDriver) OpenFile(ctx context.Context, path string) (io.ReadCloser, error) {
 	defer d.log.Load().Time("open_file")()
-	return api.Await(ctx, func() (io.ReadCloser, error) { return d.openfile(path) })
+	return observe.Open(ctx, &d.observed, path, func() (io.ReadCloser, error) { return d.openfile(path) })
 }
 
 func (d *OneDriveDriver) CreateFile(ctx context.Context, path string) (io.WriteCloser, error) {
 	defer d.log.Load().Time("create_file")()
-	return api.Await(ctx, func() (io.WriteCloser, error) { return d.createfile(path) })
+	return observe.Create(ctx, &d.observed, "create_file", path, func() (io.WriteCloser, error) { return d.createfile(path) })
 }
 
 func (d *OneDriveDriver) Mkdir(ctx context.Context, path string) error {
 	defer d.log.Load().Time("mkdir")()
-	return api.AwaitErr(ctx, func() error { return d.mkdir(path) })
+	return observe.AwaitErr(ctx, &d.observed, "mkdir", path, func() error { return d.mkdir(path) })
 }
 
 func (d *OneDriveDriver) Remove(ctx context.Context, path string) error {
 	defer d.log.Load().Time("remove")()
-	return api.AwaitErr(ctx, func() error { return d.remove(path) })
+	return observe.AwaitErr(ctx, &d.observed, "remove", path, func() error { return d.remove(path) })
 }
 
 func (d *OneDriveDriver) Rename(ctx context.Context, oldPath, newPath string) error {
 	defer d.log.Load().Time("rename")()
-	return api.AwaitErr(ctx, func() error { return d.rename(oldPath, newPath) })
+	return observe.AwaitErr(ctx, &d.observed, "rename", oldPath, func() error { return d.rename(oldPath, newPath) })
 }
 
 func (d *OneDriveDriver) GetThumbnail(ctx context.Context, path string, sizePx int) ([]byte, error) {
 	defer d.log.Load().Time("get_thumbnail")()
-	return api.Await(ctx, func() ([]byte, error) { return d.getthumbnail(path, sizePx) })
+	return observe.Await(ctx, &d.observed, "get_thumbnail", path, func() ([]byte, error) { return d.getthumbnail(path, sizePx) })
 }

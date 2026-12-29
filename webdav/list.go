@@ -27,6 +27,7 @@ import (
 	"strings"
 	"time"
 
+	observer "github.com/antimatter-studios/go-networkfs/internal/observe"
 	"github.com/antimatter-studios/go-networkfs/pkg/api"
 	"github.com/studio-b12/gowebdav"
 )
@@ -178,6 +179,12 @@ func (m *webdavMount) statContext(ctx context.Context, full string) (api.FileInf
 // runs, so a server that gives up on a slow reader ends the listing with an
 // error.
 func (d *WebDAVDriver) ListDirFunc(ctx context.Context, path string, yield func(api.FileInfo) error) error {
+	return observer.List(&d.observed, path, yield, func(yield func(api.FileInfo) error) error {
+		return d.listDirFunc(ctx, path, yield)
+	})
+}
+
+func (d *WebDAVDriver) listDirFunc(ctx context.Context, path string, yield func(api.FileInfo) error) error {
 	done, yield := d.log.Load().TimeListing(yield)
 	defer done()
 	m, release := d.mounts.Acquire()
