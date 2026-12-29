@@ -336,7 +336,7 @@ func (d *SMBDriver) stat(path string) (api.FileInfo, error) {
 	defer release()
 
 	var info api.FileInfo
-	cp, err := m.confinedPath(path)
+	cp, err := m.resolvePathWithReconnect("stat", path, true)
 	if err != nil {
 		return api.FileInfo{}, err
 	}
@@ -368,7 +368,7 @@ func (d *SMBDriver) listdir(path string) ([]api.FileInfo, error) {
 	}
 	defer release()
 
-	cp, err := m.confinedPath(path)
+	cp, err := m.resolvePathWithReconnect("list_dir", path, true)
 	if err != nil {
 		return nil, err
 	}
@@ -425,7 +425,7 @@ func (d *SMBDriver) ListDirFunc(ctx context.Context, path string, yield func(api
 		return err
 	}
 
-	cp, err := m.confinedPath(path)
+	cp, err := m.resolvePathWithReconnect("list_dir", path, true)
 	if err != nil {
 		return err
 	}
@@ -494,7 +494,7 @@ func (d *SMBDriver) openfile(path string) (io.ReadCloser, error) {
 		return nil, api.ErrNotConnected
 	}
 
-	cp, err := m.confinedPath(path)
+	cp, err := m.resolvePathWithReconnect("open_file", path, true)
 	if err != nil {
 		release()
 		return nil, err
@@ -544,7 +544,7 @@ func (d *SMBDriver) createfile(path string) (io.WriteCloser, error) {
 		return nil, api.ErrNotConnected
 	}
 
-	cp, err := m.confinedPath(path)
+	cp, err := m.resolvePathWithReconnect("create_file", path, true)
 	if err != nil {
 		release()
 		return nil, err
@@ -580,7 +580,7 @@ func (d *SMBDriver) mkdir(path string) error {
 	}
 	defer release()
 
-	cp, err := m.confinedPath(path)
+	cp, err := m.resolvePathWithReconnect("mkdir", path, true)
 	if err != nil {
 		return err
 	}
@@ -598,7 +598,7 @@ func (d *SMBDriver) remove(path string) error {
 	}
 	defer release()
 
-	cp, err := m.confinedPath(path)
+	cp, err := m.resolvePathWithReconnect("remove", path, false)
 	if err != nil {
 		return err
 	}
@@ -647,11 +647,11 @@ func (d *SMBDriver) rename(oldPath, newPath string) error {
 	}
 	defer release()
 
-	absOld, err := m.confinedPath(oldPath)
+	absOld, err := m.resolvePathWithReconnect("rename", oldPath, false)
 	if err != nil {
 		return err
 	}
-	absNew, err := m.confinedPath(newPath)
+	absNew, err := m.resolvePathWithReconnect("rename", newPath, false)
 	if err != nil {
 		return err
 	}

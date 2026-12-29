@@ -315,7 +315,10 @@ func (m *webdavMount) fullPath(requested string) string {
 }
 
 // safeFullPath validates that requested stays inside pathPrefix before
-// building the request path.
+// building the request path. It is lexical only: WebDAV has no standard
+// READLINK or canonical-realpath property, so a symlink on the server can
+// still resolve outside pathPrefix (issue #310). Confining symlinks needs
+// server-side configuration or a non-standard property contract.
 func (m *webdavMount) safeFullPath(requested string) (string, error) {
 	root := m.pathPrefix
 	if root == "" {
