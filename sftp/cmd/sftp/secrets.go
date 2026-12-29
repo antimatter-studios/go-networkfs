@@ -103,5 +103,8 @@ func sftp_mount_secrets(mountID C.int, configJSON *C.char, keys **C.char, values
 	err = api.WithSecrets(config, secrets, func(merged map[string]string) error {
 		return mountConfig(int(mountID), merged)
 	})
+	if errors.Is(err, errMountIDInUse) {
+		return secretsResult(outErr, err, -1)
+	}
 	return secretsResult(outErr, err, 1)
 }

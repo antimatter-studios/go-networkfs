@@ -183,8 +183,11 @@ Rules:
 - Every function that returns memory to the caller allocates it with
   `C.CString` / `C.CBytes` and documents that the caller must free it
   via `<name>_free`.
-- Error codes: `0` success, `1` generic failure, `-1` bad input.
-  Detailed error text comes back via the `outJSON` out-parameter.
+- Error codes: `0` success, `1` generic failure, `-1` bad input, and `-2`
+  when a per-driver archive that holds one connection is asked to mount a
+  second mount ID while another is live. Detailed error text comes back via
+  the `outJSON` out-parameter; `<driver>_mount_secrets` reports the refused
+  mount ID in its error message.
 
 ## The combined dispatcher
 

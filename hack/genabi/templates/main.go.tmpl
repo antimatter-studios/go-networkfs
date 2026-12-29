@@ -23,8 +23,11 @@ import "C"
 
 import (
 	"encoding/json"
-{{- if .NeedsErrors}}
+{{- if or .NeedsErrors (not .MountTable)}}
 	"errors"
+{{- end}}
+{{- if not .MountTable}}
+	"fmt"
 {{- end}}
 	"math"
 	"unsafe"
@@ -40,6 +43,17 @@ import (
 var mounts = api.NewMountManager()
 {{- else -}}
 var driver api.Driver = &{{.Name}}.{{.Type}}{}
+
+// errMountIDInUse reports a mount naming a second ID while this archive's
+// single connection is mounted under another; callers must unmount it first.
+var errMountIDInUse = errors.New("mount ID already in use")
+
+// mountedID and hasMount record the one mount this archive's driver holds.
+// connecting guards both.
+var (
+	mountedID int
+	hasMount  bool
+)
 {{- end}}
 
 // --- local cgo marshaling helpers (see above) -------------------------------
@@ -137,7 +151,9 @@ func {{.Name}}_version() *C.char {
 // deadline_ms in the config gives this mount and each call on it a deadline;
 // see {{.Name}}_set_deadline_ms.
 // Returns: 0 on success, 1 on mount failure, a passed deadline included, -1 on
-// invalid JSON
+// invalid JSON{{if not .MountTable}}, and -2 when another mount ID is already
+// live in this archive (one connection per archive; unmount it first). Calls
+// naming any ID other than the live one fail with "mount not found"{{end}}
 //
 //export {{.Name}}_mount
 func {{.Name}}_mount(mountID C.int, configJSON *C.char) C.int {
@@ -154,6 +170,9 @@ func {{.Name}}_mount(mountID C.int, configJSON *C.char) C.int {
 	}
 {{- else}}
 	if err := mountConfig(int(mountID), config); err != nil {
+		if errors.Is(err, errMountIDInUse) {
+			return -2 // Another mount ID is live
+		}
 		return 1
 	}
 {{- end}}
@@ -165,11 +184,18 @@ func {{.Name}}_mount(mountID C.int, configJSON *C.char) C.int {
 func mountConfig(mountID int, config map[string]string) error {
 	connecting.Lock()
 	defer connecting.Unlock()
+	if hasMount && mountedID != mountID {
+		if _, ok := mounts.Get(mountedID); ok {
+			return fmt.Errorf("%w: mount ID %d is live; unmount it before mounting mount ID %d", errMountIDInUse, mountedID, mountID)
+		}
+		hasMount = false
+	}
 	if err := api.CheckConfig(currentDriver(), config); err != nil {
 		return err // Refused, and the live mount goes on
 	}
 	// A mount replaces the driver's connection, so open transfers end first.
 	mounts.DetachAll()
+	hasMount = false
 	driver := currentDriver()
 	ctx, cancel := deadlines.Context(int(mountID))
 	defer cancel()
@@ -180,6 +206,8 @@ func mountConfig(mountID int, config map[string]string) error {
 		return err
 	}
 	mounts.Attach(mountID, driver)
+	mountedID = mountID
+	hasMount = true
 	return nil
 }
 {{- end}}
@@ -195,7 +223,12 @@ func {{.Name}}_unmount(mountID C.int) C.int {
 {{- else}}
 	connecting.Lock()
 	defer connecting.Unlock()
+	if _, ok := mounts.Get(int(mountID)); !ok {
+		deadlines.Forget(int(mountID))
+		return 0 // Idempotent, and leaves another ID's mount alone
+	}
 	mounts.DetachAll()
+	hasMount = false
 	ctx, cancel := deadlines.Context(int(mountID))
 	defer cancel()
 	if err := currentDriver().Unmount(ctx); err != nil {
@@ -217,16 +250,12 @@ func {{.Name}}_unmount(mountID C.int) C.int {
 //
 //export {{.Name}}_stat
 func {{.Name}}_stat(mountID C.int, path *C.char, outJSON **C.char) C.int {
-{{- if .MountTable}}
 	driver, release, ok := mounts.Acquire(int(mountID))
 	if !ok {
 		setOutString(outJSON, "mount not found")
 		return 1
 	}
 	defer release()
-{{- else}}
-	driver := currentDriver()
-{{- end}}
 	ctx, cancel := deadlines.Context(int(mountID))
 	defer cancel()
 	info, err := driver.Stat(ctx, stringFromC(path))
@@ -242,16 +271,12 @@ func {{.Name}}_stat(mountID C.int, path *C.char, outJSON **C.char) C.int {
 //
 //export {{.Name}}_listdir
 func {{.Name}}_listdir(mountID C.int, path *C.char, outJSON **C.char) C.int {
-{{- if .MountTable}}
 	driver, release, ok := mounts.Acquire(int(mountID))
 	if !ok {
 		setOutString(outJSON, "mount not found")
 		return 1
 	}
 	defer release()
-{{- else}}
-	driver := currentDriver()
-{{- end}}
 	ctx, cancel := deadlines.Context(int(mountID))
 	defer cancel()
 	entries, err := driver.ListDir(ctx, stringFromC(path))
@@ -276,15 +301,11 @@ func {{.Name}}_openfile(mountID C.int, path *C.char, out *C.ByteSlice) C.int {
 	}
 	out.data = nil
 	out.len = 0
-{{- if .MountTable}}
 	driver, release, ok := mounts.Acquire(int(mountID))
 	if !ok {
 		return 1
 	}
 	defer release()
-{{- else}}
-	driver := currentDriver()
-{{- end}}
 	ctx, cancel := deadlines.Context(int(mountID))
 	defer cancel()
 	data, err := api.ReadFileContext(ctx, driver, stringFromC(path))
@@ -310,15 +331,11 @@ func {{.Name}}_writefile(mountID C.int, path *C.char, data C.ByteSlice) C.int {
 	if !ok {
 		return 1
 	}
-{{- if .MountTable}}
 	driver, release, ok := mounts.Acquire(int(mountID))
 	if !ok {
 		return 1
 	}
 	defer release()
-{{- else}}
-	driver := currentDriver()
-{{- end}}
 	ctx, cancel := deadlines.Context(int(mountID))
 	defer cancel()
 	if err := api.WriteFileContext(ctx, driver, stringFromC(path), goData); err != nil {
@@ -329,15 +346,11 @@ func {{.Name}}_writefile(mountID C.int, path *C.char, data C.ByteSlice) C.int {
 
 //export {{.Name}}_mkdir
 func {{.Name}}_mkdir(mountID C.int, path *C.char) C.int {
-{{- if .MountTable}}
 	driver, release, ok := mounts.Acquire(int(mountID))
 	if !ok {
 		return 1
 	}
 	defer release()
-{{- else}}
-	driver := currentDriver()
-{{- end}}
 	ctx, cancel := deadlines.Context(int(mountID))
 	defer cancel()
 	if err := driver.Mkdir(ctx, stringFromC(path)); err != nil {
@@ -348,15 +361,11 @@ func {{.Name}}_mkdir(mountID C.int, path *C.char) C.int {
 
 //export {{.Name}}_remove
 func {{.Name}}_remove(mountID C.int, path *C.char) C.int {
-{{- if .MountTable}}
 	driver, release, ok := mounts.Acquire(int(mountID))
 	if !ok {
 		return 1
 	}
 	defer release()
-{{- else}}
-	driver := currentDriver()
-{{- end}}
 	ctx, cancel := deadlines.Context(int(mountID))
 	defer cancel()
 	if err := driver.Remove(ctx, stringFromC(path)); err != nil {
@@ -367,15 +376,11 @@ func {{.Name}}_remove(mountID C.int, path *C.char) C.int {
 
 //export {{.Name}}_rename
 func {{.Name}}_rename(mountID C.int, oldPath *C.char, newPath *C.char) C.int {
-{{- if .MountTable}}
 	driver, release, ok := mounts.Acquire(int(mountID))
 	if !ok {
 		return 1
 	}
 	defer release()
-{{- else}}
-	driver := currentDriver()
-{{- end}}
 	ctx, cancel := deadlines.Context(int(mountID))
 	defer cancel()
 	if err := driver.Rename(ctx, stringFromC(oldPath), stringFromC(newPath)); err != nil {
@@ -402,7 +407,12 @@ func {{.Name}}_checksum(mountID C.int, path *C.char, algorithm *C.char, outHash 
 	if outErr != nil {
 		*outErr = nil
 	}
-	driver := currentDriver()
+	driver, release, ok := mounts.Acquire(int(mountID))
+	if !ok {
+		setOutString(outErr, "mount not found")
+		return 1
+	}
+	defer release()
 	ctx, cancel := deadlines.Context(int(mountID))
 	defer cancel()
 	sum, err := api.Checksum(ctx, driver, stringFromC(path), stringFromC(algorithm))
@@ -434,7 +444,12 @@ func {{.Name}}_readlink(mountID C.int, path *C.char, outTarget **C.char, outErr 
 	if outErr != nil {
 		*outErr = nil
 	}
-	driver := currentDriver()
+	driver, release, ok := mounts.Acquire(int(mountID))
+	if !ok {
+		setOutString(outErr, "mount not found")
+		return 1
+	}
+	defer release()
 	ctx, cancel := deadlines.Context(int(mountID))
 	defer cancel()
 	target, err := api.Readlink(ctx, driver, stringFromC(path))
@@ -458,7 +473,12 @@ func {{.Name}}_symlink(mountID C.int, target *C.char, linkPath *C.char, outErr *
 	if outErr != nil {
 		*outErr = nil
 	}
-	driver := currentDriver()
+	driver, release, ok := mounts.Acquire(int(mountID))
+	if !ok {
+		setOutString(outErr, "mount not found")
+		return 1
+	}
+	defer release()
 	ctx, cancel := deadlines.Context(int(mountID))
 	defer cancel()
 	if err := api.Symlink(ctx, driver, stringFromC(target), stringFromC(linkPath)); err != nil {
@@ -482,7 +502,12 @@ func {{.Name}}_statfs(mountID C.int, path *C.char, outJSON **C.char) C.int {
 	if outJSON != nil {
 		*outJSON = nil
 	}
-	driver := currentDriver()
+	driver, release, ok := mounts.Acquire(int(mountID))
+	if !ok {
+		setOutString(outJSON, "mount not found")
+		return 1
+	}
+	defer release()
 	ctx, cancel := deadlines.Context(int(mountID))
 	defer cancel()
 	info, err := api.StatFS(ctx, driver, stringFromC(path))

@@ -212,8 +212,12 @@ to allow for the largest one. After a `4` from `_writefile`, a `*_if` export or
 any other call that changes something, the server may have applied the change,
 or may still: look before trying again.
 
-A per-driver archive other than `libwebdav.a` holds one connection, and a
-mount or unmount that passes its deadline leaves it unmounted.
+A per-driver archive other than `libwebdav.a` holds one connection and one
+mount ID at a time: mounting a second ID while one is live is refused with
+`-2` (and `-1` with a message naming both IDs from `<driver>_mount_secrets`),
+and every call names only the live ID; any other ID fails with `mount not
+found`. Unmounting an unmounted ID succeeds without disturbing the live one.
+A mount or unmount that passes its deadline leaves the archive unmounted.
 
 ## Logging
 
@@ -617,9 +621,10 @@ call sets it to a message to free with `networkfs_free`.
   progress on its transfers and then abandons them: nothing is committed, and
   later calls say the mount was unmounted. Still release the handle, with
   `close` or `abort`. In a per-driver archive other than WebDAV's, which
-  holds one connection, any mount or unmount ends every open transfer, and a
-  transfer opens only on the mounted ID. A mount refused for its config alone
-  ends nothing.
+  holds one connection, any mount or unmount ends every open transfer, a
+  transfer opens only on the mounted ID, and mounting a second ID is refused
+  until the live one is unmounted. A mount refused for its config alone ends
+  nothing.
 
 In Go the same transfers are `MountManager.OpenReader` and `OpenWriter`.
 

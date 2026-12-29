@@ -26,6 +26,7 @@ import "C"
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"math"
 	"unsafe"
 
@@ -34,6 +35,17 @@ import (
 )
 
 var driver api.Driver = &s3.S3Driver{}
+
+// errMountIDInUse reports a mount naming a second ID while this archive's
+// single connection is mounted under another; callers must unmount it first.
+var errMountIDInUse = errors.New("mount ID already in use")
+
+// mountedID and hasMount record the one mount this archive's driver holds.
+// connecting guards both.
+var (
+	mountedID int
+	hasMount  bool
+)
 
 // --- local cgo marshaling helpers (see above) -------------------------------
 
@@ -125,7 +137,9 @@ func s3_version() *C.char {
 // deadline_ms in the config gives this mount and each call on it a deadline;
 // see s3_set_deadline_ms.
 // Returns: 0 on success, 1 on mount failure, a passed deadline included, -1 on
-// invalid JSON
+// invalid JSON, and -2 when another mount ID is already
+// live in this archive (one connection per archive; unmount it first). Calls
+// naming any ID other than the live one fail with "mount not found"
 //
 //export s3_mount
 func s3_mount(mountID C.int, configJSON *C.char) C.int {
@@ -135,6 +149,9 @@ func s3_mount(mountID C.int, configJSON *C.char) C.int {
 	}
 	deadlines.Configure(int(mountID), config)
 	if err := mountConfig(int(mountID), config); err != nil {
+		if errors.Is(err, errMountIDInUse) {
+			return -2 // Another mount ID is live
+		}
 		return 1
 	}
 	return 0
@@ -144,11 +161,18 @@ func s3_mount(mountID C.int, configJSON *C.char) C.int {
 func mountConfig(mountID int, config map[string]string) error {
 	connecting.Lock()
 	defer connecting.Unlock()
+	if hasMount && mountedID != mountID {
+		if _, ok := mounts.Get(mountedID); ok {
+			return fmt.Errorf("%w: mount ID %d is live; unmount it before mounting mount ID %d", errMountIDInUse, mountedID, mountID)
+		}
+		hasMount = false
+	}
 	if err := api.CheckConfig(currentDriver(), config); err != nil {
 		return err // Refused, and the live mount goes on
 	}
 	// A mount replaces the driver's connection, so open transfers end first.
 	mounts.DetachAll()
+	hasMount = false
 	driver := currentDriver()
 	ctx, cancel := deadlines.Context(int(mountID))
 	defer cancel()
@@ -159,6 +183,8 @@ func mountConfig(mountID int, config map[string]string) error {
 		return err
 	}
 	mounts.Attach(mountID, driver)
+	mountedID = mountID
+	hasMount = true
 	return nil
 }
 
@@ -166,7 +192,12 @@ func mountConfig(mountID int, config map[string]string) error {
 func s3_unmount(mountID C.int) C.int {
 	connecting.Lock()
 	defer connecting.Unlock()
+	if _, ok := mounts.Get(int(mountID)); !ok {
+		deadlines.Forget(int(mountID))
+		return 0 // Idempotent, and leaves another ID's mount alone
+	}
 	mounts.DetachAll()
+	hasMount = false
 	ctx, cancel := deadlines.Context(int(mountID))
 	defer cancel()
 	if err := currentDriver().Unmount(ctx); err != nil {
@@ -183,7 +214,12 @@ func s3_unmount(mountID C.int) C.int {
 //
 //export s3_stat
 func s3_stat(mountID C.int, path *C.char, outJSON **C.char) C.int {
-	driver := currentDriver()
+	driver, release, ok := mounts.Acquire(int(mountID))
+	if !ok {
+		setOutString(outJSON, "mount not found")
+		return 1
+	}
+	defer release()
 	ctx, cancel := deadlines.Context(int(mountID))
 	defer cancel()
 	info, err := driver.Stat(ctx, stringFromC(path))
@@ -199,7 +235,12 @@ func s3_stat(mountID C.int, path *C.char, outJSON **C.char) C.int {
 //
 //export s3_listdir
 func s3_listdir(mountID C.int, path *C.char, outJSON **C.char) C.int {
-	driver := currentDriver()
+	driver, release, ok := mounts.Acquire(int(mountID))
+	if !ok {
+		setOutString(outJSON, "mount not found")
+		return 1
+	}
+	defer release()
 	ctx, cancel := deadlines.Context(int(mountID))
 	defer cancel()
 	entries, err := driver.ListDir(ctx, stringFromC(path))
@@ -224,7 +265,11 @@ func s3_openfile(mountID C.int, path *C.char, out *C.ByteSlice) C.int {
 	}
 	out.data = nil
 	out.len = 0
-	driver := currentDriver()
+	driver, release, ok := mounts.Acquire(int(mountID))
+	if !ok {
+		return 1
+	}
+	defer release()
 	ctx, cancel := deadlines.Context(int(mountID))
 	defer cancel()
 	data, err := api.ReadFileContext(ctx, driver, stringFromC(path))
@@ -250,7 +295,11 @@ func s3_writefile(mountID C.int, path *C.char, data C.ByteSlice) C.int {
 	if !ok {
 		return 1
 	}
-	driver := currentDriver()
+	driver, release, ok := mounts.Acquire(int(mountID))
+	if !ok {
+		return 1
+	}
+	defer release()
 	ctx, cancel := deadlines.Context(int(mountID))
 	defer cancel()
 	if err := api.WriteFileContext(ctx, driver, stringFromC(path), goData); err != nil {
@@ -261,7 +310,11 @@ func s3_writefile(mountID C.int, path *C.char, data C.ByteSlice) C.int {
 
 //export s3_mkdir
 func s3_mkdir(mountID C.int, path *C.char) C.int {
-	driver := currentDriver()
+	driver, release, ok := mounts.Acquire(int(mountID))
+	if !ok {
+		return 1
+	}
+	defer release()
 	ctx, cancel := deadlines.Context(int(mountID))
 	defer cancel()
 	if err := driver.Mkdir(ctx, stringFromC(path)); err != nil {
@@ -272,7 +325,11 @@ func s3_mkdir(mountID C.int, path *C.char) C.int {
 
 //export s3_remove
 func s3_remove(mountID C.int, path *C.char) C.int {
-	driver := currentDriver()
+	driver, release, ok := mounts.Acquire(int(mountID))
+	if !ok {
+		return 1
+	}
+	defer release()
 	ctx, cancel := deadlines.Context(int(mountID))
 	defer cancel()
 	if err := driver.Remove(ctx, stringFromC(path)); err != nil {
@@ -283,7 +340,11 @@ func s3_remove(mountID C.int, path *C.char) C.int {
 
 //export s3_rename
 func s3_rename(mountID C.int, oldPath *C.char, newPath *C.char) C.int {
-	driver := currentDriver()
+	driver, release, ok := mounts.Acquire(int(mountID))
+	if !ok {
+		return 1
+	}
+	defer release()
 	ctx, cancel := deadlines.Context(int(mountID))
 	defer cancel()
 	if err := driver.Rename(ctx, stringFromC(oldPath), stringFromC(newPath)); err != nil {
@@ -310,7 +371,12 @@ func s3_checksum(mountID C.int, path *C.char, algorithm *C.char, outHash **C.cha
 	if outErr != nil {
 		*outErr = nil
 	}
-	driver := currentDriver()
+	driver, release, ok := mounts.Acquire(int(mountID))
+	if !ok {
+		setOutString(outErr, "mount not found")
+		return 1
+	}
+	defer release()
 	ctx, cancel := deadlines.Context(int(mountID))
 	defer cancel()
 	sum, err := api.Checksum(ctx, driver, stringFromC(path), stringFromC(algorithm))
