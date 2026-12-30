@@ -158,7 +158,15 @@ chore_min_version: 0.6.0
 #                                                    51 / 60,881 in run
 #                                                    51646585083 and 50 / 57,027
 #                                                    before.
-#     scripts      31 /   1,071       40 /   1,600   ten guards and two verdicts.
+#     scripts      43 /   1,770       47 /   2,000   RAISED for #227: CI run
+#                                                    52776708756 printed 43 lines /
+#                                                    1,770 bytes with all 46 guards
+#                                                    passing (the new
+#                                                    release-storage-outage
+#                                                    guard is one line); 47 / 2,000
+#                                                    keeps four lines of headroom.
+#                                                    Was 31 / 1,071, budget 40 /
+#                                                    1,600. ten guards and two verdicts.
 #                                                    A guard that passes prints
 #                                                    ONE line, so a new one is
 #                                                    one more. (The resolver
@@ -454,7 +462,7 @@ tasks:
     # inside ../rust-fs-core/scripts/tier.sh already, and a guard that drives tier.sh from
     # inside a tier is three deep for no gain. CI runs it as its own step.
     cmds:
-      - 'bash ../rust-fs-core/scripts/tier.sh test:scripts scripts 40 1600 -- scripts/tests/run-all.sh'
+      - 'bash ../rust-fs-core/scripts/tier.sh test:scripts scripts 47 2000 -- scripts/tests/run-all.sh'
 
   test:unit:
     desc: "The tests that need no server and no container — what runs anywhere, on anything"
