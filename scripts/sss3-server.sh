@@ -84,7 +84,8 @@ fetch() {
 
 	url="https://github.com/espebra/stupid-simple-s3/releases/download/v$SSS3_VERSION/stupid-simple-s3-$plat"
 	mkdir -p "$DIR"
-	tmp="$BIN.download"
+	# Not a name CI's cache of the verified binary matches.
+	tmp="$DIR/download"
 	say "sss3: fetching v$SSS3_VERSION ($plat)"
 	curl -fsSL --retry 3 -o "$tmp" "$url" || die "sss3: download failed: $url"
 
