@@ -26,9 +26,6 @@ permissions:
 concurrency:
   group: release-${{ github.ref }}
 
-env:
-  CHORE_VERSION: "0.11.0"
-
 jobs:
   build-macos-gate:
     runs-on: antimatter-vps-gate
@@ -57,7 +54,7 @@ jobs:
         run: scripts/ci-keep-go-cache.sh
 
       - name: install chore
-        run: scripts/ci-install-chore.sh
+        uses: antimatter-studios/rust-fs-core/.github/actions/install-chore@latest
       - name: the toolchain that builds the release
         run: go version && clang --version
       - name: build
@@ -109,7 +106,7 @@ jobs:
         run: scripts/ci-keep-go-cache.sh
 
       - name: install chore
-        run: scripts/ci-install-chore.sh
+        uses: antimatter-studios/rust-fs-core/.github/actions/install-chore@latest
       - name: the toolchain that builds the release
         run: go version && x86_64-linux-gnu-gcc --version
       - name: build
@@ -168,7 +165,7 @@ jobs:
         run: scripts/ci-keep-go-cache.sh
 
       - name: install chore
-        run: scripts/ci-install-chore.sh
+        uses: antimatter-studios/rust-fs-core/.github/actions/install-chore@latest
       - name: the toolchain that builds the release
         run: go version && aarch64-linux-gnu-gcc --version
       - name: build
@@ -227,7 +224,7 @@ jobs:
         run: scripts/ci-keep-go-cache.sh
 
       - name: install chore
-        run: scripts/ci-install-chore.sh
+        uses: antimatter-studios/rust-fs-core/.github/actions/install-chore@latest
       - name: the toolchain that builds the release
         run: go version && x86_64-w64-mingw32-gcc --version
       - name: build
@@ -282,7 +279,7 @@ jobs:
         run: scripts/ci-keep-go-cache.sh
 
       - name: install chore
-        run: scripts/ci-install-chore.sh
+        uses: antimatter-studios/rust-fs-core/.github/actions/install-chore@latest
       - name: build
         run: chore release:mobile -- ios
       - name: a consumer links
@@ -339,7 +336,7 @@ jobs:
         run: scripts/ci-keep-go-cache.sh
 
       - name: install chore
-        run: scripts/ci-install-chore.sh
+        uses: antimatter-studios/rust-fs-core/.github/actions/install-chore@latest
       - name: the newest stable Android NDK
         run: scripts/ci-android-ndk.sh "$RUNNER_TEMP/ndk"
       - name: build
@@ -375,7 +372,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: install chore
-        run: scripts/ci-install-chore.sh
+        uses: antimatter-studios/rust-fs-core/.github/actions/install-chore@latest
       - uses: actions/download-artifact@v4
         with:
           pattern: release-*
