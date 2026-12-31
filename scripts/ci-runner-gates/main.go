@@ -14,7 +14,8 @@
 //	  needs: [..., <job>-gate]
 //	  runs-on: ${{ needs.<job>-gate.outputs.runner }}
 //
-// A job with `if: always()` reads `${{ needs.<job>-gate.outputs.runner ||
+// A job with `if: always()`, or the aggregate with ci-gate's exact
+// superseded-run condition, reads `${{ needs.<job>-gate.outputs.runner ||
 // '<fallback>' }}` instead, because its gate can be skipped or fail with the
 // rest of the run and an empty runs-on never starts. A job that calls a
 // reusable workflow has no runs-on of its own and is left alone.
@@ -39,6 +40,12 @@ import (
 
 // gateLabel is the runner every gate job runs on.
 const gateLabel = "antimatter-vps-gate"
+
+// supersededPR is the one alternative rust-fs-core's ci-gate accepts to
+// `always()` for the aggregate (#281): false only in a cancelled ordinary pull
+// request run, so ci-ok concludes cancelled without a runner and the newer
+// push's run starts. Any respelling is refused.
+const supersededPR = "!(cancelled() && github.event_name == 'pull_request' && !startsWith(github.event.pull_request.title, 'red:'))"
 
 // gateStep is the gate job's one step; the class is matched separately.
 var gateStep = regexp.MustCompile(`^runner-gate pick ([a-z0-9-]+)$`)
@@ -158,21 +165,25 @@ func checkWorkflow(file string, content []byte) []string {
 			fail("gate %s needs %v, not the same needs as %s (%v)", gateName, got, name, rest)
 		}
 		if condition(g.If) != condition(j.If) {
-			// The aggregate keeps `if: always()` so its gate can be skipped
-			// when run-pipeline holds the run back, and ci-ok still reports
-			// red on the hosted fallback (#172).
-			aggregate := name == "ci-ok" && condition(j.If) == "always()" &&
-				condition(g.If) == "("+runPipelineGate+") && always()"
+			// The aggregate keeps `if: always()` or ci-gate's exact
+			// superseded-run condition so its gate can be skipped when
+			// run-pipeline holds the run back, and ci-ok still reports red on
+			// the hosted fallback (#172, #281).
+			aggregate := name == "ci-ok" &&
+				((condition(j.If) == "always()" &&
+					condition(g.If) == "("+runPipelineGate+") && always()") ||
+					(condition(j.If) == supersededPR &&
+						condition(g.If) == "("+runPipelineGate+") && ("+supersededPR+")"))
 			if !aggregate {
 				fail("gate %s has if %q, not the same condition as %s (%q)", gateName, condition(g.If), name, condition(j.If))
 			}
 		}
 		want := "${{ needs." + gateName + ".outputs.runner }}"
-		always := strings.Contains(condition(j.If), "always()")
+		always := strings.Contains(condition(j.If), "always()") || condition(j.If) == supersededPR
 		if always {
 			fallback := regexp.MustCompile(`^\$\{\{ needs\.` + regexp.QuoteMeta(gateName) + `\.outputs\.runner \|\| '[a-z0-9.-]+' \}\}$`)
 			if j.RunsOn.Kind != yaml.ScalarNode || !fallback.MatchString(j.RunsOn.Value) {
-				fail("job %s runs if: always(), so its runs-on must be ${{ needs.%s.outputs.runner || '<fallback>' }}, not %q", name, gateName, j.RunsOn.Value)
+				fail("job %s runs if: always() or the superseded-run condition, so its runs-on must be ${{ needs.%s.outputs.runner || '<fallback>' }}, not %q", name, gateName, j.RunsOn.Value)
 			}
 		} else if j.RunsOn.Kind != yaml.ScalarNode || j.RunsOn.Value != want {
 			fail("job %s runs-on must be %s, not %q", name, want, j.RunsOn.Value)

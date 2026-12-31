@@ -72,6 +72,13 @@ func TestCheck(t *testing.T) {
     runs-on: macos-latest
     steps: [{ uses: actions/setup-go@v5 }, { run: chore test }]
 `, ""},
+		{"the superseded-run condition reads the pull request title", prelude + `
+  test:
+    needs: changes
+    if: ${{ !(cancelled() && github.event_name == 'pull_request' && !startsWith(github.event.pull_request.title, 'red:')) }}
+    runs-on: macos-latest
+    steps: [{ uses: actions/setup-go@v5 }, { run: chore test }]
+`, ""},
 		{"nothing is skipped", prelude + `
   fuzz:
     runs-on: ubuntu-24.04

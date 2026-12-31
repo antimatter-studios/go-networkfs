@@ -95,6 +95,21 @@ func TestMatrixOverOS(t *testing.T) {
 	}
 }
 
+func TestSupersededPRCondition(t *testing.T) {
+	const superseded = "!(cancelled() && github.event_name == 'pull_request' && !startsWith(github.event.pull_request.title, 'red:'))"
+	content := strings.Replace(goodWorkflow, "  ci-ok-gate:\n    if: always()",
+		"  ci-ok-gate:\n    if: (needs.run-pipeline.outputs.run == 'true') && ("+superseded+")", 1)
+	content = strings.Replace(content, "  ci-ok:\n    if: always()",
+		"  ci-ok:\n    if: ${{ "+superseded+" }}", 1)
+	if fails := checkWorkflow("ci.yml", []byte(content)); len(fails) != 0 {
+		t.Fatalf("the superseded-run condition ci-gate accepts was refused:\n%s", strings.Join(fails, "\n"))
+	}
+	respelled := strings.Replace(content, "!startsWith", "startsWith", 1)
+	if fails := strings.Join(checkWorkflow("ci.yml", []byte(respelled)), "\n"); !strings.Contains(fails, "not the same condition as ci-ok") {
+		t.Fatalf("a respelled superseded-run condition was accepted:\n%s", fails)
+	}
+}
+
 // The repository's own workflows, as they are: the check main runs.
 func TestRepositoryWorkflows(t *testing.T) {
 	checked, fails := check("../..")

@@ -230,8 +230,8 @@ func checkRunPipeline(file string, content []byte) []string {
 			if !needsRun || !strings.Contains(all, "needs.run-pipeline.outputs.run") {
 				fail("jobs.ci-ok must need %s and fail when it did not run the pipeline", runPipelineJob)
 			}
-			if cond != "always()" {
-				fail("jobs.ci-ok must carry `if: always()`, not %q", cond)
+			if cond != "always()" && cond != supersededPR {
+				fail("jobs.ci-ok must carry `if: always()` or the exact superseded-run condition, not %q", cond)
 			}
 			if strings.Contains(all, "github.event.pull_request.draft") {
 				fail("jobs.ci-ok is skipped on a draft; a skipped required check reads as passing")

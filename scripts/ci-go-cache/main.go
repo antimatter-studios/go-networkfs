@@ -104,6 +104,11 @@ func (p *player) lookup(name string, j job, outcomes map[string]string, outputs 
 	switch {
 	case name == "github.event_name":
 		return p.event, nil
+	case name == "github.event.pull_request.title":
+		if p.event == "pull_request" {
+			return "An ordinary pull request", nil
+		}
+		return "", nil
 	case name == "github.ref":
 		return map[string]string{"push": "refs/heads/main", "pull_request": "refs/pull/1/merge", "merge_group": "refs/heads/gh-readonly-queue/main/1"}[p.event], nil
 	case name == "github.ref_name":

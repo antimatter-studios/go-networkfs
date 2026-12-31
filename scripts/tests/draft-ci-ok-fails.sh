@@ -91,10 +91,15 @@ done
 
 ciok="$(job ci-ok)"
 cond="$(job_cond "$ciok")"
-if [ "$cond" = "always()" ] && ! grep -q 'pull_request.draft' <<<"$ciok"; then
-    ok "ci-ok always runs and has no draft condition"
+superseded='!(cancelled() && github.event_name == '\''pull_request'\'' && !startsWith(github.event.pull_request.title, '\''red:'\''))'
+cond_ok=0
+case "$cond" in
+    "always()"|"$superseded"|'${{ '"$superseded"' }}') cond_ok=1 ;;
+esac
+if [ "$cond_ok" -eq 1 ] && ! grep -q 'pull_request.draft' <<<"$ciok"; then
+    ok "ci-ok always runs (or cancels only a superseded run) and has no draft condition"
 else
-    fail "ci-ok must carry if: always() with no draft condition (if: ${cond:-<none>})"
+    fail "ci-ok must carry if: always() or the exact superseded-run condition, with no draft condition (if: ${cond:-<none>})"
 fi
 grep -qF 'needs.run-pipeline.outputs.run' <<<"$ciok" &&
     ok "ci-ok reads run-pipeline's answer" ||
