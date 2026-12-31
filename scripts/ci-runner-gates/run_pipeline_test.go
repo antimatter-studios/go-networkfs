@@ -49,6 +49,11 @@ func TestRunPipelineAccepted(t *testing.T) {
 	if fails := checkRunPipeline("ci.yml", []byte(runPipelineWorkflow)); len(fails) != 0 {
 		t.Fatalf("a workflow with the run-pipeline gate was refused:\n%s", strings.Join(fails, "\n"))
 	}
+	supersededWorkflow := strings.Replace(runPipelineWorkflow, "    if: always()\n    needs: [run-pipeline, changes, test]",
+		"    if: ${{ !(cancelled() && github.event_name == 'pull_request' && !startsWith(github.event.pull_request.title, 'red:')) }}\n    needs: [run-pipeline, changes, test]", 1)
+	if fails := checkRunPipeline("ci.yml", []byte(supersededWorkflow)); len(fails) != 0 {
+		t.Fatalf("a ci-ok with the exact superseded-run condition was refused:\n%s", strings.Join(fails, "\n"))
+	}
 	closed := "on:\n  pull_request:\n    types: [closed]\njobs:\n  reap:\n    runs-on: x\n"
 	if fails := checkRunPipeline("branch-reap.yml", []byte(closed)); len(fails) != 0 {
 		t.Fatalf("a workflow that runs only on close was refused:\n%s", strings.Join(fails, "\n"))
@@ -65,6 +70,7 @@ func TestRunPipelineRefusals(t *testing.T) {
 		{"decision ignores label", " && [ \"$LABELLED\" != true ]", "", "run-pipeline says run=false for event=pull_request draft=true label=true"},
 		{"ci-ok uses draft guard", "    if: always()\n    needs: [run-pipeline, changes, test]", "    if: (github.event_name != 'pull_request' || !github.event.pull_request.draft) && always()\n    needs: [run-pipeline, changes, test]", "jobs.ci-ok must carry `if: always()`"},
 		{"ci-ok blind to run-pipeline", "          RUN: ${{ needs.run-pipeline.outputs.run }}\n", "", "jobs.ci-ok must need run-pipeline"},
+		{"ci-ok respells superseded condition", "    if: always()\n    needs: [run-pipeline, changes, test]", "    if: ${{ !(cancelled() && github.event_name == 'pull_request') }}\n    needs: [run-pipeline, changes, test]", "jobs.ci-ok must carry `if: always()` or the exact superseded-run condition"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			if !strings.Contains(runPipelineWorkflow, test.old) {

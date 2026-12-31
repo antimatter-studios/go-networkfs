@@ -9,9 +9,11 @@ set -euo pipefail
 workflow=$(mktemp)
 trap 'rm -f "$workflow"' EXIT
 run="needs.run-pipeline.outputs.run == 'true'"
-awk -v run="$run" '
+superseded="!(cancelled() && github.event_name == 'pull_request' && !startsWith(github.event.pull_request.title, 'red:'))"
+awk -v run="$run" -v superseded="$superseded" '
     $0 == "    if: " run { next }
     $0 == "    if: (" run ") && always()" { $0 = "    if: always()" }
+    $0 == "    if: (" run ") && (" superseded ")" { $0 = "    if: ${{ " superseded " }}" }
     index($0, "    if: " run " && ") == 1 {
         prefix = "    if: " run " && "
         $0 = "    if: " substr($0, length(prefix) + 1)

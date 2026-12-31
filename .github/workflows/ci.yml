@@ -18,15 +18,18 @@ name: CI
 #                             gate, not a bare `govulncheck ./...`.
 #   c-archive builds (os)     `chore archives:host`, `chore tui` — that the
 #                             c-archive path still links on each platform.
-#   ci-ok                     the one required check: `if: always()`, it needs
-#                             every job above and fails unless each concluded
-#                             `success`.
+#   ci-ok                     the one required check: it needs every job above
+#                             and fails unless each concluded `success`; its
+#                             condition is always()'s verdict except that a
+#                             superseded pull request run's ci-ok cancels
+#                             without a runner (#281).
 #
 # ONLY `ci-ok` IS REQUIRED, so the jobs behind it can be renamed, split or
 # given a new matrix leg without leaving a required check that never reports.
 # What keeps that true is rust-fs-core's ci-gate, run by `chore lint`: it fails
 # if a job here is missing from `ci-ok`'s `needs:`, if `ci-ok` loses
-# `if: always()`, or if `.github-guard` names anything but `ci-ok`.
+# `if: always()` or the superseded-run condition, or if `.github-guard` names
+# anything but `ci-ok`.
 #
 # CHORE COMES FROM rust-fs-core's install-chore ACTION, the family's one
 # installer. Each tool a job downloads from GitHub's release storage has a
@@ -685,12 +688,14 @@ jobs:
       - name: a consumer links
         run: chore test:mobile -- android
 
-  # ci-ok runs `if: always()`, so its gate does too, and ci-ok falls back to
+  # ci-ok uses the superseded-run condition (#281, Option A) so a cancelled
+  # ordinary pull request run's ci-ok concludes `cancelled` without taking a
+  # runner; its gate carries the same condition. ci-ok falls back to
   # ubuntu-24.04 when the gate gave no answer: an empty runs-on never starts,
   # and the one required check would never report.
   ci-ok-gate:
     needs: [run-pipeline, run-pipeline-gate, changes-gate, changes, checks-gate, checks, test-macos-gate, test-macos, integration-gate, integration, mobile-android-gate, mobile-android]
-    if: (needs.run-pipeline.outputs.run == 'true') && always()
+    if: (needs.run-pipeline.outputs.run == 'true') && (!(cancelled() && github.event_name == 'pull_request' && !startsWith(github.event.pull_request.title, 'red:')))
     runs-on: antimatter-vps-gate
     timeout-minutes: 1
     outputs: { runner: "${{ steps.pick.outputs.runner }}" }
@@ -704,7 +709,7 @@ jobs:
     # red to point at. It runs no work of its own: it is a claim about the
     # other jobs, judged from `needs` as a whole, so a job added to `needs:`
     # is judged without editing this step.
-    if: always()
+    if: ${{ !(cancelled() && github.event_name == 'pull_request' && !startsWith(github.event.pull_request.title, 'red:')) }}
     needs: [run-pipeline, run-pipeline-gate, changes-gate, changes, checks-gate, checks, test-macos-gate, test-macos, integration-gate, integration, mobile-android-gate, mobile-android, ci-ok-gate]
     runs-on: ${{ needs.ci-ok-gate.outputs.runner || 'ubuntu-24.04' }}
     timeout-minutes: 5

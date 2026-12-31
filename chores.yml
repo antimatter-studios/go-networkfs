@@ -133,7 +133,7 @@ chore_min_version: 0.6.0
 #                                                    once per cgo test binary,
 #                                                    and there are nine of
 #                                                    them. ubuntu: 25 / 2,190
-#     suite        55 /  79,767       56 /  82,000   ~2.8%. The BYTES are the
+#     suite        55 /  79,767       61 /  88,000   ~10%. The BYTES are the
 #                                                    number to look at: -coverpkg
 #                                                    names every package and
 #                                                    `go test` repeats the whole
@@ -143,21 +143,29 @@ chore_min_version: 0.6.0
 #                                                    its name on every other one.
 #                                                    That is most of this tier
 #                                                    and it is go test's doing,
-#                                                    not ours. Measured in CI
-#                                                    with scripts/ci-go-cache:
-#                                                    55 lines / 79,767 bytes
-#                                                    (run 52344354845, every test
-#                                                    passing), in the single
-#                                                    consolidated budget row with
-#                                                    owner approval covering both
-#                                                    new packages: internal/urlguard
-#                                                    (54 / 75,304 in run
-#                                                    52326483058) and
-#                                                    internal/pathconfine (54 /
-#                                                    75,406 in run 52297478376);
-#                                                    51 / 60,881 in run
-#                                                    51646585083 and 50 / 57,027
-#                                                    before.
+#                                                    not ours. Owner decision
+#                                                    2026-12-31 (#285): "raise it
+#                                                    by what it requested +10%".
+#                                                    #285 requested raising the
+#                                                    row from its measured 51
+#                                                    lines / 60,793 bytes (run
+#                                                    51505498064) with that
+#                                                    measurement beside it;
+#                                                    current main measured 55
+#                                                    lines / 79,767 bytes (run
+#                                                    52344354845, every test
+#                                                    passing), which is the
+#                                                    figure raised here:
+#                                                    55 * 1.10 = 60.5 lines and
+#                                                    79,767 * 1.10 = 87,743.7
+#                                                    bytes, rounded up to
+#                                                    61 / 88,000. (#285's own
+#                                                    +10% floor, 56.1 / 66,872.3,
+#                                                    is already below main's
+#                                                    measured 55 / 79,767.) The
+#                                                    row had been 56 / 82,000
+#                                                    from #307 with 55 / 79,767
+#                                                    measured.
 #     scripts      43 /   1,770       47 /   2,000   RAISED for #227: CI run
 #                                                    52776708756 printed 43 lines /
 #                                                    1,770 bytes with all 46 guards
@@ -244,7 +252,7 @@ vars:
   # v0.3.3 is the first release whose scripts all run in place from this
   # checkout, the tier runner included; moving the pin is how they are
   # upgraded.
-  FS_CORE_REF: v0.3.12
+  FS_CORE_REF: v0.8.0
   # The sibling supplies the shared scripts from rust-fs-core #557, where a
   # passing tier warns up to 10% over budget and fails above that.
   FS_CORE_SCRIPTS_REF: e033ec9ced4089707fbba0c38d8b19d2d8ae43f0
@@ -423,8 +431,8 @@ tasks:
     # family-check fails if one appears (`chore siblings` puts core there).
     #
     # CI_GATE_NON_GATING names the jobs that carry an `if:` other than the
-    # changes job's answer. ci-ok-gate only picks ci-ok's runner and runs
-    # `if: always()` like ci-ok. The macOS jobs and their gates are skipped in
+    # changes job's answer. ci-ok-gate only picks ci-ok's runner and carries
+    # ci-ok's superseded-run condition (#281). The macOS jobs and their gates are skipped in
     # a merge group (#120); ci-ok still needs them and accepts that skip there
     # and nowhere else.
     env:
@@ -564,7 +572,7 @@ tasks:
     # image build. `test` is what CI runs and what a bug report should quote.
     cmds:
       - task: deps
-      - 'scripts/with-servers.sh all -- bash ../rust-fs-core/scripts/tier.sh test:integration suite 56 82000 -- scripts/suite.sh'
+      - 'scripts/with-servers.sh all -- bash ../rust-fs-core/scripts/tier.sh test:integration suite 61 88000 -- scripts/suite.sh'
 
   test:ci:
     desc: "The suite with the servers ALREADY up — what runs inside the runner container"
@@ -573,7 +581,7 @@ tasks:
     # and you get the same run without the image build.
     cmds:
       - task: deps
-      - 'bash ../rust-fs-core/scripts/tier.sh test:ci suite 56 82000 -- scripts/suite.sh'
+      - 'bash ../rust-fs-core/scripts/tier.sh test:ci suite 61 88000 -- scripts/suite.sh'
 
   test:
     desc: "Everything CI runs: every server, the whole tagged suite and the C ABI, inside a container"
