@@ -205,7 +205,9 @@ Rules:
   pure Go types — `*C.char` can't cross package boundaries in cgo.
 - Every function that returns memory to the caller allocates it with
   `C.CString` / `C.CBytes` and documents that the caller must free it
-  via `<name>_free`.
+  via `<name>_free`. `<name>_free` and `networkfs_free` overwrite a returned
+  string's bytes with zero before freeing it; returned byte buffers carry a
+  trailing NUL so the same path can scan them safely before freeing them.
 - Error codes: `0` success, `1` generic failure, `-1` bad input, and `-2`
   when a per-driver archive that holds one connection is asked to mount a
   second mount ID while another is live. Detailed error text comes back via
