@@ -103,7 +103,11 @@ func setOutBytes(outData **C.char, outLen *C.size_t, data []byte) {
 		*outLen = 0
 		return
 	}
-	*outData = (*C.char)(C.CBytes(data))
+	// The buffer carries a trailing NUL so onedrive_free can zero its bytes
+	// with strlen before freeing it, as it does for returned strings.
+	buf := make([]byte, len(data)+1)
+	copy(buf, data)
+	*outData = (*C.char)(C.CBytes(buf))
 	*outLen = C.size_t(len(data))
 }
 
@@ -468,14 +472,29 @@ func onedrive_get_stats(mountID C.int, outJSON **C.char) C.int {
 	return 0
 }
 
+// cFree is C.free behind a variable so a test can observe the bytes a free
+// function zeroes before the allocator reuses them.
+var cFree = func(ptr unsafe.Pointer) { C.free(ptr) }
+
+// freeCString overwrites ptr's NUL-terminated bytes with zero and frees it.
+// A NULL pointer is ignored.
+func freeCString(ptr *C.char) {
+	if ptr == nil {
+		return
+	}
+	if n := C.strlen(ptr); n > 0 {
+		C.memset(unsafe.Pointer(ptr), 0, n)
+	}
+	cFree(unsafe.Pointer(ptr))
+}
+
 // Frees memory this archive returned: every string and buffer an export hands
-// to its caller. Safe to call with NULL.
+// to its caller. Overwrites a returned string's bytes with zero before
+// freeing it. Safe to call with NULL.
 //
 //export onedrive_free
 func onedrive_free(ptr *C.char) {
-	if ptr != nil {
-		C.free(unsafe.Pointer(ptr))
-	}
+	freeCString(ptr)
 }
 
 func main() {}

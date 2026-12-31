@@ -14,6 +14,10 @@ import (
 // also in the config.
 var ErrInvalidSecret = errors.New("invalid secret")
 
+// ErrShortBuffer reports a destination buffer too small for a revealed
+// secret. Nothing is copied in that case.
+var ErrShortBuffer = errors.New("secret buffer too small")
+
 // Secret is a credential its holder can wipe. A host implements it over its
 // own credential store, or uses MemorySecret.
 //
@@ -21,13 +25,45 @@ var ErrInvalidSecret = errors.New("invalid secret")
 // it nor any copy of it can be overwritten, and it lasts until the garbage
 // collector reuses its memory. The drivers' protocol libraries take strings
 // and keep them for as long as the mount lives, some of them to reconnect. So
-// Zero ends the secret's own copy and no other.
+// Zero ends the secret's own copy and no other. A Secret may also implement
+// BufferRevealer, and callers that want a copy they can wipe themselves can
+// use RevealInto with any Secret.
 type Secret interface {
 	// Reveal returns the credential, or "" once it has been wiped. Call it as
 	// late as possible and do not keep the result.
 	Reveal() string
 	// Zero wipes the credential. It may be called more than once.
 	Zero()
+}
+
+// BufferRevealer is a Secret that copies its credential into a caller-supplied
+// byte slice, so the caller can wipe that copy after use. MemorySecret
+// implements it; RevealInto uses it when a Secret does, and otherwise copies
+// Reveal's string.
+type BufferRevealer interface {
+	// RevealInto copies the credential into dst and returns the number of
+	// bytes written. It returns ErrShortBuffer, writing nothing, when dst is
+	// too small. After Zero it writes nothing and returns 0, nil.
+	RevealInto(dst []byte) (int, error)
+}
+
+// RevealInto copies secret's credential into dst and returns the number of
+// bytes written. It uses the Secret's own RevealInto when it implements
+// BufferRevealer, and otherwise copies Reveal's immutable string. It returns
+// ErrShortBuffer, writing nothing, when dst is too small, and ErrInvalidSecret
+// when secret is nil.
+func RevealInto(secret Secret, dst []byte) (int, error) {
+	if secret == nil {
+		return 0, ErrInvalidSecret
+	}
+	if revealer, ok := secret.(BufferRevealer); ok {
+		return revealer.RevealInto(dst)
+	}
+	value := secret.Reveal()
+	if len(dst) < len(value) {
+		return 0, ErrShortBuffer
+	}
+	return copy(dst, value), nil
 }
 
 // Secrets maps a driver's config keys, such as "pass" or "refresh_token", to
@@ -61,6 +97,18 @@ func (s *MemorySecret) Reveal() string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return string(s.value)
+}
+
+// RevealInto implements BufferRevealer by copying the backing bytes into dst,
+// which the caller owns and can wipe. It returns ErrShortBuffer, writing
+// nothing, when dst is too small.
+func (s *MemorySecret) RevealInto(dst []byte) (int, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if len(dst) < len(s.value) {
+		return 0, ErrShortBuffer
+	}
+	return copy(dst, s.value), nil
 }
 
 // Zero implements Secret by overwriting the backing bytes.

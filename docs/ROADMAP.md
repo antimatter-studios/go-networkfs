@@ -211,8 +211,11 @@ wipes the bytes on `Zero`. For host apps, wire up Keychain
 every driver, beside the plain config map, which still works; and
 `_mount_secrets` in every archive, whose caller owns and wipes the buffers.
 A host's store plugs in through `api.SecretStore` and `api.LoadSecrets`,
-tested with an in-memory fake. Drivers still receive strings inside `Mount`,
-because the protocol libraries take strings: those copies cannot be wiped.
+tested with an in-memory fake. `api.MemorySecret.RevealInto` and
+`api.RevealInto` copy a credential into a caller-owned byte slice the caller
+can wipe, and every C ABI `*_free`/`networkfs_free` zeroes a returned string
+before freeing it. Drivers still receive strings inside `Mount`, because the
+protocol libraries take strings: those copies cannot be wiped.
 
 **Supported platform:** Linux, through `pkg/secretservice`, which keeps secrets
 in the freedesktop.org Secret Service. CI stores, looks up and deletes secrets

@@ -955,12 +955,21 @@ explicit_bzero(password, strlen(password));   /* memset_s or SecureZeroMemory el
   contain one; the explicit `*_get_refresh_token` export is the exception. A
   driver's message may name the user, or repeat what a server said.
 
+`api.MemorySecret.RevealInto(dst)` — or `api.RevealInto(secret, dst)` for any
+`api.Secret` — copies a credential into a byte slice the caller owns and can
+wipe after use, without returning another immutable Go string. `Reveal`
+continues to return a Go string. On the C ABI, each archive's `_free` and
+`networkfs_free` overwrite a returned string's bytes with zero before freeing
+it, including the refresh token from `*_get_refresh_token`.
+
 **What wiping does not cover.** `Zero` overwrites the secret's own bytes. The
 drivers' protocol libraries take Go strings, which cannot be overwritten, and
-hold them while the mount lives, some of them to reconnect. Copies can
-therefore stay in memory until the garbage collector reuses it, and may reach
-a crash dump or swap. Secrets reduce how many copies exist and for how long;
-they do not remove every one.
+hold them while the mount lives, some of them to reconnect. A buffer filled
+by `RevealInto` is the caller's to wipe, but converting it to a Go string and
+handing that to a driver creates another immutable copy. Copies can therefore
+stay in memory until the garbage collector reuses it, and may reach a crash
+dump or swap. Secrets reduce how many copies exist and for how long; they do
+not remove every one.
 
 ### Embedding in Swift / macOS / iOS via cgo
 
@@ -1037,7 +1046,7 @@ int  networkfs_get_stats(int32_t mount_id, char** out_json);
 int  networkfs_get_refresh_token(int mount_id, char** out_refresh_token, char** out_err);
 int  networkfs_drivers(char** out_json);
 char* networkfs_version(void);
-void networkfs_free(char* ptr);
+void networkfs_free(char* ptr);   /* zeroes the string's bytes before free */
 ```
 
 `networkfs_mount` return codes: `0` success, `1` unknown driver type,
