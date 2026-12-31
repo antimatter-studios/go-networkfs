@@ -9,7 +9,71 @@ import (
 	"testing"
 )
 
-var _ Secret = (*MemorySecret)(nil)
+var (
+	_ Secret         = (*MemorySecret)(nil)
+	_ BufferRevealer = (*MemorySecret)(nil)
+)
+
+func TestMemorySecretRevealIntoWritesTheCallersBuffer(t *testing.T) {
+	s := NewMemorySecret([]byte("placeholder"))
+	dst := []byte("xxxxxxxxxxxxxxxxxxxxxxxx")
+	n, err := s.RevealInto(dst)
+	if err != nil {
+		t.Fatalf("RevealInto: %v", err)
+	}
+	if n != len("placeholder") || string(dst[:n]) != "placeholder" {
+		t.Fatalf("RevealInto wrote %d bytes %q, want placeholder", n, dst[:n])
+	}
+	clear(dst)
+	if got := s.Reveal(); got != "placeholder" {
+		t.Errorf("clearing the caller's buffer changed the secret to %q", got)
+	}
+	s.Zero()
+	n, err = s.RevealInto(dst)
+	if err != nil || n != 0 {
+		t.Errorf("RevealInto after Zero = %d, %v; want 0, nil", n, err)
+	}
+}
+
+func TestMemorySecretRevealIntoRefusesAShortBuffer(t *testing.T) {
+	s := NewMemorySecret([]byte("placeholder"))
+	dst := []byte("abc")
+	n, err := s.RevealInto(dst)
+	if !errors.Is(err, ErrShortBuffer) || n != 0 {
+		t.Fatalf("RevealInto into a short buffer = %d, %v; want 0, ErrShortBuffer", n, err)
+	}
+	if string(dst) != "abc" {
+		t.Errorf("a short buffer was partially written: %q", dst)
+	}
+}
+
+// revealOnlySecret implements Secret without the byte-slice capability, as a
+// host's own credential store might.
+type revealOnlySecret struct{ value string }
+
+func (s revealOnlySecret) Reveal() string { return s.value }
+func (s revealOnlySecret) Zero()          {}
+
+func TestRevealIntoUsesTheBufferCapabilityOrFallsBackToReveal(t *testing.T) {
+	for name, secret := range map[string]Secret{
+		"memory": NewMemorySecret([]byte("placeholder")),
+		"reveal": revealOnlySecret{"placeholder"},
+	} {
+		dst := make([]byte, len("placeholder"))
+		n, err := RevealInto(secret, dst)
+		if err != nil || n != len("placeholder") || string(dst) != "placeholder" {
+			t.Errorf("%s: RevealInto = %d, %q, %v; want placeholder", name, n, dst, err)
+		}
+		short := make([]byte, 3)
+		n, err = RevealInto(secret, short)
+		if !errors.Is(err, ErrShortBuffer) || n != 0 {
+			t.Errorf("%s: RevealInto into a short buffer = %d, %v; want 0, ErrShortBuffer", name, n, err)
+		}
+	}
+	if _, err := RevealInto(nil, make([]byte, 4)); !errors.Is(err, ErrInvalidSecret) {
+		t.Errorf("RevealInto(nil) = %v, want ErrInvalidSecret", err)
+	}
+}
 
 func TestMemorySecretZeroWipesItsBackingBytes(t *testing.T) {
 	backing := []byte("placeholder")

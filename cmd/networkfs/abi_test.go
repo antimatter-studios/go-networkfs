@@ -16,6 +16,7 @@ import (
 	"encoding/json"
 	"strings"
 	"testing"
+	"unsafe"
 
 	"github.com/antimatter-studios/go-networkfs/pkg/api"
 )
@@ -109,6 +110,29 @@ func TestVersionIsReported(t *testing.T) {
 }
 
 func TestFreeToleratesNil(t *testing.T) {
+	networkfs_free(nil)
+}
+
+func TestFreeZeroesTheStringBeforeFreeingIt(t *testing.T) {
+	const secret = "rotated-refresh-token"
+	ptr := stringToC(secret)
+	restore := cFree
+	var seen []byte
+	cFree = func(p unsafe.Pointer) {
+		seen = append([]byte(nil), unsafe.Slice((*byte)(p), len(secret))...)
+	}
+	t.Cleanup(func() { cFree = restore })
+	networkfs_free(ptr)
+	if len(seen) != len(secret) {
+		t.Fatalf("free hook saw %d bytes, want %d", len(seen), len(secret))
+	}
+	for i, b := range seen {
+		if b != 0 {
+			t.Fatalf("byte %d was %d when freed, want zero", i, b)
+		}
+	}
+	cFree = restore
+	networkfs_free(ptr)
 	networkfs_free(nil)
 }
 

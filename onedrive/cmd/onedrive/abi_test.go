@@ -20,6 +20,7 @@ package main
 import (
 	"encoding/json"
 	"testing"
+	"unsafe"
 )
 
 func TestStringRoundTrip(t *testing.T) {
@@ -134,6 +135,28 @@ func TestVersionIsReported(t *testing.T) {
 
 func TestFreeToleratesNil(t *testing.T) {
 	onedrive_free(nil) // must not crash
+}
+
+func TestFreeZeroesTheStringBeforeFreeingIt(t *testing.T) {
+	const secret = "rotated-refresh-token"
+	ptr := stringToC(secret)
+	restore := cFree
+	var seen []byte
+	cFree = func(p unsafe.Pointer) {
+		seen = append([]byte(nil), unsafe.Slice((*byte)(p), len(secret))...)
+	}
+	t.Cleanup(func() { cFree = restore })
+	onedrive_free(ptr)
+	if len(seen) != len(secret) {
+		t.Fatalf("free hook saw %d bytes, want %d", len(seen), len(secret))
+	}
+	for i, b := range seen {
+		if b != 0 {
+			t.Fatalf("byte %d was %d when freed, want zero", i, b)
+		}
+	}
+	cFree = restore
+	onedrive_free(ptr)
 }
 
 // Invalid JSON is rejected before the driver is asked to do anything.
